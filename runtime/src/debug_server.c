@@ -3378,6 +3378,7 @@ static void handle_dirty_insn_dump_file(int id, const char *json)
 #include "psx_bios_image.h"
 #include "parity_trace.h"
 #include "device_trace.h"
+#include "input_schedule.h"
 
 /* ---- parity_dump / parity_ctl: general two-process control-flow parity ring.
  * Mirrors the IDENTICAL command on psx-beetle so tools/parity_diff.py can pull
@@ -5062,6 +5063,16 @@ static void send_err(int id, const char *msg)
 }
 
 /* ---- Command handlers ---- */
+
+static void handle_input_schedule_status(int id, const char *json)
+{
+    (void)json;
+    int steps; long long rel; unsigned applied;
+    input_schedule_status(&steps, &rel, &applied);
+    send_fmt("{\"id\":%d,\"ok\":true,\"steps\":%d,\"rel_frame\":%lld,\"applied\":%u,"
+             "\"frame\":%llu}",
+             id, steps, rel, applied, (unsigned long long)s_frame_count);
+}
 
 static void handle_ping(int id, const char *json)
 {
@@ -16799,6 +16810,7 @@ static const CmdEntry s_commands[] = {
     { "lockstep",          handle_lockstep },
     { "lockstep_func",     handle_lockstep_func },
     { "ping",              handle_ping },
+    { "input_schedule_status", handle_input_schedule_status },
     { "xlate",             handle_xlate },
     { "parity_dump",       handle_parity_dump },
     { "parity_ctl",        handle_parity_ctl },
@@ -18120,7 +18132,11 @@ int debug_server_input_override_active(void)
 
 int debug_server_get_input_override(void)
 {
+    /* Anchor-relative file schedule (input_schedule.h): counts every guest
+     * frame once the PSX_CYC_WATCH anchor has hit, so it is consumed first. */
+    int scheduled = input_schedule_next(s_cyc_watch_hits > 0);
     int current = input_route_next(1);
+    if (scheduled >= 0) return scheduled;
     if (current >= 0) return current;
     current = s_input_override;
     if (s_input_override >= 0 && s_input_frames > 0) {
