@@ -150,6 +150,16 @@ void dirty_ram_irq_ambient_resync_after_restore(void);
 extern uint32_t g_overlay_region_floor;
 #define OVERLAY_REGION_FLOOR (g_overlay_region_floor)
 
+/* Floor per game phase: boot_floor until game entry (the game's text end, so
+ * an LLE BIOS shell running from RAM is never classed as overlay code),
+ * entry_floor from game entry on (a title's overlay_region_floor override, or
+ * the same text end). Selects the current one for game_started.
+ * dirty_ram_overlay_floor_on_game_phase() is the fntrace game-phase hook:
+ * game entry, a snapshot restore and re-arming the game range call it. */
+void dirty_ram_set_overlay_floors(uint32_t boot_floor, uint32_t entry_floor,
+                                  int game_started);
+void dirty_ram_overlay_floor_on_game_phase(int game_started);
+
 /* The text-image BASE (phys) = this game's main-EXE load address. The floor
  * above only bounds the text from ABOVE; on its own it encodes the assumption
  * that the boot EXE sits at the bottom of usable RAM, so that [KERNEL_END,
