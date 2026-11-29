@@ -1182,6 +1182,52 @@ int main() {
               mirror_error.find("Must be in main RAM") != std::string::npos,
           "a load address outside the main-RAM windows is rejected");
 
+    // A lazy-binding stub (Syphon Filter 3's object registry): `jalr a1,t0`
+    // hands the stub's own record (handler pointer, flag, name) to a resolver,
+    // and the bound handler returns through ra, never to pc+8. The record
+    // decodes as reserved R3000A opcodes ("OBJ_" = 0x5F4A424F, opcode 0x17),
+    // so the extent must stop after the delay slot instead of walking it.
+    {
+        auto image = make_exe_buffer(0x1000, kLoad + 0x600);
+        put32(image, text + 0x600, 0x3C088001u); // lui t0,0x8001
+        put32(image, text + 0x604, 0x35080000u); // ori t0,t0,0
+        put32(image, text + 0x608, 0x01002809u); // jalr a1,t0
+        put32(image, text + 0x60C, 0x00000000u); // nop (delay)
+        put32(image, text + 0x610, 0x801CDF8Cu); // handler pointer
+        put32(image, text + 0x614, 0x00000001u); // bound flag
+        put32(image, text + 0x618, 0x5F4A424Fu); // "OBJ_"
+        put32(image, text + 0x61C, 0x0054494Cu); // "LIT\0"
+        auto exe = parse(image);
+        PSXRecomp::FunctionAnalyzer analyzer(exe);
+        const auto result = analyzer.analyze_exact_entries({kLoad + 0x600});
+        CHECK(result.exact_reachable_pcs.count(kLoad + 0x60C) &&
+              !result.exact_reachable_pcs.count(kLoad + 0x610) &&
+              !result.exact_reachable_pcs.count(kLoad + 0x618),
+              "a JALR whose continuation decodes as reserved opcodes ends the walk");
+        bool bounded = false;
+        for (const auto& function : result.functions)
+            if (function.start_addr == kLoad + 0x600)
+                bounded = function.end_addr == kLoad + 0x610;
+        CHECK(bounded, "the stub's extent ends after its JALR delay slot");
+    }
+
+    // A JALR with a non-ra link whose continuation IS code keeps it: SF3's
+    // per-frame function at 0x8001E07C calls through `jalr t0,t1` and goes on.
+    {
+        auto image = make_exe_buffer(0x1000, kLoad + 0x700);
+        put32(image, text + 0x700, 0x01204009u); // jalr t0,t1
+        put32(image, text + 0x704, 0x00000000u); // nop (delay)
+        put32(image, text + 0x708, 0x24020001u); // addiu v0,zero,1
+        put32(image, text + 0x70C, 0x03E00008u); // jr ra
+        put32(image, text + 0x710, 0x00000000u); // nop
+        auto exe = parse(image);
+        PSXRecomp::FunctionAnalyzer analyzer(exe);
+        const auto result = analyzer.analyze_exact_entries({kLoad + 0x700});
+        CHECK(result.exact_reachable_pcs.count(kLoad + 0x708) &&
+              result.exact_reachable_pcs.count(kLoad + 0x70C),
+              "a non-ra JALR followed by real code keeps its continuation");
+    }
+
     if (failures) {
         std::fprintf(stderr, "FAILED (%d)\n", failures);
         return 1;

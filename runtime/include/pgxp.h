@@ -364,7 +364,14 @@ void pgxp_projective_scope_end(PGXPProjectiveScope *scope);
 enum {
     PGXP_F_VX=1u<<0, PGXP_F_VY=1u<<1, PGXP_F_VZ=1u<<2,
     PGXP_F_PROJECTION=1u<<3, PGXP_F_DX=1u<<4, PGXP_F_DY=1u<<5,
-    PGXP_F_UNCLAMPED=1u<<6, PGXP_F_VXY=PGXP_F_VX|PGXP_F_VY
+    PGXP_F_UNCLAMPED=1u<<6, PGXP_F_VXY=PGXP_F_VX|PGXP_F_VY,
+    /* Bit-field coordinates (engine-internal, register and memory shadows):
+     * x16 / y16 hold a coordinate whose 11-bit field sits at a bit offset
+     * other than the standard half (0 for X, 16 for Y). Exact bit moves
+     * (shifts, covering masks, OR / disjoint ADDU) carry it; landing back on
+     * the standard half with sign fill turns it into PGXP_F_VX / VY. Never
+     * set together with the same axis' VX / VY. */
+    PGXP_F_FX=1u<<7, PGXP_F_FY=1u<<8
 };
 typedef struct PGXPWordShadow {
     uint32_t address, value, source_generation, valid;

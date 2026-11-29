@@ -117,10 +117,43 @@ static void read_seek_interrupted(void) {
     CHECK(!(stat_reg & (CDSTAT_READ | CDSTAT_SEEK)));
 }
 
+static void seek_over_running_read(uint8_t cmd) {
+    /* SeekL/SeekP issued over a running ReadS (Syphon Filter 3 before its intro
+     * movie). Beetle Command_SeekL/SeekP acknowledge with the status from before
+     * the seek, report only Seek while it runs, and complete in standby (motor
+     * on, no Read/Seek/Play). A Read bit left on after the seek makes that game
+     * Pause before its next read and abandon the movie stream. */
+    setup();
+    reading = 0;
+    setloc_pending = 0;
+    exec_command(0x1B);
+    sector();
+    response_clear(); ack();
+    CHECK(reading && (stat_reg & (CDSTAT_READ | CDSTAT_SEEK)) == CDSTAT_READ);
+    const uint8_t before = stat_reg;
+    param_fifo[0] = 0; param_fifo[1] = 2; param_fifo[2] = 0x20;
+    param_count = 3;
+    exec_command(0x02);
+    response_clear(); ack();
+    exec_command(cmd);
+    CHECK(irq_flag == CDIRQ_ACK && response_count == 1 && response_fifo[0] == before);
+    CHECK((stat_reg & (CDSTAT_READ | CDSTAT_SEEK | CDSTAT_PLAY)) == CDSTAT_SEEK);
+    response_clear(); ack();
+    psx_cycle_count += 100000000;
+    process_pending(0);
+    CHECK(irq_flag == CDIRQ_COMPLETE && response_count == 1);
+    CHECK((stat_reg & (CDSTAT_READ | CDSTAT_SEEK | CDSTAT_PLAY)) == 0);
+    CHECK(stat_reg & CDSTAT_MOTOR);
+    CHECK(response_fifo[0] == stat_reg);
+    response_clear(); ack();
+}
+
 int main(void) {
     read_seek_and_restore(0x06);
     read_seek_and_restore(0x1B);
     read_seek_interrupted();
-    puts("PASS: GetlocL seek errors, sector headers, pause/resume and snapshots");
+    seek_over_running_read(0x15);
+    seek_over_running_read(0x16);
+    puts("PASS: GetlocL seek errors, sector headers, pause/resume, seek status and snapshots");
     return 0;
 }

@@ -155,6 +155,7 @@ extern int beetle_spu_get_global_state(
 #include "audio_trace.h"
 #include "parity_trace.h"
 #include "device_trace.h"
+#include "input_schedule.h"
 #include "png_write.h"   /* png_write_rgb — shared PNG encoder (matches runtime) */
 extern void beetle_history_get_bounds(uint64_t *out_count,
                                        uint64_t *out_oldest,
@@ -296,6 +297,15 @@ static uint32_t hex_to_u32(const char *s) {
 }
 
 /* ---- Command handlers ---- */
+
+static void h_input_schedule_status(int id, const char *json) {
+    (void)json;
+    int steps; long long rel; unsigned applied;
+    input_schedule_status(&steps, &rel, &applied);
+    send_fmt("{\"id\":%d,\"ok\":true,\"steps\":%d,\"rel_frame\":%lld,\"applied\":%u,"
+             "\"frame\":%u}\n",
+             id, steps, rel, applied, beetle_get_frame_count());
+}
 
 static void h_ping(int id, const char *json) {
     (void)json;
@@ -1651,6 +1661,7 @@ typedef struct { const char *name; cmd_handler handler; } CmdEntry;
 
 static const CmdEntry CMDS[] = {
     { "ping",                  h_ping },
+    { "input_schedule_status", h_input_schedule_status },
     { "parity_dump",           h_parity_dump },
     { "parity_ctl",            h_parity_ctl },
     { "devtrace_dump",         h_devtrace_dump },
@@ -1845,6 +1856,11 @@ void beetle_debug_server_shutdown(void) {
 }
 
 int beetle_debug_server_get_input_override(void) {
+    /* Anchor-relative file schedule, same code as psx-runtime (input_schedule.h). */
+    uint32_t araw, aphys, eraw, ephys, maxh, hits; int armed;
+    beetle_cyc_watch_get_state(&araw, &aphys, &eraw, &ephys, &maxh, &hits, &armed);
+    int scheduled = input_schedule_next(hits > 0);
+    if (scheduled >= 0) return scheduled;
     int cur = s_input_override;
     /* s_input_frames == 0 means hold until clear_input (psx-runtime
      * semantics). A finite count delivers exactly that many frames. */

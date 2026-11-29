@@ -629,6 +629,24 @@ struct ExactWalkResult {
 
 static ExactCf exact_classify_cf(uint32_t pc, uint32_t instr);
 
+/* Primary opcodes a PS1 (R3000A + GTE) can execute. COP1/COP3, the MIPS II
+ * branch-likely encodings and LWC1/LWC3/SWC1/SWC3 raise Reserved Instruction
+ * on the R3000A, so real code never contains them; data often does. Shared by
+ * the extent walks so they agree on what "decodes as code" means. */
+static bool exact_valid_primary(uint32_t instr) {
+    static const bool valid[64] = {
+        true,  true,  true,  true,  true,  true,  true,  true,   // 0x00-0x07
+        true,  true,  true,  true,  true,  true,  true,  true,   // 0x08-0x0F
+        true,  false, true,  false, false, false, false, false,  // 0x10-0x17
+        false, false, false, false, false, false, false, false,  // 0x18-0x1F
+        true,  true,  true,  true,  true,  true,  true,  false,  // 0x20-0x27
+        true,  true,  true,  true,  false, false, true,  false,  // 0x28-0x2F
+        true,  false, true,  false, false, false, false, false,  // 0x30-0x37
+        true,  false, true,  false, false, false, false, false,  // 0x38-0x3F
+    };
+    return valid[(instr >> 26) & 0x3Fu];
+}
+
 static bool exact_is_jr_ra_word(uint32_t instr) {
     return instr == 0x03E00008u;
 }
@@ -1750,6 +1768,74 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
                      producer_for(addr) == entry_producer));
         };
 
+        // A JALR need not return to pc+8: a lazy-binding stub such as
+        // `jalr a1,t0` passes its own record (pointer, flag, name) to a resolver
+        // in the link register, and the bound handler returns through the
+        // caller's untouched ra. Following pc+8 regardless walks that record
+        // and everything after it as code, until the walk reaches words the
+        // code generator cannot translate (Syphon Filter 3's object registry at
+        // 0x8010BAC0: 12 TODO opcodes, every fragment rejected). So only follow
+        // the continuation when the code reachable from it within a bounded
+        // window decodes as R3000A code. Real code after a call never contains
+        // a reserved primary opcode. If the guest ever does return to a
+        // rejected continuation, the emitter's out-of-function continuation
+        // dispatches there at run time, so behaviour is unchanged.
+        constexpr size_t kContinuationProbe = 256;
+        std::map<uint32_t, bool> continuation_is_code;
+        auto call_continuation_is_code = [&](uint32_t cont) -> bool {
+            auto known = continuation_is_code.find(cont);
+            if (known != continuation_is_code.end()) return known->second;
+            std::set<uint32_t> seen;
+            std::vector<uint32_t> pending{cont};
+            size_t budget = kContinuationProbe;
+            bool is_code = true;
+            auto check = [&](uint32_t addr) {
+                if (!in_function(addr)) return true;
+                auto word = exe_.read_word(addr);
+                return !word.has_value() || exact_valid_primary(*word);
+            };
+            while (is_code && !pending.empty() && budget > 0) {
+                uint32_t pc = pending.back();
+                pending.pop_back();
+                if (seen.count(pc) || !in_function(pc)) continue;
+                auto word = exe_.read_word(pc);
+                if (!word.has_value()) continue;
+                seen.insert(pc);
+                --budget;
+                if (!exact_valid_primary(*word)) { is_code = false; break; }
+                ExactCf cf = exact_classify_cf(pc, *word);
+                switch (cf.kind) {
+                case ExactCfKind::Normal:
+                    pending.push_back(pc + 4u);
+                    break;
+                case ExactCfKind::Branch:
+                    is_code = check(pc + 4u);
+                    pending.push_back(pc + 8u);
+                    pending.push_back(cf.target);
+                    break;
+                case ExactCfKind::BranchNever:
+                case ExactCfKind::Jal:
+                case ExactCfKind::Jalr:
+                    is_code = check(pc + 4u);
+                    pending.push_back(pc + 8u);
+                    break;
+                case ExactCfKind::BranchNeverLikely:
+                    pending.push_back(pc + 8u);
+                    break;
+                case ExactCfKind::Jump:
+                    is_code = check(pc + 4u);
+                    pending.push_back(cf.target);
+                    break;
+                case ExactCfKind::JrRa:
+                case ExactCfKind::JrOther:
+                    is_code = check(pc + 4u);
+                    break;
+                }
+            }
+            continuation_is_code[cont] = is_code;
+            return is_code;
+        };
+
         while (!work.empty()) {
             uint32_t pc = work.front();
             work.pop();
@@ -1795,7 +1881,8 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
                 break;
             case ExactCfKind::Jalr:
                 if (in_function(delay)) wr.visited.insert(delay);
-                if (in_function(pc + 8u)) work.push(pc + 8u);
+                if (in_function(pc + 8u) && call_continuation_is_code(pc + 8u))
+                    work.push(pc + 8u);
                 {
                     uint32_t target = 0;
                     uint32_t target_reg = (instr >> 21) & 0x1Fu;
@@ -2569,17 +2656,7 @@ FunctionAnalysisResult FunctionAnalyzer::analyze() {
     // Same primary-opcode validity table as is_likely_data_section so the two
     // agree on what "clean code" means (COP2/GTE, LWC2/SWC2 are valid PS1 ops).
     auto valid_primary_p3 = [](uint32_t instr) -> bool {
-        static const bool valid[64] = {
-            true,  true,  true,  true,  true,  true,  true,  true,   // 0x00-0x07
-            true,  true,  true,  true,  true,  true,  true,  true,   // 0x08-0x0F
-            true,  false, true,  false, false, false, false, false,  // 0x10-0x17
-            false, false, false, false, false, false, false, false,  // 0x18-0x1F
-            true,  true,  true,  true,  true,  true,  true,  false,  // 0x20-0x27
-            true,  true,  true,  true,  false, false, true,  false,  // 0x28-0x2F
-            true,  false, true,  false, false, false, false, false,  // 0x30-0x37
-            true,  false, true,  false, false, false, false, false,  // 0x38-0x3F
-        };
-        return valid[(instr >> 26) & 0x3Fu];
+        return exact_valid_primary(instr);
     };
     // Mirror exact-entry discovery's strict bounded-switch recognizer so the
     // final extent cannot disagree about which JR targets are code.
