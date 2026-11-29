@@ -564,6 +564,25 @@ class ModPackageImageTest(unittest.TestCase):
 
 
 class AotMethodsTest(unittest.TestCase):
+    def test_extent_runtime_patches(self):
+        # Code the game rewrites at runtime: a jalr the game turns into a nop.
+        code = struct.pack('<4I', 0x27BDFFE8, 0x01204009, 0x00000000, 0x03E00008)
+        disc = FakeDisc({'BOOT.EXE': b'\0' * 0x10 + code})
+        extent = dict(file='BOOT.EXE', file_offset='0x10', base='0x80010000', address='0x80010000',
+                      size='0x10', sha256=sha(code), load_addr='0x80010000',
+                      runtime_patches=[dict(address='0x80010004', stock='0x01204009', value='0x0',
+                                            reason='the game stores a nop over this jalr')])
+        spec = dict(method='fixed_address_extents', allow_missing=True, extents=[extent])
+        source, = pipeline.positioned_sources(disc, [spec])
+        self.assertEqual(source['body'], code[:4] + b'\0\0\0\0' + code[8:])
+        self.assertIn('+PATCHED:80010004', source['name'])
+        wrong = dict(extent, runtime_patches=[dict(extent['runtime_patches'][0], stock='0x01204008')])
+        with self.assertRaisesRegex(ValueError, 'stock word changed'):
+            pipeline.positioned_sources(disc, [dict(spec, extents=[wrong])])
+        unexplained = dict(extent, runtime_patches=[dict(extent['runtime_patches'][0], reason=' ')])
+        with self.assertRaisesRegex(ValueError, 'needs a reason'):
+            pipeline.positioned_sources(disc, [dict(spec, extents=[unexplained])])
+
     def test_counted_original_members_at_multiple_heap_placements(self):
         # A relocated callback pointer enters a frameless return stub.
         image = struct.pack('<4I', 8, 0x12345678, 0x03e00008, 0)

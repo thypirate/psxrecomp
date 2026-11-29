@@ -315,6 +315,30 @@ def extent_sources(disc, spec):
         base = number(item['load_addr'])
         require(in_ram(base, size) and base % 4 == 0, 'Extent image outside RAM')
         name = f"{item['file'].upper()}@{address:08X}+{size:X}"
+        # Words the game itself rewrites in this code at runtime (self-modifying
+        # code, e.g. a jalr patched to a nop). The extent hash above still pins
+        # the original bytes; each patch names its stock word, which must be on
+        # the disc, and the value the game stores. The patched image is a second
+        # producer for the same addresses: the static dispatcher's per-function
+        # CRC gate selects it only while the patched code is resident.
+        patches = item.get('runtime_patches', [])
+        if patches:
+            patched = bytearray(body)
+            seen = set()
+            for patch in patches:
+                at = number(patch['address'])
+                require(patch.get('reason', '').strip(), 'Runtime patch needs a reason')
+                require(at % 4 == 0 and base <= at <= base + size - 4,
+                        f'Runtime patch outside extent: {at:#x}')
+                require(at not in seen, f'Duplicate runtime patch: {at:#x}')
+                seen.add(at)
+                word = at - base
+                stock, = struct.unpack_from('<I', patched, word)
+                require(stock == number(patch['stock']),
+                        f'Runtime patch stock word changed at {at:#x}: {stock:#010x}')
+                struct.pack_into('<I', patched, word, number(patch['value']) & 0xFFFFFFFF)
+            body = bytes(patched)
+            name += '+PATCHED:' + ','.join(f'{number(p["address"]):08X}' for p in patches)
         sources.append(dict(name=name, base=base, body=body, spec={**spec, **item},
                             source_file=item['file'].upper(), source_offset=offset, aliases=[]))
     return sources
