@@ -38,11 +38,14 @@ static int      s_game_started = 0;
 extern void cdrom_notify_game_started(void);
 extern void boot_state_trigger_capture(const CPUState* cpu);
 
+void (*g_fntrace_game_phase_hook)(int game_started) = 0;
+
 void fntrace_set_game_range(uint32_t lo, uint32_t hi) {
     /* lo is treated as entry_pc; hi is ignored (kept for API compat). */
     (void)hi;
     s_game_entry_phys = lo & 0x1FFFFFFFu;
     s_game_started = 0;
+    if (g_fntrace_game_phase_hook) g_fntrace_game_phase_hook(0);
 }
 
 int fntrace_is_game_started(void) { return s_game_started; }
@@ -51,6 +54,7 @@ void (*g_fntrace_game_load_hook)(void) = 0;
 void fntrace_restore_game_started(int started) {
     if (started && !s_game_started && g_fntrace_game_load_hook) g_fntrace_game_load_hook();
     s_game_started = started != 0;
+    if (g_fntrace_game_phase_hook) g_fntrace_game_phase_hook(s_game_started);
 }
 
 /* Centralised game-start transition.  Idempotent — safe to call from both
@@ -62,6 +66,8 @@ void (*g_fntrace_game_entry_hook)(void) = 0;
 void fntrace_mark_game_started(CPUState* cpu) {
     if (s_game_started) return;
     s_game_started = 1;
+    /* Phase first: the image baseline below reads the overlay-region floor. */
+    if (g_fntrace_game_phase_hook) g_fntrace_game_phase_hook(1);
     if (g_fntrace_game_entry_hook) g_fntrace_game_entry_hook();
     extern void dirty_ram_clear_image_baseline(void);
     dirty_ram_clear_image_baseline();

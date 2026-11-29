@@ -671,6 +671,29 @@ static void callret_end(uint32_t idx, CPUState *cpu, uint32_t path) {
  * load. See dirty_ram_interp.h for the per-game rationale. */
 uint32_t g_overlay_region_floor = OVERLAY_REGION_FLOOR_DEFAULT;
 
+/* The floor before and after game entry. A title's [runtime]
+ * overlay_region_floor / PSX_OVERLAY_REGION_FLOOR override describes ITS
+ * text, which only exists once the game EXE is running. Before entry an LLE
+ * boot runs the real BIOS shell from RAM 0x30000-0x5B000, inside a lowered
+ * floor's range; classing the shell as overlay code there sent a cold
+ * SCPH-1001 LLE boot to PC 0 at frame 386 (Syphon Filter 3, floor 0x10000).
+ * So the boot phase keeps the game-text-end floor and the override applies
+ * from game entry on. Both default to the BIOS-only value. */
+static uint32_t s_overlay_floor_boot  = OVERLAY_REGION_FLOOR_DEFAULT;
+static uint32_t s_overlay_floor_entry = OVERLAY_REGION_FLOOR_DEFAULT;
+
+void dirty_ram_set_overlay_floors(uint32_t boot_floor, uint32_t entry_floor,
+                                  int game_started) {
+    s_overlay_floor_boot  = boot_floor;
+    s_overlay_floor_entry = entry_floor;
+    dirty_ram_overlay_floor_on_game_phase(game_started);
+}
+
+void dirty_ram_overlay_floor_on_game_phase(int game_started) {
+    g_overlay_region_floor = game_started ? s_overlay_floor_entry
+                                          : s_overlay_floor_boot;
+}
+
 /* Text-image base (phys) = the loaded game's main-EXE load address. Defaults to
  * the kernel-window end so the below-text overlay clause is empty until a
  * high-loading game pins it; main.cpp sets it at game load. See the header. */

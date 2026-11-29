@@ -316,6 +316,10 @@ extern "C" {
     extern uint64_t s_frame_count;
     extern uint32_t g_overlay_region_floor;
     extern uint32_t g_text_image_lo;
+    /* dirty_ram_interp.c: overlay-region floor per game phase */
+    void dirty_ram_set_overlay_floors(uint32_t boot_floor, uint32_t entry_floor,
+                                      int game_started);
+    void dirty_ram_overlay_floor_on_game_phase(int game_started);
     extern int      g_psx_cps_mode;
     extern uint64_t g_slice_fired, g_slice_irq_taken, g_dirty_ram_insns_run;
     extern uint64_t g_dirty_window_dispatches;
@@ -19535,6 +19539,7 @@ int main(int argc, char** argv) {
     psx_crash_trace_install_handlers();
     bios_phase_report_install();
     g_fntrace_game_load_hook = dirty_ram_pc_table_game_load;
+    g_fntrace_game_phase_hook = dirty_ram_overlay_floor_on_game_phase;
 #if defined(RECOMP_LAUNCHER)
     launcher_boot_timing_mark("host:crash_handlers");
 #endif
@@ -20520,6 +20525,8 @@ int main(int argc, char** argv) {
                 uint32_t text_end = (gc.load_address + gc.text_size) & 0x1FFFFFFFu;
                 if (text_end > 0x00010000u /* DIRTY_RAM_KERNEL_WINDOW_END */)
                     g_overlay_region_floor = text_end;
+                const uint32_t boot_floor = g_overlay_region_floor;
+                uint32_t entry_floor = boot_floor;
                 /* Pin the text BASE too. The floor alone assumes the boot EXE
                  * sits at the bottom of RAM; a high-loading EXE (Klonoa
                  * 0x180000, SFA3 0x113B00) streams its overlays into the RAM
@@ -20533,22 +20540,35 @@ int main(int argc, char** argv) {
                  * range). Lowering the floor routes those regions through local-flow
                  * chaining and makes them overlay-cache candidates, so live-byte
                  * closures can own them instead of single-instruction dispatch
-                 * thrash. Clamped to stay above the kernel window. */
+                 * thrash. Clamped to stay above the kernel window.
+                 * The override describes the GAME's text, so it takes effect at
+                 * game entry (fntrace game-phase hook); before that an LLE boot
+                 * runs the BIOS shell from RAM inside a lowered range, which
+                 * must not be classed as overlay code. See dirty_ram_interp.c. */
                 if (gc.runtime.has_overlay_region_floor) {
                     uint32_t v = gc.runtime.overlay_region_floor & 0x1FFFFFFFu;
-                    if (v >= 0x00010000u) g_overlay_region_floor = v;
+                    if (v >= 0x00010000u) entry_floor = v;
                 }
                 {
                     const char* fenv = std::getenv("PSX_OVERLAY_REGION_FLOOR");
                     if (fenv && fenv[0]) {
                         uint32_t v = (uint32_t)strtoul(fenv, nullptr, 0) & 0x1FFFFFFFu;
-                        if (v >= 0x00010000u) g_overlay_region_floor = v;
+                        if (v >= 0x00010000u) entry_floor = v;
                     }
                 }
-                std::fprintf(stdout,
-                    "psxrecomp: overlay_region_floor = 0x%05X (game text end), "
-                    "text_image_lo = 0x%05X\n",
-                    g_overlay_region_floor, g_text_image_lo);
+                dirty_ram_set_overlay_floors(boot_floor, entry_floor,
+                                             fntrace_is_game_started());
+                if (entry_floor == boot_floor)
+                    std::fprintf(stdout,
+                        "psxrecomp: overlay_region_floor = 0x%05X (game text end), "
+                        "text_image_lo = 0x%05X\n",
+                        boot_floor, g_text_image_lo);
+                else
+                    std::fprintf(stdout,
+                        "psxrecomp: overlay_region_floor = 0x%05X (game text end) "
+                        "until game entry, then 0x%05X (configured), "
+                        "text_image_lo = 0x%05X\n",
+                        boot_floor, entry_floor, g_text_image_lo);
             }
             /* Overlay DLL cache (Layer A): stash config now; heavy init
              * (cache scan / ABI preflight / resident LoadLibrary) runs after

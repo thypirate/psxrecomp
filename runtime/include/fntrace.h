@@ -102,6 +102,12 @@ void fntrace_restore_game_started(int started);
 void fntrace_mark_game_started(CPUState* cpu);
 /* Host-only report before game entry moves interpreter rows. */
 extern void (*g_fntrace_game_entry_hook)(void);
+/* Host-only: the game phase changed (1 = entered, also after a restore into a
+ * started machine; 0 = not started, after a restore to before entry or when
+ * the game range is re-armed). Runs before the entry baseline clear. main.cpp
+ * points it at dirty_ram_overlay_floor_on_game_phase; a test that links
+ * fntrace.c alone leaves it null. */
+extern void (*g_fntrace_game_phase_hook)(int game_started);
 /* Host-only: runs once when the game is entered, or when a restore moves the
  * machine from before game entry to after it. main.cpp points it at
  * dirty_ram_pc_table_game_load; a test that links fntrace.c alone leaves it
