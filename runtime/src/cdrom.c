@@ -2576,17 +2576,25 @@ static void exec_command(uint8_t cmd) {
             set_irq(CDIRQ_ERROR);
             break;
         }
-        ++s_stream_generation;
-        stop_read_stream();
-        xa_reset_decode();
-        spu_cd_audio_reset();
-        stop_cdda_playback();
-        read_min = seek_min;
-        read_sec = seek_sec;
-        read_sect = seek_sect;
-        stat_reg |= CDSTAT_SEEK;
-        response_push(stat_reg);
-        set_irq(CDIRQ_ACK);
+        {
+            /* The INT3 acknowledge carries the status from before the seek
+             * starts (Beetle Command_SeekL/SeekP: MakeStatus() runs before
+             * DriveStatus becomes SEEKING). While the seek runs the drive is
+             * seeking, not reading or playing, so Seek is the only state bit
+             * left; a SeekL issued over a running ReadS used to keep Read. */
+            const uint8_t ack_stat = stat_reg;
+            ++s_stream_generation;
+            stop_read_stream();
+            xa_reset_decode();
+            spu_cd_audio_reset();
+            stop_cdda_playback();
+            read_min = seek_min;
+            read_sec = seek_sec;
+            read_sect = seek_sect;
+            stat_reg = (uint8_t)((stat_reg & ~(CDSTAT_READ | CDSTAT_PLAY)) | CDSTAT_SEEK);
+            response_push(ack_stat);
+            set_irq(CDIRQ_ACK);
+        }
         {
             int lat = seek_complete_delay_cycles();
             pending_arm(cmd, lat, 1); /* 0x15/0x16 — completed in process_pending */
@@ -2738,7 +2746,11 @@ static void process_pending(uint32_t cycles) {
     case 0x15: /* SeekL complete */
     case 0x16: /* SeekP complete */
         stat_reg &= ~CDSTAT_SEEK;
-        stat_reg |= CDSTAT_READ;   /* PSX-CD-003: GT1 waits for READ after seek */
+        /* A completed SeekL/SeekP leaves the drive in standby: motor on, no
+         * Read/Seek/Play (Beetle: DriveStatus = StatusAfterSeek = DS_STANDBY,
+         * MakeStatus() 0x02). Reporting Read here (2795b5a0, "PSX-CD-003: GT1
+         * waits for READ after seek", no evidence recorded) made Syphon Filter 3
+         * Pause before every post-seek ReadN and abandon its intro movie. */
         setloc_seek_far = 0;
         setloc_pending = 0;
         last_sector_have_raw = GETLOCL_NO_HEADER;
