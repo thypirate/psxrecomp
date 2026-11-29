@@ -57,6 +57,7 @@ struct PGXPValue {
     int32_t  x16, y16;   /* sub-pixel screen coords, 16.16                    */
     uint16_t z;          /* projected SZ depth (perspective source), 0 = none */
     uint16_t flags;
+    uint8_t  fxoff, fyoff; /* bit offset of the X / Y field under F_FX / F_FY */
     uint32_t value;      /* the guest word this shadow describes              */
     uint32_t gen;        /* valid iff == s_gen (O(1) invalidate-all)          */
     PGXPProjection projection;
@@ -564,7 +565,13 @@ extern "C" int pgxp_capture_word_shadow(uint32_t addr, uint32_t expected,
         receipt.x16 = source->x16;
         receipt.y16 = source->y16;
         receipt.z = source->z;
-        receipt.flags = source->flags;
+        /* A receipt has no field offsets: a bit-field coordinate is dropped
+         * rather than restored as a standard half. */
+        uint16_t flags = source->flags;
+        if (flags & PGXP_F_FX) flags &= (uint16_t)~(PGXP_F_FX | PGXP_F_DX);
+        if (flags & PGXP_F_FY) flags &= (uint16_t)~(PGXP_F_FY | PGXP_F_DY);
+        if (!(flags & (PGXP_F_VX | PGXP_F_VY))) flags &= (uint16_t)~PGXP_F_VZ;
+        receipt.flags = flags;
         receipt.projection = source->projection;
     }
     *out = receipt;
@@ -726,6 +733,10 @@ static inline void pv_validate(PGXPValue *pv, uint32_t actual) {
         pv->flags &= (uint16_t)~(PGXP_F_VX | PGXP_F_DX | PGXP_F_VZ);
     if ((pv->flags & PGXP_F_VY) && (diff & 0xFFFF0000u))
         pv->flags &= (uint16_t)~(PGXP_F_VY | PGXP_F_DY | PGXP_F_VZ);
+    if ((pv->flags & PGXP_F_FX) && ((diff >> pv->fxoff) & 0x7FFu))
+        pv->flags &= (uint16_t)~(PGXP_F_FX | PGXP_F_DX | PGXP_F_VZ);
+    if ((pv->flags & PGXP_F_FY) && ((diff >> pv->fyoff) & 0x7FFu))
+        pv->flags &= (uint16_t)~(PGXP_F_FY | PGXP_F_DY | PGXP_F_VZ);
     pv->value = actual;
 }
 
@@ -962,6 +973,10 @@ static void publish_half_shadow(PGXPValue *dst, uint32_t addr, uint32_t value,
      * half-write — the vertex it described no longer exists whole. */
     if (hi_half) dst->value = (dst->value & 0x0000FFFFu) | (half << 16);
     else         dst->value = (dst->value & 0xFFFF0000u) | half;
+    /* A bit-field coordinate may straddle the halves: any partial write
+     * drops it (and the derived mark that belonged to it). */
+    if (dst->flags & PGXP_F_FX) dst->flags &= (uint16_t)~(PGXP_F_FX | PGXP_F_DX);
+    if (dst->flags & PGXP_F_FY) dst->flags &= (uint16_t)~(PGXP_F_FY | PGXP_F_DY);
     dst->flags &= (uint16_t)~((hi_half ? (PGXP_F_VY | PGXP_F_DY) : (PGXP_F_VX | PGXP_F_DX)) |
                               PGXP_F_VZ | PGXP_F_PROJECTION | PGXP_F_UNCLAMPED);
     dst->z = 0;
@@ -1753,6 +1768,192 @@ extern "C" void psx_pgxp_region_add_immediates(CPUState *cpu,
     }
 }
 
+/* ---- Bit-field coordinates ----------------------------------------------
+ * Some engines keep projected vertices in their own packed words: Syphon
+ * Filter 3 stores x11 | y11 << 11 | (SZ >> 3) << 22 after RTPT and rebuilds
+ * SXY per triangle with sll/sra/andi/or before MTC2 (FUN_8001e07c). The half
+ * model above only knows coordinates at bit 0 and bit 16, so every such
+ * vertex lost its precision. Here a coordinate is an 11-bit field (the GPU's
+ * coordinate width) at any bit offset, carrying its 16.16 value. Only exact
+ * bit moves carry it: shifts that keep all 11 bits, AND masks that cover
+ * them, and OR / XOR / disjoint ADD where the other operand is zero there.
+ * A field back at bit 0 or 16 whose half is its sign extension becomes the
+ * standard VX / VY half, so every existing consumer applies unchanged. */
+struct PGXPField {
+    int32_t  c16;       /* 16.16 value; integer part == sext11(field)       */
+    uint8_t  off;       /* bit offset of the 11-bit field                   */
+    uint8_t  derived;   /* carries a derived rounding window (DX / DY)      */
+    uint8_t  has_z;
+    uint16_t z;
+};
+
+static inline int32_t sext11(uint32_t v) { return (int32_t)(v << 21) >> 21; }
+
+/* A 16-bit half that is exactly its own 11-bit field, sign-extended. */
+static inline int half_is_field(uint32_t half16) {
+    return sext11(half16 & 0x7FFu) == (int32_t)(int16_t)(uint16_t)half16;
+}
+
+static inline int field_matches(int32_t c16, int derived, int32_t integer) {
+    const int64_t d = (int64_t)c16 - (int64_t)integer * 65536;
+    return derived ? (d > -65536 && d < 2 * 65536) : (d >= 0 && d < 65536);
+}
+
+/* The coordinate fields an operand shadow holds for the word val (at most
+ * two: the low / high half or the F_FX / F_FY slots). */
+static int operand_fields(const PGXPValue *pv, uint32_t val, PGXPField out[2]) {
+    if (!pv || pv->gen != s_gen || (pv->flags & PGXP_F_UNCLAMPED)) return 0;
+    const uint8_t hz = has_depth(pv) ? 1 : 0;
+    int n = 0;
+    for (int slot = 0; slot < 2; ++slot) {
+        PGXPField f{};
+        const uint16_t std_f = slot ? PGXP_F_VY : PGXP_F_VX;
+        const uint16_t fld_f = slot ? PGXP_F_FY : PGXP_F_FX;
+        const uint16_t der_f = slot ? PGXP_F_DY : PGXP_F_DX;
+        if ((pv->flags & std_f) && comp_tracked(pv, val, slot)) {
+            /* A standard half keeps its integer on the whole 16-bit half
+             * (carry_field); as a field it is the 11-bit sign extension. */
+            const uint32_t half = slot ? val >> 16 : val & 0xFFFFu;
+            f.off = slot ? 16 : 0;
+            f.c16 = (int32_t)((int64_t)(slot ? pv->y16 : pv->x16) +
+                    ((int64_t)sext11(half) - (int16_t)(uint16_t)half) * 65536);
+        } else if (pv->flags & fld_f) {
+            f.off = slot ? pv->fyoff : pv->fxoff;
+            if (((pv->value ^ val) >> f.off) & 0x7FFu) continue;   /* field changed */
+            f.c16 = slot ? pv->y16 : pv->x16;
+        } else continue;
+        f.derived = (pv->flags & der_f) ? 1 : 0;
+        f.has_z = hz;
+        f.z = pv->z;
+        out[n++] = f;
+    }
+    return n;
+}
+
+static int fields_wanted(uint32_t instr) {
+    const uint32_t op = f_op(instr);
+    if (op == 0) {
+        switch (f_funct(instr)) {
+        case 0x00: case 0x02: case 0x03: case 0x04: case 0x06: case 0x07:
+        case 0x20: case 0x21: case 0x24: case 0x25: case 0x26:
+            return f_rd(instr) != 0;
+        default: return 0;
+        }
+    }
+    return (op == 0x0C || op == 0x0D || op == 0x0E) && f_rt(instr) != 0;
+}
+
+static inline int shadow_has_coords(uint32_t r) {
+    return r != 0 && s_gpr[r].gen == s_gen &&
+           (s_gpr[r].flags & (PGXP_F_VXY | PGXP_F_FX | PGXP_F_FY));
+}
+
+/* Operand snapshots (taken before alu_halves resets a destination that may
+ * alias a source), then the bit-field result added to the destination. */
+static void alu_fields(uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2,
+                       const PGXPValue *a, const PGXPValue *b) {
+    const uint32_t op = f_op(instr);
+    PGXPField in_a[2], in_b[2], kept[4];
+    const int na = operand_fields(a, s1, in_a);
+    int nb = 0, nk = 0;
+    uint32_t dreg;
+    if (op == 0) {
+        const uint32_t funct = f_funct(instr);
+        dreg = f_rd(instr);
+        if (funct <= 0x07) {                   /* SLL/SRL/SRA (V)            */
+            const uint32_t sh = funct < 4 ? f_shamt(instr) : (s2 & 31u);
+            const int left = (funct & 3u) == 0;
+            for (int i = 0; i < na; ++i) {
+                const int no = left ? (int)in_a[i].off + (int)sh : (int)in_a[i].off - (int)sh;
+                if (no < 0 || no + 11 > 32) continue;   /* bits shifted out */
+                kept[nk] = in_a[i]; kept[nk].off = (uint8_t)no; ++nk;
+            }
+        } else {
+            if (funct == 0x20 || funct == 0x21) { /* ADD: only as a disjoint OR */
+                if (s1 & s2) return;
+            }
+            nb = operand_fields(b, s2, in_b);
+            const int is_and = funct == 0x24;
+            for (int i = 0; i < na; ++i) {
+                const uint32_t o = (s2 >> in_a[i].off) & 0x7FFu;
+                if (is_and ? o == 0x7FFu : o == 0) kept[nk++] = in_a[i];
+            }
+            for (int i = 0; i < nb; ++i) {
+                const uint32_t o = (s1 >> in_b[i].off) & 0x7FFu;
+                if (is_and ? o == 0x7FFu : o == 0) kept[nk++] = in_b[i];
+            }
+        }
+    } else {                                   /* ANDI / ORI / XORI           */
+        dreg = f_rt(instr);
+        const uint32_t imm = instr & 0xFFFFu;
+        for (int i = 0; i < na; ++i) {
+            const uint32_t o = (imm >> in_a[i].off) & 0x7FFu;
+            if (op == 0x0C ? o == 0x7FFu : o == 0) kept[nk++] = in_a[i];
+        }
+    }
+    if (!nk || dreg == 0) return;
+    PGXPValue *dst = &s_gpr[dreg];
+    if (dst->gen != s_gen || dst->value != result) pv_reset(dst, result);
+
+    /* Two fields at one offset (an OR of two zero fields): ambiguous, drop. */
+    PGXPField placed[4];
+    int np = 0;
+    for (int i = 0; i < nk; ++i) {
+        int dup = 0;
+        for (int j = 0; j < nk; ++j)
+            if (j != i && kept[j].off == kept[i].off) dup = 1;
+        if (dup) continue;
+        if (!field_matches(kept[i].c16, kept[i].derived, sext11(result >> kept[i].off)))
+            continue;                          /* not this word's field       */
+        placed[np++] = kept[i];
+    }
+    int z_ok = 1;
+    uint16_t z = 0;
+    int carried = 0;
+    for (int i = 0; i < np; ++i) {
+        const PGXPField &f = placed[i];
+        /* The half model may already hold this coordinate: same standard
+         * offset and fraction (it rebases the integer onto the whole 16-bit
+         * half, the GPU decodes the 11-bit field). Count it, don't place it
+         * twice. */
+        if (f.off == 0 || f.off == 16) {
+            const int hi = f.off == 16;
+            const uint16_t std_f = hi ? PGXP_F_VY : PGXP_F_VX;
+            const int32_t have = hi ? dst->y16 : dst->x16;
+            if ((dst->flags & std_f) && ((have ^ f.c16) & 0xFFFF) == 0) {
+                if (!f.has_z || (carried && f.z != z)) z_ok = 0;
+                z = f.z;
+                ++carried;
+                continue;
+            }
+        }
+        const uint32_t half = f.off == 16 ? result >> 16 : result & 0xFFFFu;
+        if ((f.off == 0 || f.off == 16) &&
+            !(dst->flags & (f.off == 16 ? (PGXP_F_VY | PGXP_F_FY) : (PGXP_F_VX | PGXP_F_FX)))) {
+            /* Back on a standard half: the half model's convention, integer
+             * rebased onto the whole half (equal when it is sign-filled). */
+            const int32_t v = (int32_t)((int64_t)f.c16 +
+                ((int64_t)(int16_t)(uint16_t)half - sext11(half)) * 65536);
+            if (f.off == 16) { dst->y16 = v; dst->flags |= (uint16_t)(PGXP_F_VY | (f.derived ? PGXP_F_DY : 0)); }
+            else             { dst->x16 = v; dst->flags |= (uint16_t)(PGXP_F_VX | (f.derived ? PGXP_F_DX : 0)); }
+        } else if (!(dst->flags & (PGXP_F_VX | PGXP_F_FX))) {
+            dst->x16 = f.c16; dst->fxoff = f.off;
+            dst->flags |= (uint16_t)(PGXP_F_FX | (f.derived ? PGXP_F_DX : 0));
+        } else if (!(dst->flags & (PGXP_F_VY | PGXP_F_FY))) {
+            dst->y16 = f.c16; dst->fyoff = f.off;
+            dst->flags |= (uint16_t)(PGXP_F_FY | (f.derived ? PGXP_F_DY : 0));
+        } else continue;
+        if (!f.has_z || (carried && f.z != z)) z_ok = 0;
+        z = f.z;
+        ++carried;
+    }
+    /* Depth stays with fields that all came from one projected vertex. */
+    if (carried && z_ok && z != 0 && !(dst->flags & PGXP_F_VZ)) {
+        dst->z = z;
+        dst->flags |= PGXP_F_VZ;
+    }
+}
+
 extern "C" void psx_pgxp_alu(struct CPUState *cpu, uint32_t instr,
                              uint32_t result, uint32_t s1, uint32_t s2) {
     (void)cpu;
@@ -1762,7 +1963,18 @@ extern "C" void psx_pgxp_alu(struct CPUState *cpu, uint32_t instr,
     int dst = -1;
     double v = 0.0;
     const int has = s_cpu_mode && alu_scalar(instr, result, s1, s2, &dst, &v);
+    /* Bit-field snapshots: only for bit-moving ops with a coordinate operand. */
+    PGXPValue fa, fb;
+    const PGXPValue *pfa = nullptr, *pfb = nullptr;
+    if (fields_wanted(instr)) {
+        const uint32_t op = f_op(instr), funct = f_funct(instr);
+        const uint32_t ra = (op == 0 && funct <= 0x07) ? f_rt(instr) : f_rs(instr);
+        const uint32_t rb = (op == 0 && funct > 0x07) ? f_rt(instr) : 0;
+        if (shadow_has_coords(ra)) { fa = s_gpr[ra]; pfa = &fa; }
+        if (shadow_has_coords(rb)) { fb = s_gpr[rb]; pfb = &fb; }
+    }
     alu_halves(instr, result, s1, s2);
+    if (pfa || pfb) alu_fields(instr, result, s1, s2, pfa, pfb);
     if (dst > 0 && dst < 34) {
         if (has) sc_set(&s_gpr_s[dst], v, result);
         else     sc_kill(&s_gpr_s[dst]);

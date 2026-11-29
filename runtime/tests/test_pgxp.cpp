@@ -1164,6 +1164,73 @@ int main(void) {
         pgxp_set_source_tracking(0);
     }
 
+    /* --- bit-field vertex cache (Syphon Filter 3, FUN_8001e07c) ---
+     * After RTPT the game packs SXY into x11 | y11 << 11 | (SZ >> 3) << 22,
+     * stores it, and per triangle rebuilds SXY with sll/sra/andi/or before
+     * MTC2 + NCLIP + SWC2. Both tiers: these are exact bit moves. */
+    for (int mode = 0; mode < 2; ++mode) {
+        pgxp_set_cpu_mode(mode);
+        struct { int32_t x16, y16; } verts[] = {
+            { X16, Y16 },                                     /* 160.5, 80.25 */
+            { -57 * 65536 + 0x4000, -3 * 65536 + 0xC000 },    /* -56.75, -2.25 */
+        };
+        for (const auto &vt : verts) {
+            const uint32_t xi = (uint32_t)(vt.x16 >> 16) & 0xFFFFu;
+            const uint32_t yi = (uint32_t)(vt.y16 >> 16) & 0xFFFFu;
+            const uint32_t sxy = (yi << 16) | xi;
+            const uint32_t zbits = (uint32_t)(SZ3 >> 3) << 22;
+            #define SRL(rt, rd, sh) enc_r(0, rt, rd, sh, 0x02)
+            /* pack: mfc2 t5,SXY2 ; sll t6,t5,5 ; srl t6,t6,21 ; sll t6,t6,11 ;
+             *       andi t7,t5,0x7FF ; or t4,t7,t6 ; or t4,t4,t9(z) ; sw t4 */
+            pgxp_gte_push_sxy(vt.x16, vt.y16, SZ3, sxy);
+            psx_pgxp_cop2(nullptr, MFC2(13, 14), sxy, 0);
+            const uint32_t p1 = sxy << 5, p2 = p1 >> 21, p3 = p2 << 11;
+            psx_pgxp_alu(nullptr, SLL(13, 14, 5), p1, sxy, 5);
+            psx_pgxp_alu(nullptr, SRL(14, 14, 21), p2, p1, 21);
+            psx_pgxp_alu(nullptr, SLL(14, 14, 11), p3, p2, 11);
+            const uint32_t xf = sxy & 0x7FFu;
+            psx_pgxp_alu(nullptr, ANDI(13, 15, 0x7FF), xf, sxy, 0x7FFu);
+            const uint32_t w0 = xf | p3;
+            psx_pgxp_alu(nullptr, OR(15, 14, 12), w0, xf, p3);
+            psx_pgxp_alu(nullptr, LUI(25, zbits >> 16), zbits, 0, zbits >> 16);
+            const uint32_t w = w0 | zbits;
+            psx_pgxp_alu(nullptr, OR(12, 25, 12), w, w0, zbits);
+            psx_pgxp_store(nullptr, SW(1, 12), ADDR_A, w);
+            /* unpack: lw t8 ; sll at,t8,21 ; sra at,at,21 ; andi at,at,0xFFFF ;
+             *         sll t4,t8,10 ; sra t4,t4,21 ; sll t4,t4,16 ; or t4,t4,at ;
+             *         mtc2 t4,SXY0 ; swc2 SXY0 */
+            psx_pgxp_load(nullptr, LW(1, 24), ADDR_A, w);
+            const uint32_t u1 = w << 21, u2 = (uint32_t)((int32_t)u1 >> 21), u3 = u2 & 0xFFFFu;
+            psx_pgxp_alu(nullptr, SLL(24, 1, 21), u1, w, 21);
+            psx_pgxp_alu(nullptr, SRA(1, 1, 21), u2, u1, 21);
+            psx_pgxp_alu(nullptr, ANDI(1, 1, 0xFFFF), u3, u2, 0xFFFFu);
+            const uint32_t v1 = w << 10, v2 = (uint32_t)((int32_t)v1 >> 21), v3 = v2 << 16;
+            psx_pgxp_alu(nullptr, SLL(24, 12, 10), v1, w, 10);
+            psx_pgxp_alu(nullptr, SRA(12, 12, 21), v2, v1, 21);
+            psx_pgxp_alu(nullptr, SLL(12, 12, 16), v3, v2, 16);
+            const uint32_t out = v3 | u3;
+            psx_pgxp_alu(nullptr, OR(12, 1, 12), out, v3, u3);
+            #undef SRL
+            CHECK(out == sxy);
+            psx_pgxp_cop2(nullptr, MTC2(12, 12), out, 0);
+            int32_t gx = 0, gy = 0;
+            CHECK(pgxp_get_gte_sxy(0, &gx, &gy));
+            CHECK(gx == vt.x16 && gy == vt.y16);
+            psx_pgxp_cop2(nullptr, SWC2(12), out, ADDR_B);
+            int32_t x = 0, y = 0; uint16_t z = 0;
+            CHECK(pgxp_load_precise_word(ADDR_B, out, &x, &y, &z) == 1);
+            CHECK(x == vt.x16 && y == vt.y16 && z == SZ3);
+            /* A changed field in the cached word drops it (validate on load). */
+            psx_pgxp_store(nullptr, SW(1, 12), ADDR_A, w);
+            psx_pgxp_load(nullptr, LW(1, 24), ADDR_A, w ^ (1u << 12));
+            psx_pgxp_alu(nullptr, SLL(24, 12, 10), (w ^ (1u << 12)) << 10, w ^ (1u << 12), 10);
+            int live = 0; uint32_t word = 0, flags = 0; int32_t sx = 0, sy = 0; uint16_t sz = 0;
+            CHECK(pgxp_debug_shadow(1, 12, &live, &word, &flags, &sx, &sy, &sz));
+            CHECK(!(flags & (PGXP_F_FY | PGXP_F_VY)));   /* y field gone       */
+        }
+    }
+    pgxp_set_cpu_mode(0);
+
     /* --- stats sanity: dataflow hits were counted --- */
     {
         PGXPStats st;
