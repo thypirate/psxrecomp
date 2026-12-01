@@ -5142,6 +5142,45 @@ uint32_t gpu_texture_correction_hits(void) {
     return sw_perspective_triangle_count();
 }
 
+/* PGXP vertex weld (gpu.h). Open-addressed by the vertex's final integer
+ * position; a slot belongs to the frame stamped in it, so a new frame needs
+ * no clearing. A vertex is moved only onto a position less than one pixel
+ * away on both axes, so it never leaves the pixel the PS1 drew it at by more
+ * than the precision it gained. A full probe run leaves the vertex alone. */
+#define PGXP_WELD_CAP 4096u
+#define PGXP_WELD_PROBES 16u
+static int s_pgxp_weld = 0;
+static uint64_t s_pgxp_weld_hits = 0;
+typedef struct { uint32_t key, frame; int32_t x16, y16; } PgxpWeldSlot;
+static PgxpWeldSlot s_pgxp_weld_slots[PGXP_WELD_CAP];
+
+void gpu_pgxp_weld_set(int enabled) { s_pgxp_weld = enabled ? 1 : 0; }
+
+int gpu_pgxp_weld_enabled(uint64_t *hits) {
+    if (hits) *hits = s_pgxp_weld_hits;
+    return s_pgxp_weld;
+}
+
+static void pgxp_weld_vertex(int32_t ix, int32_t iy, int32_t *x16, int32_t *y16) {
+    const uint32_t key = (uint32_t)(uint16_t)ix | ((uint32_t)(uint16_t)iy << 16);
+    const uint32_t frame = (uint32_t)s_frame_count + 1u;   /* 0 marks an unused slot */
+    const uint32_t h = (key * 2654435761u) >> 20;
+    for (uint32_t probe = 0; probe < PGXP_WELD_PROBES; probe++) {
+        PgxpWeldSlot *slot = &s_pgxp_weld_slots[(h + probe) & (PGXP_WELD_CAP - 1u)];
+        if (slot->frame != frame) {
+            slot->frame = frame; slot->key = key; slot->x16 = *x16; slot->y16 = *y16;
+            return;
+        }
+        if (slot->key != key) continue;
+        const int64_t dx = (int64_t)slot->x16 - *x16, dy = (int64_t)slot->y16 - *y16;
+        if ((dx || dy) && dx > -65536 && dx < 65536 && dy > -65536 && dy < 65536) {
+            *x16 = slot->x16; *y16 = slot->y16;
+            s_pgxp_weld_hits++;
+        }
+        return;
+    }
+}
+
 /* Per-vertex precise positions (PGXP, docs/ENHANCEMENTS.md G1). Each of the three
  * packet words is resolved independently: the address-keyed dataflow shadow
  * first (validated against the actual word — exact provenance, survives
@@ -5212,6 +5251,8 @@ static void prepare_precise_triangle(int i0, int i1, int i2,
             any_precise = 1;
         fx[i] = (int32_t)((int64_t)px + (int64_t)(vx[i] - raw_x) * 65536);
         fy[i] = (int32_t)((int64_t)py + (int64_t)(vy[i] - raw_y) * 65536);
+        if (s_pgxp_weld && src != PGXP_SRC_NATIVE)
+            pgxp_weld_vertex(vx[i], vy[i], &fx[i], &fy[i]);
         rec.src[i] = (uint8_t)src;
         rec.vidx[i] = (uint8_t)idx[i];
         rec.raw_x[i] = (int16_t)raw_x;

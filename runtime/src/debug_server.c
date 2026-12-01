@@ -6053,6 +6053,11 @@ static void handle_pgxp(int id, const char *json)
     int cu = json_get_int(json, "culling", -1);
     if (cu >= 0)
         pgxp_set_culling(cu != 0);
+    int we = json_get_int(json, "weld", -1);
+    if (we >= 0)
+        gpu_pgxp_weld_set(we != 0);
+    uint64_t weld_hits = 0;
+    const int weld = gpu_pgxp_weld_enabled(&weld_hits);
     /* tolerance is fractional (sub-pixel), so scan it directly — json_get_int
      * would truncate 0.5 to 0. */
     const char *p = strstr(json, "\"tolerance\"");
@@ -6074,7 +6079,7 @@ static void handle_pgxp(int id, const char *json)
              "\"suppress\":%u,\"active\":%d,\"depth_buffer\":%d,"
              "\"depth_tris\":%llu,\"depth_clears\":%llu,\"seam_tris\":%llu,"
              "\"depth_clear_reasons\":{\"config\":%llu,\"area\":%llu,\"fill\":%llu,"
-             "\"threshold\":%llu,\"present\":%llu}}",
+             "\"threshold\":%llu,\"present\":%llu},\"weld\":%d,\"weld_hits\":%llu}",
              id, pgxp_enabled(), pgxp_cpu_mode(), (double)pgxp_tolerance(),
              pgxp_position_fallback(), pgxp_preserve_projection(),
              pgxp_culling(),
@@ -6083,7 +6088,7 @@ static void handle_pgxp(int id, const char *json)
              (unsigned long long)depth_clears, (unsigned long long)seam_tris,
              (unsigned long long)dr[0], (unsigned long long)dr[1],
              (unsigned long long)dr[2], (unsigned long long)dr[3],
-             (unsigned long long)dr[4]);
+             (unsigned long long)dr[4], weld, (unsigned long long)weld_hits);
 }
 
 static void handle_gpu_state(int id, const char *json)

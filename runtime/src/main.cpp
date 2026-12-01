@@ -22798,6 +22798,7 @@ session_reboot:
     if (const char* e = std::getenv("PSX_PGXP_DEPTH")) g_video_pgxp_depth_buffer = (*e && *e != '0');
     if (const char* e = std::getenv("PSX_PGXP_COLOR")) g_video_pgxp_color_correction = (*e && *e != '0');
     if (const char* e = std::getenv("PSX_PGXP_SEAM")) g_video_pgxp_seam = std::atoi(e);
+    if (const char* e = std::getenv("PSX_PGXP_WELD")) gpu_pgxp_weld_set(*e && *e != '0');
     gl_renderer_set_pgxp_depth(g_video_pgxp_depth_buffer);
     if (const char* e = std::getenv("PSX_FMV_CHROMA")) g_video_fmv_chroma = (*e && *e != '0');
     gl_renderer_set_fmv_chroma_smoothing(g_video_fmv_chroma);

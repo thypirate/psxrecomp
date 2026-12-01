@@ -1317,6 +1317,19 @@ near-camera triangles kept in painter order, a widened edge would draw over
 its neighbour, so those never expand. `gl_frame_gen_test` pins both (seam
 without depth draws exactly like no features; at 1x depth+seam like depth).
 
+**Vertex weld** (`PSX_PGXP_WELD=1`, debug `pgxp weld=0|1`, default off).
+Within one frame, a geometry-corrected vertex that the PS1 rasterises at the
+same integer screen position as an earlier corrected vertex takes that
+vertex's precise position, if it is less than one pixel away on both axes.
+Meshes assembled from separately transformed parts meet exactly on the PS1
+only after rounding; their precise copies can differ by most of a pixel and
+open gaps onto the background at high internal resolution. Syphon Filter 3's
+faces (a lip-sync plate over the head) showed dark slivers across eyes and
+mouth: 8-11 disagreeing shared vertices per frame in the Tokyo phone call,
+1 in 39 frames with the weld. Native vertices never move, and nothing carries
+across frames. It does not close T-junctions (a vertex on a neighbour's edge);
+seam expansion does, with the depth buffer. `pgxp_weld_test` covers it.
+
 **R4 (hook flavor, 10x headless-opengl, Helter Skelter tunnel, savestates
 at the entrance and inside).** Thin-feature pixel counts (features narrower
 than half a native pixel against both neighbours, HUD excluded):

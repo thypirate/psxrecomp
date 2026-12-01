@@ -102,6 +102,9 @@ static uint32_t g_test_precise_words = 0;
 static int g_test_rect_bypass = 0;
 static int g_test_rect_partial = 0;
 
+/* Extra 16.16 offsets per packet word (bit index as above) on top of the
+ * default +0x4000 X fraction, for tests that need distinct precise copies. */
+static int32_t g_test_precise_dx[32], g_test_precise_dy[32];
 static int test_word_precise(uint32_t addr) {
     if (g_test_quad_base == 0xFFFFFFFFu || addr < g_test_quad_base) return 0;
     uint32_t word = (addr - g_test_quad_base) / 4u;
@@ -177,7 +180,9 @@ int pgxp_get_precise_vertex(uint32_t addr, uint32_t packet_word,
     *y16 = int_y * 65536;
     *sz = 0;
     if (test_word_precise(addr)) {
-        *x16 += 0x4000;
+        const uint32_t w = (addr - g_test_quad_base) / 4u;
+        *x16 += 0x4000 + g_test_precise_dx[w];
+        *y16 += g_test_precise_dy[w];
         return PGXP_SRC_DATAFLOW;
     }
     return PGXP_SRC_NATIVE;
