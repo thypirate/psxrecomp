@@ -515,6 +515,9 @@ uint32_t gpu_texture_correction_hits(void);
  * head) meet exactly on the PS1 only after rounding; their precise copies can
  * differ by most of a pixel and open gaps onto the background. Returns the
  * state; *hits counts vertices moved since startup. */
+/* Native-wide letterbox bands (psx_mod_set_widescreen_band_extension). */
+void gpu_ws_set_band_extension(int on);
+int gpu_ws_band_extension(uint64_t *extended);
 void gpu_pgxp_weld_set(int enabled);
 int gpu_pgxp_weld_enabled(uint64_t *hits);
 /* GTE-activity gameplay detector ([widescreen] gte_game_mode) for 3D titles

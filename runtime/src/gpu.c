@@ -3309,6 +3309,17 @@ static int32_t ws_disp_h(void) {
 /* Full-screen fades and environmental filters are authored as 320x240 TILEs.
  * In native-wide mode, grow only primitives that cover the complete native
  * display; ordinary world-space rectangles remain untouched. */
+/* Opt-in (psx_mod_set_widescreen_band_extension): widen opaque full-width
+ * mono quads that do not cover the full height, e.g. cinematic letterbox
+ * bars, across the native-wide surface. */
+static int s_ws_band_extension = 0;
+static uint64_t s_ws_band_extended = 0;
+void gpu_ws_set_band_extension(int on) { s_ws_band_extension = on ? 1 : 0; }
+int gpu_ws_band_extension(uint64_t *extended) {
+    if (extended) *extended = s_ws_band_extended;
+    return s_ws_band_extension;
+}
+
 static void ws_expand_fullscreen_rect(int32_t *x, int32_t y, int *w, int h) {
     if (!ws_native_wide_active()) return;
     int X = (int)ws_disp_x(), W = (int)ws_disp_w(), H = (int)ws_disp_h();
@@ -5644,17 +5655,37 @@ static void gp0_exec_mono_quad(void) {
      * a semi-transparent quad as two independent triangles blends their shared
      * diagonal twice; render the equivalent rectangle once to avoid that seam.
      * The full-screen helper also grows the native 320-wide filter across the
-     * sidecar surface in native-wide mode. Ordinary world quads are unchanged. */
-    if (vx[0] == vx[2] && vx[1] == vx[3] &&
-        vy[0] == vy[1] && vy[2] == vy[3] &&
-        vx[1] > vx[0] && vy[2] > vy[0] &&
-        vx[0] <= 0 && vx[1] >= ws_disp_w() &&
-        vy[0] <= 0 && vy[2] >= ws_disp_h()) {
+     * sidecar surface in native-wide mode. Ordinary world quads are unchanged.
+     * Coverage is tested in packet space (a zero draw offset) and in screen
+     * space: a title drawing with a centred offset (Syphon Filter 3: 192,120)
+     * encodes a full-screen fade as -192..192, which only the latter sees. With
+     * the opt-in band extension, an opaque quad spanning the full display
+     * width but not its height (cinematic letterbox bars) is widened too. */
+    const int ws_axis_quad = vx[0] == vx[2] && vx[1] == vx[3] &&
+        vy[0] == vy[1] && vy[2] == vy[3] && vx[1] > vx[0] && vy[2] > vy[0];
+    const int32_t ws_sx = draw_offset_x - (int32_t)draw_area_left;
+    const int32_t ws_sy = draw_offset_y - (int32_t)draw_area_top;
+    const int ws_full_packet = ws_axis_quad &&
+        vx[0] <= 0 && vx[1] >= ws_disp_w() && vy[0] <= 0 && vy[2] >= ws_disp_h();
+    const int ws_full_width_screen = ws_axis_quad &&
+        vx[0] + ws_sx <= 0 && vx[1] + ws_sx >= ws_disp_w();
+    const int ws_full_screen = ws_full_width_screen &&
+        vy[0] + ws_sy <= 0 && vy[2] + ws_sy >= ws_disp_h();
+    const int ws_band = ws_full_width_screen && !ws_full_screen && !semi_trans &&
+        s_ws_band_extension && ws_native_wide_active();
+    if (ws_full_packet || ws_full_screen || ws_band) {
         int32_t x = vx[0];
         int32_t y = vy[0];
         int w = (int)(vx[1] - vx[0]);
         int h = (int)(vy[2] - vy[0]);
-        ws_expand_fullscreen_rect(&x, y, &w, h);
+        if (ws_full_packet) {
+            ws_expand_fullscreen_rect(&x, y, &w, h);
+        } else if (ws_native_wide_active()) {
+            const int off = ws_nw_offset();
+            x -= off;
+            w += 2 * off;
+            if (ws_band) s_ws_band_extended++;
+        }
         x += draw_offset_x;
         y += draw_offset_y;
         gr_set_semi_transparency(semi_trans, (int)semi_transparency);

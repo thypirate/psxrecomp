@@ -2031,6 +2031,9 @@ extern "C" int psx_mod_set_load_acceleration(
     return 1;
 }
 
+extern "C" void psx_mod_set_widescreen_band_extension(int enabled) {
+    gpu_ws_set_band_extension(enabled);
+}
 static PSXModLoadPredicate g_mod_load_predicate = nullptr;
 extern "C" void psx_mod_set_load_predicate(PSXModLoadPredicate predicate) {
     g_mod_load_predicate = predicate;
@@ -22370,6 +22373,7 @@ int main(int argc, char** argv) {
         g_mod_load_wall_multiplier = -1;
         g_mod_load_release_frames = -1;
         g_mod_load_predicate = nullptr;
+        gpu_ws_set_band_extension(0);
         g_mod_disc_speed_divisor = -1;
         g_mod_disc_instant_rate = -1;
         g_turbo_audio_sink_enabled = g_turbo_audio_sink_config_enabled;

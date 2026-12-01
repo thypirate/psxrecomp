@@ -1848,11 +1848,14 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_executable(pgxp_weld_test tests/test_pgxp_weld.c
         src/psx_video_timing.c
         src/gpu_timeline.c)
+    add_executable(ws_letterbox_band_test tests/test_ws_letterbox_band.c
+        src/psx_video_timing.c
+        src/gpu_timeline.c)
     add_executable(gpu_render_pass_provenance_test tests/test_gpu_render_pass_provenance.c
         src/ws_ui_group.c
         src/psx_video_timing.c
         src/gpu_timeline.c)
-    foreach(_anchor_test ws_view_anchor ws_view_anchor_gpu native_wide_projection pgxp_weld
+    foreach(_anchor_test ws_view_anchor ws_view_anchor_gpu native_wide_projection pgxp_weld ws_letterbox_band
                          gpu_render_pass_provenance)
         target_include_directories(${_anchor_test}_test PRIVATE include src)
         if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
@@ -1869,6 +1872,7 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_test(NAME ws_view_anchor_gpu_test COMMAND ws_view_anchor_gpu_test)
     add_test(NAME native_wide_projection_test COMMAND native_wide_projection_test)
     add_test(NAME pgxp_weld_test COMMAND pgxp_weld_test)
+    add_test(NAME ws_letterbox_band_test COMMAND ws_letterbox_band_test)
     add_test(NAME gpu_render_pass_provenance_test COMMAND gpu_render_pass_provenance_test)
 
     add_executable(ws_repeat_rect_test tests/test_ws_repeat_rect.c)

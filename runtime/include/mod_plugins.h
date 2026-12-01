@@ -1138,6 +1138,15 @@ int psx_mod_set_load_acceleration(uint32_t wall_clock_multiplier,
                                   uint32_t release_frames);
 
 /*
+ * Native-wide letterbox bands. An opaque, untextured, axis-aligned quad that
+ * spans the game's full display width but not its full height (cinematic
+ * bars over an in-engine cutscene) is drawn across the revealed side margins
+ * too, as full-screen quads already are. Off by default; inert at 4:3.
+ * Call from activation; cleared at every mod/session reset.
+ */
+void psx_mod_set_widescreen_band_extension(int enabled);
+
+/*
  * Title-owned load window for host load acceleration. The generic detector
  * ignores loads while the drive is in XA mode (a title streaming music over a
  * loading screen never qualifies). A game that knows its own loading screen

@@ -370,8 +370,11 @@ void gr_draw_shaded_textured_triangle(int x0, int y0, int u0, int v0,
     (void)u2; (void)v2; (void)color2; (void)clut_x; (void)clut_y;
     (void)texpage; (void)raw_texture;
 }
+static struct { int calls, x, y, w, h; } last_flat_rect;
 void gr_draw_flat_rect(int x, int y, int w, int h, uint16_t color) {
-    (void)x; (void)y; (void)w; (void)h; (void)color;
+    (void)color;
+    last_flat_rect.calls++;
+    last_flat_rect.x = x; last_flat_rect.y = y; last_flat_rect.w = w; last_flat_rect.h = h;
 }
 void gr_draw_textured_rect(int x, int y, int w, int h, int u, int v,
                            uint16_t clut_x, uint16_t clut_y,
