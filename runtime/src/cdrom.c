@@ -3490,6 +3490,16 @@ int cdrom_load_in_progress(void) {
     return 0;
 }
 
+int cdrom_busy_any(void) {
+    if (reading) return 1;
+    if (s_burst_count > 0) {
+        const CdBurst *b = &s_bursts[(s_burst_count - 1u) % CD_BURST_CAP];
+        if ((uint32_t)s_frame_count <= b->end_frame + CD_BURST_GAP_FRAMES)
+            return 1;
+    }
+    return 0;
+}
+
 int cdrom_data_read_active(void) {
     return reading && !xa_stream_active;
 }

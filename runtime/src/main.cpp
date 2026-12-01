@@ -2031,6 +2031,12 @@ extern "C" int psx_mod_set_load_acceleration(
     return 1;
 }
 
+static PSXModLoadPredicate g_mod_load_predicate = nullptr;
+extern "C" void psx_mod_set_load_predicate(PSXModLoadPredicate predicate) {
+    g_mod_load_predicate = predicate;
+}
+extern "C" int psx_mod_cd_busy(void) { return cdrom_busy_any(); }
+
 extern "C" int psx_mod_set_disc_speed(
     uint32_t divisor, uint32_t instant_max_per_frame) {
     /* Any positive divisor is arithmetically safe: cdrom.c divides the sector
@@ -10744,6 +10750,10 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         else
             turbo_loads_active = turbo_loads_gate_step(&s_turbo_gate, data_read, load_hold,
                                                        g_turbo_load_release_frames);
+        /* Title-owned load window (psx_mod_set_load_predicate). */
+        if (!turbo_loads_active && started && !media && g_mod_load_predicate &&
+            g_mod_load_predicate())
+            turbo_loads_active = 1;
         load_run_value = turbo_loads_gate_window_reads(&s_turbo_gate);
     } else {
         turbo_loads_gate_reset(&s_turbo_gate);
@@ -22359,6 +22369,7 @@ int main(int argc, char** argv) {
             policy = ModControllerPresentationPolicy{};
         g_mod_load_wall_multiplier = -1;
         g_mod_load_release_frames = -1;
+        g_mod_load_predicate = nullptr;
         g_mod_disc_speed_divisor = -1;
         g_mod_disc_instant_rate = -1;
         g_turbo_audio_sink_enabled = g_turbo_audio_sink_config_enabled;

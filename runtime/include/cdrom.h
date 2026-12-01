@@ -178,6 +178,8 @@ uint32_t cdrom_get_burst_total(void);
  * data sector delivered within the burst-gap window). XA streaming is never
  * a load. Drives turbo-through-loads (step 4). */
 int cdrom_load_in_progress(void);
+/* Like cdrom_load_in_progress, but XA streaming counts too. */
+int cdrom_busy_any(void);
 /* Physical non-XA data-read command state, without the logical load gap
  * bridge used by cdrom_load_in_progress(). Diagnostics only. */
 int cdrom_data_read_active(void);

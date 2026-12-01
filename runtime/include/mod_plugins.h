@@ -1138,6 +1138,24 @@ int psx_mod_set_load_acceleration(uint32_t wall_clock_multiplier,
                                   uint32_t release_frames);
 
 /*
+ * Title-owned load window for host load acceleration. The generic detector
+ * ignores loads while the drive is in XA mode (a title streaming music over a
+ * loading screen never qualifies). A game that knows its own loading screen
+ * can say so: while load acceleration is configured (above) and the callback
+ * returns nonzero, the frame is paced as a load, exactly like a detected one
+ * -- every guest VBlank, CD deadline and interrupt still happens, only wall
+ * time is compressed, and accelerated host audio is discarded as for any
+ * turbo load. Never during netplay, before game entry, or over 24-bit FMV.
+ * The pure, cheap callback runs on the emulation thread once per frame: read
+ * guest memory (psx_mod_read_*) and psx_mod_cd_busy(); no guest writes or
+ * calls. NULL removes it; cleared at every mod/session reset.
+ */
+typedef int (*PSXModLoadPredicate)(void);
+void psx_mod_set_load_predicate(PSXModLoadPredicate predicate);
+/* The drive is reading (data or XA) now or finished a burst a moment ago. */
+int psx_mod_cd_busy(void);
+
+/*
  * Select guest-visible CD timing for a game-owned loading feature. divisor
  * divides the emulated sector delay, so it IS the speed multiplier: 1 is
  * authentic timing, higher is faster, up to PSX_MOD_DISC_SPEED_MAX. Zero
