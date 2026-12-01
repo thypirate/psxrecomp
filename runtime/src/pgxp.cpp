@@ -1071,6 +1071,12 @@ extern "C" void psx_pgxp_store(struct CPUState *cpu, uint32_t instr,
     }
 }
 
+/* Title opt-out for one stored word (mod_plugins.h psx_mod_pgxp_forget_word):
+ * the GPU then reads that vertex as the integer the guest stored. */
+extern "C" void psx_mod_pgxp_forget_word(uint32_t addr) {
+    pgxp_invalidate_word(addr & ~3u);
+}
+
 /* ------------------------------------------------------------------------- */
 /* Memory-mode hooks: COP2 transfers                                          */
 /* ------------------------------------------------------------------------- */

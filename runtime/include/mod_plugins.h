@@ -1138,6 +1138,15 @@ int psx_mod_set_load_acceleration(uint32_t wall_clock_multiplier,
                                   uint32_t release_frames);
 
 /*
+ * Forget PGXP's precise copy of one stored word, so geometry correction treats
+ * that vertex as the plain integer the guest stored. For a title that wants
+ * some geometry (e.g. characters whose parts only meet after rounding) drawn
+ * exactly as the PS1 draws it while the rest stays corrected: call it from an
+ * instruction hook placed right after the store. Inert while PGXP is off.
+ */
+void psx_mod_pgxp_forget_word(uint32_t addr);
+
+/*
  * Native-wide letterbox bands. An opaque, untextured, axis-aligned quad that
  * spans the game's full display width but not its full height (cinematic
  * bars over an in-engine cutscene) is drawn across the revealed side margins

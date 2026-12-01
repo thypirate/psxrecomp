@@ -108,6 +108,8 @@ static int lookup(uint32_t addr, uint32_t word, int32_t ix, int32_t iy,
     return r;
 }
 
+extern "C" void psx_mod_pgxp_forget_word(uint32_t addr);
+
 int main(void) {
     /* Presentation lineage works while correction is off and carries only
      * explicit source IDs, including two vertices at the same position. */
@@ -205,6 +207,17 @@ int main(void) {
         CHECK(lookup(0xA0100000u, PACKED, 160, 80, &x, &y, &z) ==
               PGXP_SRC_DATAFLOW);
     }
+
+    /* --- Title opt-out: psx_mod_pgxp_forget_word drops one stored word, so the
+     * GPU reads it as the integer the guest stored; a later store is precise
+     * again, and an unaligned address names its containing word --- */
+    psx_mod_pgxp_forget_word(ADDR_A);
+    CHECK(lookup(ADDR_A, PACKED, 160, 80, nullptr, nullptr, nullptr) == PGXP_SRC_NATIVE);
+    produce_at(ADDR_A);
+    CHECK(lookup(ADDR_A, PACKED, 160, 80, nullptr, nullptr, nullptr) == PGXP_SRC_DATAFLOW);
+    psx_mod_pgxp_forget_word(ADDR_A + 2u);
+    CHECK(lookup(ADDR_A, PACKED, 160, 80, nullptr, nullptr, nullptr) == PGXP_SRC_NATIVE);
+    produce_at(ADDR_A);
 
     /* --- DMA/untracked overwrite: value validation rejects the shadow --- */
     {
