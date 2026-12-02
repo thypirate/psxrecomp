@@ -5180,14 +5180,27 @@ void psx_mod_set_precise_expand(float native_pixels) {
     s_precise_expand = native_pixels > 0.0f && native_pixels < 2.0f ? native_pixels : 0.0f;
 }
 /* Grow a triangle (16.16 screen coords) by e native pixels: each edge moves
- * out by e, each corner moves along its bisector (miter, capped at 2.5e so a
- * sliver triangle does not spike). Texture coordinates stay on the corners. */
+ * out by e, each corner moves along its bisector (miter, capped at 1.5e so a
+ * sliver triangle does not spike); e is limited to a tenth of the inradius. Texture coordinates stay on the corners. */
 static void precise_expand_triangle(int32_t fx[3], int32_t fy[3], double e) {
     double x[3], y[3];
     for (int i = 0; i < 3; i++) x[i] = fx[i] / 65536.0, y[i] = fy[i] / 65536.0;
     const double area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
     if (fabs(area) < 0.25) return;
     const double sgn = area > 0 ? 1.0 : -1.0;
+    /* Scale with the triangle: at most a tenth of its inradius, so the small
+     * triangles of a distant model are not spiked (they have no visible
+     * slivers there anyway), while close-ups get the full margin. */
+    {
+        double per = 0;
+        for (int i = 0; i < 3; i++) {
+            const int j = (i + 1) % 3;
+            per += sqrt((x[j] - x[i]) * (x[j] - x[i]) + (y[j] - y[i]) * (y[j] - y[i]));
+        }
+        const double inradius = per > 0 ? fabs(area) / per : 0; /* area = 2*A, r = 2A/P */
+        if (e > 0.1 * inradius) e = 0.1 * inradius;
+        if (e < 0.01) return;
+    }
     double nx[3], ny[3]; /* outward unit normal of edge i -> i+1 */
     for (int i = 0; i < 3; i++) {
         const int j = (i + 1) % 3;
@@ -5201,7 +5214,7 @@ static void precise_expand_triangle(int32_t fx[3], int32_t fy[3], double e) {
         const double d = 1.0 + nx[p] * nx[i] + ny[p] * ny[i];
         if (d < 1e-3) continue;
         mx *= e / d, my *= e / d;
-        const double m = sqrt(mx * mx + my * my), cap = 2.5 * e;
+        const double m = sqrt(mx * mx + my * my), cap = 1.5 * e;
         if (m > cap) mx *= cap / m, my *= cap / m;
         fx[i] += (int32_t)lround(mx * 65536.0);
         fy[i] += (int32_t)lround(my * 65536.0);
