@@ -1092,6 +1092,23 @@ extern "C" int pgxp_word_marked_expand(uint32_t addr, uint32_t packed) {
     return s_enabled && pv && pv->gen == s_gen && pv->value == packed && (pv->flags & PGXP_F_EXPAND);
 }
 
+/* Give the packed SXY word just stored at addr an exact screen position
+ * (16.16): the word's own integer plus a sub-pixel shift in [0,1) (the GPU
+ * rejects a precise value whose integer part differs from the packet). For
+ * models built from rigid parts whose joints only meet on the integer grid:
+ * shifting every vertex of a model by one common fraction makes it move
+ * smoothly while corners that coincide on the grid stay coincident.
+ * Render-only; dropped as soon as the word changes. */
+extern "C" void psx_mod_pgxp_set_position(uint32_t addr, uint32_t word, int32_t x16, int32_t y16) {
+    if (!g_pgxp_active || (addr & 3u)) return;
+    PGXPValue *pv = pgxp_ptr_w(addr);
+    if (!pv) return;
+    pv_reset(pv, word);
+    pv->x16 = x16;
+    pv->y16 = y16;
+    pv->flags = PGXP_F_VXY;
+}
+
 /* Attach a homogeneous projection record (PGXPProjection: x,y in screen units
  * times z, z = view depth, near_z) to a guest word that holds the packed SXY
  * the game wrote. For titles whose vertices reach the GPU through repacked

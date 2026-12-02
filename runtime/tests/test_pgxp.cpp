@@ -110,6 +110,7 @@ static int lookup(uint32_t addr, uint32_t word, int32_t ix, int32_t iy,
 
 extern "C" void psx_mod_pgxp_forget_word(uint32_t addr);
 extern "C" void psx_mod_pgxp_mark_expand(uint32_t addr);
+extern "C" void psx_mod_pgxp_set_position(uint32_t addr, uint32_t word, int32_t x16, int32_t y16);
 extern "C" int psx_mod_pgxp_attach_projection(uint32_t addr, uint32_t word, float x, float y, float z,
                                               float near_z);
 
@@ -1034,6 +1035,20 @@ int main(void) {
         CHECK(!pgxp_word_marked_expand(ADDR_A + 0x100u, PACKED));
         psx_mod_pgxp_forget_word(ADDR_A);
         CHECK(!pgxp_word_marked_expand(ADDR_A, PACKED));
+        produce_at(ADDR_A);
+    }
+
+    /* A title sets a stored word's exact position: lookups of that exact word
+     * return it as dataflow; a different word or a forget drops it. */
+    {
+        const uint32_t word = (80u << 16) | 160u;
+        int32_t x = 0, y = 0;
+        psx_mod_pgxp_set_position(ADDR_A, word, 160 * 65536 + 26214, 80 * 65536 + 13107);
+        CHECK(lookup(ADDR_A, word, 160, 80, &x, &y, nullptr) == PGXP_SRC_DATAFLOW);
+        CHECK(x == 160 * 65536 + 26214 && y == 80 * 65536 + 13107);
+        CHECK(lookup(ADDR_A, word + 1u, 161, 80, nullptr, nullptr, nullptr) != PGXP_SRC_DATAFLOW);
+        psx_mod_pgxp_forget_word(ADDR_A);
+        CHECK(lookup(ADDR_A, word, 160, 80, nullptr, nullptr, nullptr) != PGXP_SRC_DATAFLOW);
         produce_at(ADDR_A);
     }
 
