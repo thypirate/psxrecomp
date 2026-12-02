@@ -184,6 +184,7 @@ void pgxp_set_projection_tracking(int enabled);
 int pgxp_projection_tracking(void);
 void pgxp_gte_set_projection(const PGXPProjection *projection);
 int pgxp_load_projection(uint32_t addr, uint32_t packed, PGXPProjection *out);
+int pgxp_word_marked_expand(uint32_t addr, uint32_t packed);
 int pgxp_get_gte_projection(uint32_t index, uint32_t packed, PGXPProjection *out);
 
 /* Explicit producer lineage, transported only by intact word copies. Tokens
@@ -371,7 +372,10 @@ enum {
      * (shifts, covering masks, OR / disjoint ADDU) carry it; landing back on
      * the standard half with sign fill turns it into PGXP_F_VX / VY. Never
      * set together with the same axis' VX / VY. */
-    PGXP_F_FX=1u<<7, PGXP_F_FY=1u<<8
+    PGXP_F_FX=1u<<7, PGXP_F_FY=1u<<8,
+    /* Title-marked vertex (psx_mod_pgxp_mark_expand): a triangle whose three
+     * vertices all carry it is grown by the title's expand margin. */
+    PGXP_F_EXPAND=1u<<9
 };
 typedef struct PGXPWordShadow {
     uint32_t address, value, source_generation, valid;

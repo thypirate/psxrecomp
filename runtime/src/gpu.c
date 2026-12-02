@@ -5175,6 +5175,38 @@ uint32_t gpu_texture_correction_hits(void) {
 #define PGXP_WELD_CAP 4096u
 #define PGXP_WELD_PROBES 16u
 static int s_pgxp_weld = 0;
+static float s_precise_expand = 0.0f; /* native px; psx_mod_set_precise_expand */
+void psx_mod_set_precise_expand(float native_pixels) {
+    s_precise_expand = native_pixels > 0.0f && native_pixels < 2.0f ? native_pixels : 0.0f;
+}
+/* Grow a triangle (16.16 screen coords) by e native pixels: each edge moves
+ * out by e, each corner moves along its bisector (miter, capped at 2.5e so a
+ * sliver triangle does not spike). Texture coordinates stay on the corners. */
+static void precise_expand_triangle(int32_t fx[3], int32_t fy[3], double e) {
+    double x[3], y[3];
+    for (int i = 0; i < 3; i++) x[i] = fx[i] / 65536.0, y[i] = fy[i] / 65536.0;
+    const double area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
+    if (fabs(area) < 0.25) return;
+    const double sgn = area > 0 ? 1.0 : -1.0;
+    double nx[3], ny[3]; /* outward unit normal of edge i -> i+1 */
+    for (int i = 0; i < 3; i++) {
+        const int j = (i + 1) % 3;
+        const double dx = x[j] - x[i], dy = y[j] - y[i], len = sqrt(dx * dx + dy * dy);
+        if (len < 1e-6) return;
+        nx[i] = sgn * dy / len, ny[i] = -sgn * dx / len;
+    }
+    for (int i = 0; i < 3; i++) {
+        const int p = (i + 2) % 3; /* edges p (into i) and i (out of i) */
+        double mx = nx[p] + nx[i], my = ny[p] + ny[i];
+        const double d = 1.0 + nx[p] * nx[i] + ny[p] * ny[i];
+        if (d < 1e-3) continue;
+        mx *= e / d, my *= e / d;
+        const double m = sqrt(mx * mx + my * my), cap = 2.5 * e;
+        if (m > cap) mx *= cap / m, my *= cap / m;
+        fx[i] += (int32_t)lround(mx * 65536.0);
+        fy[i] += (int32_t)lround(my * 65536.0);
+    }
+}
 static uint64_t s_pgxp_weld_hits = 0;
 typedef struct { uint32_t key, frame; int32_t x16, y16; } PgxpWeldSlot;
 static PgxpWeldSlot s_pgxp_weld_slots[PGXP_WELD_CAP];
@@ -5293,6 +5325,13 @@ static void prepare_precise_triangle(int i0, int i1, int i2,
         rec.src_addr = gp0_cmd_source_addr;
         rec.op = (uint8_t)(gp0_cmd_buf[0] >> 24);
         pgxp_note_triangle_detail(&rec);
+    }
+    if (s_precise_expand > 0.0f && n_precise == 3 && gp0_cmd_source_addr != 0xFFFFFFFFu &&
+        pgxp_word_marked_expand(gp0_cmd_source_addr + (uint32_t)idx[0] * 4u, gp0_cmd_buf[idx[0]]) &&
+        pgxp_word_marked_expand(gp0_cmd_source_addr + (uint32_t)idx[1] * 4u, gp0_cmd_buf[idx[1]]) &&
+        pgxp_word_marked_expand(gp0_cmd_source_addr + (uint32_t)idx[2] * 4u, gp0_cmd_buf[idx[2]])) {
+        precise_expand_triangle(fx, fy, s_precise_expand);
+        psx_mod_counter_add("pgxp.expand", 1);
     }
     const int depth = want_depth && vz[0] && vz[1] && vz[2];
     if (!any_precise && !depth) {

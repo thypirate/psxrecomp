@@ -1154,6 +1154,12 @@ int psx_mod_set_load_acceleration(uint32_t wall_clock_multiplier,
  * instruction hook placed right after the store. Inert while PGXP is off.
  */
 void psx_mod_pgxp_forget_word(uint32_t addr);
+/* Mark the packed SXY word just stored at addr: a geometry-corrected triangle
+ * whose three vertices are all marked is grown outward by the margin set with
+ * psx_mod_set_precise_expand (in native pixels, 0 = off), closing the
+ * T-junction slivers between separately transformed model parts. */
+void psx_mod_pgxp_mark_expand(uint32_t addr);
+void psx_mod_set_precise_expand(float native_pixels);
 /* Attach a homogeneous projection record to the packed SXY word at addr (see
  * psx_mod_set_near_clip): x = OFX*z + H*vx, y = OFY*z + H*vy, z = view depth,
  * near_z = H/2. Returns 0 when PGXP projection tracking is off. */

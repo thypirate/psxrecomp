@@ -109,6 +109,7 @@ static int lookup(uint32_t addr, uint32_t word, int32_t ix, int32_t iy,
 }
 
 extern "C" void psx_mod_pgxp_forget_word(uint32_t addr);
+extern "C" void psx_mod_pgxp_mark_expand(uint32_t addr);
 extern "C" int psx_mod_pgxp_attach_projection(uint32_t addr, uint32_t word, float x, float y, float z,
                                               float near_z);
 
@@ -1018,6 +1019,21 @@ int main(void) {
         psx_mod_pgxp_forget_word(ADDR_A);
         CHECK(!pgxp_load_projection(ADDR_A, clamped, &out));
         pgxp_set_projection_tracking(0);
+        produce_at(ADDR_A);
+    }
+
+    /* A title marks a stored vertex for triangle growth: readable for that
+     * exact word only, ignored on an untracked word, cleared by forget. */
+    {
+        produce_at(ADDR_A);
+        CHECK(!pgxp_word_marked_expand(ADDR_A, PACKED));
+        psx_mod_pgxp_mark_expand(ADDR_A);
+        CHECK(pgxp_word_marked_expand(ADDR_A, PACKED));
+        CHECK(!pgxp_word_marked_expand(ADDR_A, PACKED ^ 1u));
+        psx_mod_pgxp_mark_expand(ADDR_A + 0x100u);
+        CHECK(!pgxp_word_marked_expand(ADDR_A + 0x100u, PACKED));
+        psx_mod_pgxp_forget_word(ADDR_A);
+        CHECK(!pgxp_word_marked_expand(ADDR_A, PACKED));
         produce_at(ADDR_A);
     }
 

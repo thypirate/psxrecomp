@@ -1077,6 +1077,21 @@ extern "C" void psx_mod_pgxp_forget_word(uint32_t addr) {
     pgxp_invalidate_word(addr & ~3u);
 }
 
+/* Mark the stored word at addr so a triangle built entirely from marked
+ * vertices is grown slightly when drawn (psx_mod_set_precise_expand). For
+ * titles whose models are separately transformed parts meeting at T-junctions
+ * that sub-pixel positions leave open. Render-only. */
+extern "C" void psx_mod_pgxp_mark_expand(uint32_t addr) {
+    if (!g_pgxp_active || (addr & 3u)) return;
+    PGXPValue *pv = pgxp_ptr_w(addr);
+    if (pv && pv->gen == s_gen && (pv->flags & PGXP_F_VXY) == PGXP_F_VXY)
+        pv->flags |= PGXP_F_EXPAND;
+}
+extern "C" int pgxp_word_marked_expand(uint32_t addr, uint32_t packed) {
+    const PGXPValue *pv = pgxp_ptr(addr);
+    return s_enabled && pv && pv->gen == s_gen && pv->value == packed && (pv->flags & PGXP_F_EXPAND);
+}
+
 /* Attach a homogeneous projection record (PGXPProjection: x,y in screen units
  * times z, z = view depth, near_z) to a guest word that holds the packed SXY
  * the game wrote. For titles whose vertices reach the GPU through repacked
