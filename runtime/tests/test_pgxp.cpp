@@ -109,6 +109,8 @@ static int lookup(uint32_t addr, uint32_t word, int32_t ix, int32_t iy,
 }
 
 extern "C" void psx_mod_pgxp_forget_word(uint32_t addr);
+extern "C" int psx_mod_pgxp_attach_projection(uint32_t addr, uint32_t word, float x, float y, float z,
+                                              float near_z);
 
 int main(void) {
     /* Presentation lineage works while correction is off and carries only
@@ -997,6 +999,26 @@ int main(void) {
         pgxp_invalidate_all();
         CHECK(!pgxp_load_projection(ADDR_B,PACKED,&out));
         pgxp_set_projection_tracking(0);
+    }
+
+    /* A title attaches a projection to a word it repacked itself: readable for
+     * that exact word only, replaced by a later attach, gone when the word or
+     * tracking changes. A word saturated at the 11-bit clamp keeps its x/y. */
+    {
+        const uint32_t clamped = (0x3FFu << 16) | 0x400u; /* (-1024, 1023) */
+        PGXPProjection out;
+        CHECK(!psx_mod_pgxp_attach_projection(ADDR_A, clamped, 1, 2, -5, 150));
+        pgxp_set_projection_tracking(1);
+        CHECK(psx_mod_pgxp_attach_projection(ADDR_A, clamped, 1, 2, -5, 150));
+        CHECK(pgxp_load_projection(ADDR_A, clamped, &out) && out.z == -5.0f && out.near_z == 150.0f);
+        CHECK(!pgxp_load_projection(ADDR_A, clamped ^ 1u, &out));
+        CHECK(psx_mod_pgxp_attach_projection(ADDR_A, clamped, 3, 4, 7, 150));
+        CHECK(pgxp_load_projection(ADDR_A, clamped, &out) && out.x == 3.0f && out.z == 7.0f);
+        CHECK(!psx_mod_pgxp_attach_projection(ADDR_A + 2u, clamped, 3, 4, 7, 150));
+        psx_mod_pgxp_forget_word(ADDR_A);
+        CHECK(!pgxp_load_projection(ADDR_A, clamped, &out));
+        pgxp_set_projection_tracking(0);
+        produce_at(ADDR_A);
     }
 
     /* --- scalar tier: GTE-as-multiplier edge midpoint (Ape Escape terrain

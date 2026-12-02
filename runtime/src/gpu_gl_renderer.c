@@ -5493,6 +5493,11 @@ static void native_draw_end(int previous) { sw_set_faithful_authority(previous);
  * once that triangle has been submitted so a later prim can never inherit it. */
 static inline void precise_consumed(void) { s_pc_valid = 0; s_pq_valid = 0; s_projected_uv_valid = 0; s_pz_valid = 0; }
 
+/* Title near clip draws into the normal target: no wide mirror required. */
+int gl_renderer_projective_supported_any_target(void) {
+    if (s_pass_active) return s_raster_ok;
+    return s_raster_ok && !cpu_vram_authoritative();
+}
 int gl_renderer_projective_supported(void) {
     /* Eye replay owns a separate FBO even when native-wide presentation is off. */
     if (s_pass_active) return s_raster_ok;
@@ -5515,8 +5520,8 @@ void gl_renderer_draw_projected_triangle(const PSXProjectedVertex vertices[3],
         gl_rth_acquire("projected_oversize");
     }
     PSXProjectedVertex polygon[12];
-    const double left=fmin(s_area_x1, -wide_dx())-1.0;
-    const double right=fmax(s_area_x2+1, g_wide_w-wide_dx())+1.0;
+    const double left=(g_wide_cur ? fmin(s_area_x1, -wide_dx()) : s_area_x1)-1.0;
+    const double right=(g_wide_cur ? fmax(s_area_x2+1, g_wide_w-wide_dx()) : s_area_x2+1)+1.0;
     const int n=psx_projective_clip_triangle(vertices,polygon,
         left,right,s_area_y1-1.0,s_area_y2+1.0);
     int limits[4]={(int)vertices[0].u,(int)vertices[0].v,

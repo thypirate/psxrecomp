@@ -407,6 +407,15 @@ void psx_mod_set_native_wide_projection_correction(int enabled);
  * signed projection through exact PGXP word transport; 4:3, software and
  * untracked UI stay on their existing paths. No guest GTE/gameplay changes. */
 void psx_mod_set_native_wide_near_clip(int enabled);
+/* Title near clip, at any display aspect: a textured polygon packet whose
+ * vertex words carry a PGXP projection record (exact GTE word transport or
+ * psx_mod_pgxp_attach_projection) and that has a vertex nearer than the
+ * projection's near plane, or a saturated SX/SY, is clipped in homogeneous
+ * space and drawn on the OpenGL renderer instead of the hardware's clamped
+ * coordinates (which the size limit rejects, leaving holes next to the
+ * camera). Packets without records keep the stock path. Render-only. */
+void psx_mod_set_near_clip(int enabled);
+int psx_mod_near_clip_enabled(void);
 /* Bind render-only NCLIP branch consumers to full instruction words. These
  * recover winding only when valid horizontal projections saturated; guest
  * MAC0 and flags remain architectural. Empty registration disables the sites. */
@@ -1145,6 +1154,10 @@ int psx_mod_set_load_acceleration(uint32_t wall_clock_multiplier,
  * instruction hook placed right after the store. Inert while PGXP is off.
  */
 void psx_mod_pgxp_forget_word(uint32_t addr);
+/* Attach a homogeneous projection record to the packed SXY word at addr (see
+ * psx_mod_set_near_clip): x = OFX*z + H*vx, y = OFY*z + H*vy, z = view depth,
+ * near_z = H/2. Returns 0 when PGXP projection tracking is off. */
+int psx_mod_pgxp_attach_projection(uint32_t addr, uint32_t word, float x, float y, float z, float near_z);
 
 /*
  * Native-wide letterbox bands. An opaque, untextured, axis-aligned quad that

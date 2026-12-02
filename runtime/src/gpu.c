@@ -5024,6 +5024,9 @@ static void parse_vertex(uint32_t word, int32_t* x, int32_t* y) {
 extern int gte_geometry_correction_enabled(void);
 static int s_texture_correction_enabled = 0;
 static int s_native_wide_projection_correction = 0;
+/* Title near clip (psx_mod_set_near_clip): homogeneous clipping for packets
+ * whose GTE projection crossed the camera plane, at any display aspect. */
+static int s_near_clip = 0;
 static PGXPProjectiveScope s_render_pgxp_scope;
 static int s_render_projective, s_render_scope;
 extern int g_psx_render_pass_active;
@@ -5043,7 +5046,7 @@ void gpu_render_projective_end(void) {
 }
 void psx_mod_set_render_projective(int enabled) {
     s_render_projective = !!enabled;
-    pgxp_set_projection_tracking(s_render_projective || s_native_wide_projection_correction);
+    pgxp_set_projection_tracking(s_render_projective || s_native_wide_projection_correction || s_near_clip);
 }
 static uint64_t s_native_wide_projection_vertices = 0;
 extern int gte_precision_load_word(uint32_t addr, uint32_t packed,
@@ -5055,7 +5058,8 @@ void gpu_pgxp_rederive_enable(void) {
     pgxp_set_enabled(s_texture_correction_enabled ||
                      gte_geometry_correction_enabled() ||
                      ws_precise_nclip_cfg ||
-                     s_native_wide_projection_correction);
+                     s_native_wide_projection_correction ||
+                     s_near_clip);
 }
 
 void psx_mod_set_native_wide_projection_correction(int enabled) {
@@ -5063,9 +5067,16 @@ void psx_mod_set_native_wide_projection_correction(int enabled) {
     s_native_wide_projection_vertices = 0;
     /* Signed camera-space provenance is required for correct native-wide
      * faces, including corners behind the camera. Arm it with the mode. */
-    pgxp_set_projection_tracking(s_render_projective || s_native_wide_projection_correction);
+    pgxp_set_projection_tracking(s_render_projective || s_native_wide_projection_correction || s_near_clip);
     gpu_pgxp_rederive_enable();
 }
+
+void psx_mod_set_near_clip(int enabled) {
+    s_near_clip = enabled ? 1 : 0;
+    pgxp_set_projection_tracking(s_render_projective || s_native_wide_projection_correction || s_near_clip);
+    gpu_pgxp_rederive_enable();
+}
+int psx_mod_near_clip_enabled(void) { return s_near_clip; }
 
 int gpu_ws_native_wide_projection_correction(uint64_t *vertices) {
     if (vertices) *vertices = s_native_wide_projection_vertices;
@@ -5073,6 +5084,9 @@ int gpu_ws_native_wide_projection_correction(uint64_t *vertices) {
 }
 
 static int gpu_ws_projective_enabled(void) {
+    if (s_near_clip)
+        return pgxp_projection_tracking() && gr_backend() == GR_BACKEND_OPENGL &&
+            gl_renderer_projective_supported_any_target();
     return pgxp_projection_tracking() && s_native_wide_projection_correction && ws_native_wide_active() &&
         ws_nw_extra() > 0 && gr_backend() == GR_BACKEND_OPENGL &&
         gl_renderer_projective_supported();
@@ -5864,6 +5878,18 @@ static int native_wide_projective_draw(void) {
     if (render_projective) psx_mod_counter_add("vr.projective.packet",1);
     const unsigned op=gp0_cmd_buf[0]>>24;
     const unsigned stride=(op&16u)?3u:2u, n=(op&8u)?4u:3u;
+    const int near_clip=s_near_clip && !render_projective;
+    if (near_clip) {
+        /* A vertex that crossed the camera plane saturates its SX or SY.
+         * Ordinary packets skip the record lookup entirely. */
+        int saturated=0;
+        for (unsigned i=0;i<n;++i) {
+            int32_t x,y; parse_vertex(gp0_cmd_buf[1+stride*i],&x,&y);
+            saturated |= x==-1024 || x==1023 || y==-1024 || y==1023;
+        }
+        if (!saturated) return 0;
+        psx_mod_counter_add("nearclip.packet",1);
+    }
     PSXProjectedVertex vertices[4];
     int needs_clip=render_projective;
     for (unsigned i=0;i<n;++i) {
@@ -5871,6 +5897,7 @@ static int native_wide_projective_draw(void) {
         const uint32_t word=gp0_cmd_buf[index];
         PGXPProjection p;
         if (!pgxp_load_projection(gp0_cmd_source_addr+4*index,word,&p)) {
+            if (near_clip) psx_mod_counter_add("nearclip.miss",1);
             if (render_projective) psx_mod_counter_add(i==0 ? "vr.projective.miss0" : i==1 ? "vr.projective.miss1" : "vr.projective.miss2",1);
             return 0;
         }
@@ -5884,6 +5911,7 @@ static int native_wide_projective_draw(void) {
     }
     if (!needs_clip) return 0;
     if (render_projective) psx_mod_counter_add("vr.projective.draw",1);
+    if (near_clip) psx_mod_counter_add("nearclip.draw",1);
     const uint16_t clut=gp0_cmd_buf[2]>>16;
     const uint16_t tpage=gp0_cmd_buf[2+stride]>>16;
     set_tpage_from_poly(tpage);

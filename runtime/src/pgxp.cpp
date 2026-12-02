@@ -1077,6 +1077,27 @@ extern "C" void psx_mod_pgxp_forget_word(uint32_t addr) {
     pgxp_invalidate_word(addr & ~3u);
 }
 
+/* Attach a homogeneous projection record (PGXPProjection: x,y in screen units
+ * times z, z = view depth, near_z) to a guest word that holds the packed SXY
+ * the game wrote. For titles whose vertices reach the GPU through repacked
+ * fields that do not carry the GTE record. Render-only; the record is dropped
+ * as soon as the word changes. */
+extern "C" int psx_mod_pgxp_attach_projection(uint32_t addr, uint32_t word, float x, float y, float z,
+                                              float near_z) {
+    if (!g_pgxp_active || !s_projection_tracking || (addr & 3u)) return 0;
+    PGXPValue *pv = pgxp_ptr_w(addr);
+    if (!pv) return 0;
+    if (pv->gen != s_gen || pv->value != word || (pv->flags & PGXP_F_VXY) != PGXP_F_VXY) {
+        pv_reset(pv, word);
+        pv->x16 = ((int32_t)(word << 21) >> 21) * 65536; /* GPU 11-bit fields */
+        pv->y16 = ((int32_t)(word << 5) >> 21) * 65536;
+        pv->flags = PGXP_F_VXY;
+    }
+    pv->projection = PGXPProjection{x, y, z, near_z};
+    pv->flags |= PGXP_F_PROJECTION;
+    return 1;
+}
+
 /* ------------------------------------------------------------------------- */
 /* Memory-mode hooks: COP2 transfers                                          */
 /* ------------------------------------------------------------------------- */
