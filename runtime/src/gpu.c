@@ -5947,19 +5947,27 @@ static int native_wide_projective_draw(void) {
     const unsigned op=gp0_cmd_buf[0]>>24;
     const unsigned stride=(op&16u)?3u:2u, n=(op&8u)?4u:3u;
     const int near_clip=s_near_clip && !render_projective;
+    int oversize=0;
     if (near_clip) {
         /* A vertex that crossed the camera plane saturates its SX or SY.
+         * A wall pressed against the camera can also stretch a polygon past
+         * the size limit (1023x511) without saturating, and the hardware
+         * drops it: a hole beside the camera, open in some frames and not
+         * others. Both are drawn from their projection instead.
          * Ordinary packets skip the record lookup entirely. */
         int saturated=0;
+        int32_t px[4],py[4];
         for (unsigned i=0;i<n;++i) {
-            int32_t x,y; parse_vertex(gp0_cmd_buf[1+stride*i],&x,&y);
-            saturated |= x==-1024 || x==1023 || y==-1024 || y==1023;
+            parse_vertex(gp0_cmd_buf[1+stride*i],&px[i],&py[i]);
+            saturated |= px[i]==-1024 || px[i]==1023 || py[i]==-1024 || py[i]==1023;
         }
-        if (!saturated) return 0;
-        psx_mod_counter_add("nearclip.packet",1);
+        oversize=psx_gpu_triangle_oversize(px,py,0,1,2) ||
+                 (n==4 && psx_gpu_triangle_oversize(px,py,1,2,3));
+        if (!saturated && !oversize) return 0;
+        psx_mod_counter_add(saturated ? "nearclip.packet" : "nearclip.oversize",1);
     }
     PSXProjectedVertex vertices[4];
-    int needs_clip=render_projective;
+    int needs_clip=render_projective || oversize;
     for (unsigned i=0;i<n;++i) {
         const unsigned index=1+stride*i;
         const uint32_t word=gp0_cmd_buf[index];
