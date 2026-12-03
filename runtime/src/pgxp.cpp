@@ -2762,6 +2762,14 @@ extern "C" int pgxp_probe_precise_vertex(uint32_t addr, uint32_t packet_word,
                                         &x16, &y16, &sz, 1);
 }
 
+extern "C" int pgxp_peek_precise_vertex(uint32_t addr, uint32_t packet_word,
+                                        int32_t int_x, int32_t int_y,
+                                        int32_t *x16, int32_t *y16) {
+    uint16_t sz;
+    return pgxp_get_precise_vertex_impl(addr, packet_word, int_x, int_y,
+                                        x16, y16, &sz, 1);
+}
+
 /* ------------------------------------------------------------------------- */
 /* Legacy v14 SWC2 tracker — kept as the base-flavour feed                    */
 /* ------------------------------------------------------------------------- */

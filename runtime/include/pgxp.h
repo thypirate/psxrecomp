@@ -243,6 +243,12 @@ int pgxp_get_precise_vertex(uint32_t addr, uint32_t packet_word,
  * (the caller looks the vertex up again when it draws). */
 int pgxp_probe_precise_vertex(uint32_t addr, uint32_t packet_word,
                               int32_t int_x, int32_t int_y);
+/* Same decision and position as pgxp_get_precise_vertex, not counted in the
+ * stats: for a presentation provider that draws a vertex of the frame again
+ * (an in-between frame) and must put it where the GPU puts it. */
+int pgxp_peek_precise_vertex(uint32_t addr, uint32_t packet_word,
+                             int32_t int_x, int32_t int_y,
+                             int32_t *x16, int32_t *y16);
 
 /* --- observability -------------------------------------------------------- */
 
