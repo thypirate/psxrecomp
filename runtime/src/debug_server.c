@@ -6076,7 +6076,7 @@ static void handle_pgxp(int id, const char *json)
     send_fmt("{\"id\":%d,\"ok\":true,\"enabled\":%d,\"cpu_mode\":%d,"
              "\"tolerance\":%.3f,\"position_fallback\":%d,"
              "\"preserve_projection\":%d,\"culling\":%d,"
-             "\"suppress\":%u,\"active\":%d,\"depth_buffer\":%d,"
+             "\"suppress\":%u,\"active\":%d,\"depth_buffer\":%d,\"depth_selective\":%d,"
              "\"depth_tris\":%llu,\"depth_clears\":%llu,\"seam_tris\":%llu,"
              "\"depth_clear_reasons\":{\"config\":%llu,\"area\":%llu,\"fill\":%llu,"
              "\"threshold\":%llu,\"present\":%llu},\"weld\":%d,\"weld_hits\":%llu}",
@@ -6084,7 +6084,8 @@ static void handle_pgxp(int id, const char *json)
              pgxp_position_fallback(), pgxp_preserve_projection(),
              pgxp_culling(),
              (unsigned)pgxp_test_suppress_depth(), pgxp_test_active(),
-             gl_renderer_get_pgxp_depth(), (unsigned long long)depth_tris,
+             gl_renderer_get_pgxp_depth(), gl_renderer_get_pgxp_depth_selective(),
+             (unsigned long long)depth_tris,
              (unsigned long long)depth_clears, (unsigned long long)seam_tris,
              (unsigned long long)dr[0], (unsigned long long)dr[1],
              (unsigned long long)dr[2], (unsigned long long)dr[3],

@@ -1160,6 +1160,19 @@ void psx_mod_pgxp_forget_word(uint32_t addr);
  * T-junction slivers between separately transformed model parts. */
 void psx_mod_pgxp_mark_expand(uint32_t addr);
 void psx_mod_set_precise_expand(float native_pixels);
+/* Mark the packed SXY word just stored at addr for the selective depth test:
+ * while psx_mod_set_selective_depth is on, an opaque geometry-corrected
+ * triangle whose three vertices are all marked is depth tested (and writes
+ * depth) against the other marked triangles of the frame; everything else is
+ * drawn in plain painter order and never touches the depth buffer. For a
+ * title whose models sort their own polygons coarsely (a gun drawn over the
+ * leg in front of it) without the global depth buffer's side effects on the
+ * scenery. A word without GTE depth stays unmarked. Inert while PGXP is off
+ * or on a renderer without depth (software); the global depth buffer, when
+ * on, already covers marked triangles. */
+void psx_mod_pgxp_mark_depth(uint32_t addr);
+void psx_mod_set_selective_depth(int enabled);
+int psx_mod_selective_depth_enabled(void);
 /* Set the exact screen position (16.16 native px) of the packed SXY word just
  * stored at addr, e.g. its integer plus a per-model sub-pixel shift. */
 void psx_mod_pgxp_set_position(uint32_t addr, uint32_t word, int32_t x16, int32_t y16);

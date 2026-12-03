@@ -1092,6 +1092,21 @@ extern "C" int pgxp_word_marked_expand(uint32_t addr, uint32_t packed) {
     return s_enabled && pv && pv->gen == s_gen && pv->value == packed && (pv->flags & PGXP_F_EXPAND);
 }
 
+/* Mark the stored word at addr so a triangle built entirely from marked
+ * vertices is depth tested against other marked triangles
+ * (psx_mod_set_selective_depth). Needs the word's GTE depth: a word without
+ * one stays unmarked. Render-only. */
+extern "C" void psx_mod_pgxp_mark_depth(uint32_t addr) {
+    if (!g_pgxp_active || (addr & 3u)) return;
+    PGXPValue *pv = pgxp_ptr_w(addr);
+    if (pv && pv->gen == s_gen && (pv->flags & PGXP_F_VZ) && pv->z)
+        pv->flags |= PGXP_F_DEPTH;
+}
+extern "C" int pgxp_word_marked_depth(uint32_t addr, uint32_t packed) {
+    const PGXPValue *pv = pgxp_ptr(addr);
+    return s_enabled && pv && pv->gen == s_gen && pv->value == packed && (pv->flags & PGXP_F_DEPTH);
+}
+
 /* Give the packed SXY word just stored at addr an exact screen position
  * (16.16): the word's own integer plus a sub-pixel shift in [0,1) (the GPU
  * rejects a precise value whose integer part differs from the packet). For

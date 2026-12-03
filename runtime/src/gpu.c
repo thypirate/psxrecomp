@@ -5179,6 +5179,14 @@ static float s_precise_expand = 0.0f; /* native px; psx_mod_set_precise_expand *
 void psx_mod_set_precise_expand(float native_pixels) {
     s_precise_expand = native_pixels > 0.0f && native_pixels < 2.0f ? native_pixels : 0.0f;
 }
+/* Title-selected depth test (psx_mod_set_selective_depth); the GL renderer
+ * holds the switch, gpu.c tags each triangle whose vertices are all marked. */
+static int s_selective_depth = 0;
+void psx_mod_set_selective_depth(int enabled) {
+    s_selective_depth = enabled ? 1 : 0;
+    gl_renderer_set_pgxp_depth_selective(s_selective_depth);
+}
+int psx_mod_selective_depth_enabled(void) { return s_selective_depth; }
 /* Grow a triangle (16.16 screen coords) by e native pixels: each edge moves
  * out by e, each corner moves along its bisector (miter, capped at 1.5e so a
  * sliver triangle does not spike); e is limited to a tenth of the inradius. Texture coordinates stay on the corners. */
@@ -5356,8 +5364,16 @@ static void prepare_precise_triangle(int i0, int i1, int i2,
      * fx/fy then are exactly those integers (plus offsets), so the position
      * is unchanged and only the depth test is added. */
     gr_set_precise_triangle(1, fx[0],fy[0], fx[1],fy[1], fx[2],fy[2]);
-    if (depth)
-        gr_set_depth_triangle(1, (float)vz[0], (float)vz[1], (float)vz[2]);
+    if (depth) {
+        /* Bit 1: every vertex is title-marked for the selective depth test. */
+        int en = 1;
+        if (s_selective_depth && gp0_cmd_source_addr != 0xFFFFFFFFu &&
+            pgxp_word_marked_depth(gp0_cmd_source_addr + (uint32_t)idx[0] * 4u, gp0_cmd_buf[idx[0]]) &&
+            pgxp_word_marked_depth(gp0_cmd_source_addr + (uint32_t)idx[1] * 4u, gp0_cmd_buf[idx[1]]) &&
+            pgxp_word_marked_depth(gp0_cmd_source_addr + (uint32_t)idx[2] * 4u, gp0_cmd_buf[idx[2]]))
+            en = 3;
+        gr_set_depth_triangle(en, (float)vz[0], (float)vz[1], (float)vz[2]);
+    }
 }
 
 /* A textured quad whose four packet vertices form an axis-aligned rectangle

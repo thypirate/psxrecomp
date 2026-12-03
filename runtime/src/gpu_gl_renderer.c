@@ -811,12 +811,14 @@ static float   s_pq[3];
 /* PGXP depth for the next triangle (gr_set_depth_triangle): GTE SZ per
  * vertex, 1..65535, from validated dataflow shadows. */
 static int     s_pz_valid = 0;
+static int     s_pz_sel = 0;                    /* title-marked (selective depth) */
 static float   s_pz[3];
 /* PGXP renderer features (docs/ENHANCEMENTS.md G1.14), all off by default:
  * depth buffer for opaque 3D polygons, perspective-correct Gouraud colour,
  * and the seam expansion of opaque 3D polygons (0 off, 1 = 1 output px
  * above 1x, 2 = half a native px). */
 static int     s_pgxp_depth = 0, s_pgxp_cpersp = 0, s_pgxp_seam = 0;
+static int     s_pgxp_depth_sel = 0;   /* depth for title-marked triangles only */
 static float   s_pgxp_depth_threshold = 4096.0f;   /* SZ units, as DuckStation */
 static int     s_depth_need_clear = 1, s_depth_used = 0;
 static float   s_depth_last_avg = 0.0f;
@@ -2453,7 +2455,8 @@ static void hr_end(void) {
 
 /* PGXP depth state for one draw (G1.14). 0: no depth (the default GL state
  * everywhere else), 1: opaque 3D polygon, 2: depth clear draw (always pass,
- * write the far clear depth, no colour or stencil).
+ * write the far clear depth, no colour or stencil), 3: title-selected opaque 3D
+ * polygon (as 1, with its own tolerance; see pgxp_depth_sel_tol).
  *
  * Mode 1 is two passes so that near-coplanar surfaces keep the PS1's
  * painter order (R4's lane markings and decals are separate polygons drawn
@@ -2477,6 +2480,21 @@ static float pgxp_depth_tol(void) {
     }
     return s_pgxp_depth_tol;
 }
+/* Mode 3 is mode 1 for title-selected triangles (psx_mod_set_selective_depth):
+ * whole models (characters) sorted among themselves, whose parts overlap by
+ * far less than the decal tolerance above (a pistol at the hip is a few dozen
+ * SZ units in front of the thigh), so its own tolerance, PSX_PGXP_DEPTH_SEL_TOL
+ * (default 0: plain LEQUAL, no bias). */
+static float s_pgxp_depth_sel_tol = -1.0f;
+static float pgxp_depth_sel_tol(void) {
+    if (s_pgxp_depth_sel_tol < 0.0f) {
+        const char *e = getenv("PSX_PGXP_DEPTH_SEL_TOL");
+        s_pgxp_depth_sel_tol = e && *e ? (float)atof(e) : 0.0f;
+        if (s_pgxp_depth_sel_tol < 0.0f) s_pgxp_depth_sel_tol = 0.0f;
+        if (s_pgxp_depth_sel_tol > 0.5f) s_pgxp_depth_sel_tol = 0.5f;
+    }
+    return s_pgxp_depth_sel_tol;
+}
 static void depth_apply_ex(int mode, int tex) {
     if (mode == 0) return;
     glEnable(GL_DEPTH_TEST);
@@ -2488,14 +2506,15 @@ static void depth_apply_ex(int mode, int tex) {
     } else {
         glDepthMask(GL_FALSE);
         glDepthFunc(GL_LEQUAL);
-        p_glUniform1f(tex ? s_tex_uZbias : s_geo_uZbias, pgxp_depth_tol());
+        p_glUniform1f(tex ? s_tex_uZbias : s_geo_uZbias,
+                      mode == 3 ? pgxp_depth_sel_tol() : pgxp_depth_tol());
     }
 }
 /* After the colour pass of mode 1: the depth-only pass (n vertices of the
  * bound buffer), then back to the default state. */
 static void depth_restore_ex(int mode, int tex, int n) {
     if (mode == 0) return;
-    if (mode == 1) {
+    if (mode == 1 || mode == 3) {
         p_glUniform1f(tex ? s_tex_uZbias : s_geo_uZbias, 0.0f);
         GLboolean st = glIsEnabled(GL_STENCIL_TEST), bl = glIsEnabled(GL_BLEND);
         glDisable(GL_STENCIL_TEST); glDisable(GL_BLEND);
@@ -3443,7 +3462,8 @@ static void pgxp_render_wanted_update(void) {
     /* Bloom marks PGXP-proven 3D triangles as its sources, so it wants the
      * per-triangle depth too (it never enables the depth test). */
     __atomic_store_n(&s_pgxp_render_wanted,
-                     (s_pgxp_depth || s_pgxp_cpersp || s_pgxp_seam || s_bcls_on) ? 1 : 0,
+                     (s_pgxp_depth || s_pgxp_depth_sel || s_pgxp_cpersp || s_pgxp_seam ||
+                      s_bcls_on) ? 1 : 0,
                      __ATOMIC_RELEASE);
 }
 int gl_renderer_pgxp_render_wanted(void) {
@@ -3457,6 +3477,14 @@ void gl_renderer_set_pgxp_depth(int on) {
     pgxp_render_wanted_update();
 }
 int  gl_renderer_get_pgxp_depth(void) { return s_pgxp_depth; }
+void gl_renderer_set_pgxp_depth_selective(int on) {
+    GL_RT_SYNC("set_pgxp_depth_selective");
+    s_pgxp_depth_sel = on ? 1 : 0;
+    DEPTH_REQUEST_CLEAR(DCLR_CONFIG);
+    s_pz_valid = 0;
+    pgxp_render_wanted_update();
+}
+int  gl_renderer_get_pgxp_depth_selective(void) { return s_pgxp_depth_sel; }
 void gl_renderer_set_pgxp_color_perspective(int on) {
     GL_RT_SYNC("set_pgxp_color_perspective");
     s_pgxp_cpersp = on ? 1 : 0;
@@ -4531,7 +4559,11 @@ static void pgxp_tri_log_tri(char kind, int dmode, int semi, const float *v, int
  * what the game was built for. PSX_PGXP_DEPTH_NEAR tunes it (0 = off). */
 static float s_pgxp_depth_near = -1.0f;
 static int pgxp_tri_depth_mode(int semi) {
-    if (!(s_pgxp_depth && semi < 0 && pgxp_tri_is_3d())) return 0;
+    if (!(semi < 0 && pgxp_tri_is_3d())) return 0;
+    /* Selective depth: title-marked triangles (whole models such as
+     * characters) test among themselves at any distance; the scenery keeps
+     * painter order and never writes depth. */
+    if (!s_pgxp_depth) return s_pgxp_depth_sel && s_pz_sel ? 3 : 0;
     if (s_pgxp_depth_near < 0.0f) {
         const char *e = getenv("PSX_PGXP_DEPTH_NEAR");
         s_pgxp_depth_near = e && *e ? (float)atof(e) : 1024.0f;
@@ -5454,6 +5486,7 @@ static void glb_set_perspective_triangle(int enabled, float q0, float q1, float 
 }
 static void glb_set_depth_triangle(int enabled, float z0, float z1, float z2) {
     s_pz_valid = (enabled && z0 > 0.0f && z1 > 0.0f && z2 > 0.0f) ? 1 : 0;
+    s_pz_sel = (enabled & 2) ? 1 : 0;
     s_pz[0] = z0; s_pz[1] = z1; s_pz[2] = z2;
 }
 static void glb_set_draw_area(int x1,int y1,int x2,int y2) {

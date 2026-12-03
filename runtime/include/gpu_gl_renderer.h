@@ -340,6 +340,11 @@ void gl_renderer_set_wide_fast(int on);
  * gr_set_depth_triangle (no extra command per triangle otherwise). Any thread. */
 int  gl_renderer_pgxp_render_wanted(void);
 void gl_renderer_set_pgxp_depth(int on);
+/* Selective depth (psx_mod_set_selective_depth): with the global depth
+ * buffer off, only triangles tagged by gr_set_depth_triangle bit 1 (all
+ * vertices title-marked) test and write depth. */
+void gl_renderer_set_pgxp_depth_selective(int on);
+int  gl_renderer_get_pgxp_depth_selective(void);
 /* [video] texture_lod / anisotropic_filtering: mip-level emulation (box
  * average of the screen footprint, clamped to the primitive's UV bounds) for
  * minified world textures, with up to `aniso` taps along the footprint's
