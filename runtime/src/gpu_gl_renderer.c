@@ -365,7 +365,9 @@ static PFN_glFramebufferRenderbuffer p_glFramebufferRenderbuffer;
 typedef void *(APIENTRY *PFN_glFenceSync)(GLenum, GLbitfield);
 typedef void   (APIENTRY *PFN_glWaitSync)(void *, GLbitfield, uint64_t);
 typedef void   (APIENTRY *PFN_glDeleteSync)(void *);
+typedef GLenum (APIENTRY *PFN_glClientWaitSync)(void *, GLbitfield, uint64_t);
 static PFN_glFenceSync  p_glFenceSync;
+static PFN_glClientWaitSync p_glClientWaitSync;
 static PFN_glWaitSync   p_glWaitSync;
 static PFN_glDeleteSync p_glDeleteSync;
 static PFN_glBindFramebuffer p_glBindFramebuffer_raw;
@@ -431,6 +433,7 @@ static int load_modern_gl(void) {
     p_glFenceSync           = (void *)SDL_GL_GetProcAddress("glFenceSync");
     p_glWaitSync            = (void *)SDL_GL_GetProcAddress("glWaitSync");
     p_glDeleteSync          = (void *)SDL_GL_GetProcAddress("glDeleteSync");
+    p_glClientWaitSync      = (void *)SDL_GL_GetProcAddress("glClientWaitSync");
     if (p_glBindFramebuffer && p_glBindFramebuffer != gl_bind_fb_redirect) {
         p_glBindFramebuffer_raw = p_glBindFramebuffer;
         p_glBindFramebuffer = gl_bind_fb_redirect;
@@ -9428,6 +9431,49 @@ static void gl_swap_self_heal(Uint64 t0) {
     }
 }
 
+/* Frame queue limit. Drivers may let the CPU run several swaps ahead of the
+ * screen (Windows OpenGL drivers commonly queue up to three with vsync), and
+ * each queued frame is a frame of input delay. It shows most when a title
+ * presents at every vblank (in-between frames): the queue fills and input
+ * reaches the screen 2-3 frames late. After each swap a fence is placed and
+ * the swap that many frames back is waited for, so at most N frames are in
+ * flight. PSX_GL_FRAME_QUEUE=N (1..3, default 1); 0 = driver default. */
+#define SWAPQ_MAX 4
+static int   s_swapq_limit = -1, s_swapq_n;
+static void *s_swapq[SWAPQ_MAX];
+static _Atomic uint64_t s_swapq_waits, s_swapq_wait_us, s_swapq_timeouts;
+void gl_renderer_frame_queue_json(char *out, int cap) {
+    snprintf(out, (size_t)cap, "\"limit\":%d,\"waits\":%llu,\"wait_us\":%llu,\"timeouts\":%llu",
+             s_swapq_limit, (unsigned long long)atomic_load(&s_swapq_waits),
+             (unsigned long long)atomic_load(&s_swapq_wait_us), (unsigned long long)atomic_load(&s_swapq_timeouts));
+}
+static void gl_swap_queue_limit(void) {
+    if (s_swapq_limit < 0) {
+        const char *e = getenv("PSX_GL_FRAME_QUEUE");
+        int v = e && *e ? atoi(e) : 1;
+        if (v < 0) v = 0;
+        if (v > SWAPQ_MAX - 1) v = SWAPQ_MAX - 1;
+        if (v && (!p_glFenceSync || !p_glClientWaitSync || !p_glDeleteSync)) v = 0;
+        s_swapq_limit = v;
+        fprintf(stdout, "psxrecomp: OpenGL frame queue: %s%d\n", v ? "at most " : "driver default (", v);
+    }
+    if (!s_swapq_limit) return;
+    void *f = p_glFenceSync(PT_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!f) return;
+    s_swapq[s_swapq_n++] = f;
+    while (s_swapq_n > s_swapq_limit) {
+        const Uint64 t0 = SDL_GetPerformanceCounter();
+        const GLenum r = p_glClientWaitSync(s_swapq[0], 0x00000001 /* SYNC_FLUSH_COMMANDS_BIT */,
+                                            100000000ull /* 100 ms */);
+        const Uint64 t1 = SDL_GetPerformanceCounter(), freq = SDL_GetPerformanceFrequency();
+        atomic_fetch_add(&s_swapq_waits, 1);
+        if (freq) atomic_fetch_add(&s_swapq_wait_us, (t1 - t0) * 1000000u / freq);
+        if (r == 0x911B /* TIMEOUT_EXPIRED */ || r == 0x911D /* WAIT_FAILED */) atomic_fetch_add(&s_swapq_timeouts, 1);
+        p_glDeleteSync(s_swapq[0]);
+        memmove(s_swapq, s_swapq + 1, (size_t)(--s_swapq_n) * sizeof s_swapq[0]);
+    }
+}
+
 static void gl_window_swap(void) {
     const Uint64 swap_t0 = SDL_GetPerformanceCounter();
 #if defined(PSX_SDL3)
@@ -9437,6 +9483,7 @@ static void gl_window_swap(void) {
     psx_video_telemetry_present(-1); // SDL2 exposes no swap result.
 #endif
     gl_swap_self_heal(swap_t0);
+    gl_swap_queue_limit();
     if (s_swap_timing < 0) {
         const char *env = getenv("PSX_PRESENT_TIMING");
         s_swap_timing = env && env[0] == '1';

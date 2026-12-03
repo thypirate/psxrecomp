@@ -16327,6 +16327,16 @@ static void handle_latency(int id, const char *json)
     }
 }
 
+/* "frame_queue": the OpenGL frame queue limit (PSX_GL_FRAME_QUEUE) and its fence waits. */
+void gl_renderer_frame_queue_json(char *out, int cap);
+static void handle_frame_queue(int id, const char *json)
+{
+    (void)json;
+    char q[256];
+    gl_renderer_frame_queue_json(q, (int)sizeof q);
+    send_fmt("{\"id\":%d,\"ok\":true,%s}", id, q);
+}
+
 /* "vk_perf": last N Vulkan per-frame op counters (allocs/submits/pack/blit/...).
  * Always-on ring in gpu_vk_renderer.c; used to find which op explodes during a
  * transition stall. arg count=N (default 60). */
@@ -16823,6 +16833,7 @@ static const CmdEntry s_commands[] = {
     { "devtrace_dump",     handle_devtrace_dump },
     { "devtrace_ctl",      handle_devtrace_ctl },
     { "latency",           handle_latency },
+    { "frame_queue",       handle_frame_queue },
     { "vk_perf",           handle_vk_perf },
     { "game_options",      handle_game_options },
     { "stack_profile",     handle_stack_profile },
