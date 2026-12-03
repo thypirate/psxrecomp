@@ -67,6 +67,13 @@ int psx_presentation_gpu_output_ready(uint64_t output_version);
 typedef int (*PsxPresentationProvider)(void *user,int display_x,int display_y,
     int width,int height,int repeated,int output_crop[4]);
 void psx_presentation_gpu_set_provider(PsxPresentationProvider provider,void *user);
+/* Inside a provider call: nonzero when the present is native-wide (OpenGL).
+ * The output is then wide_width columns, with native display column 0 at
+ * column offset (native x maps to x - display_x + offset; geometry past the
+ * native width fills the revealed margins). Render into the private target
+ * at those columns and return output_crop = {0, display_y, wide_width,
+ * height} or any origin holding that layout. Zero for a native-width present. */
+int psx_presentation_gpu_wide_layout(int *wide_width,int *offset);
 
 /* Optional companion to the ordinary midpoint provider. Runs on the GL owner
  * in available time before a native deadline, using the same immutable pair.

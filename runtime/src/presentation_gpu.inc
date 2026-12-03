@@ -279,12 +279,25 @@ static uint64_t presentation_display_tick(void *user, uint64_t now) {
     presentation_display_cancel();
     return 0;
 }
-static int presentation_gpu_source(int x,int y,int w,int h,int repeated,int crop[4],
-    GLuint *fbo,GLuint *texture,int *scale) {
-    if(!s_pgpu_provider || !pgpu_available() || psx_openxr_session_active() ||
-        !s_pgpu_provider(s_pgpu_provider_user,x,y,w,h,repeated,crop) || !s_pgpu_output ||
-        crop[0]<0 || crop[1]<0 || crop[2]!=w || crop[3]!=h ||
-        crop[0]>VRAM_W-w || crop[1]>VRAM_H-h || s_pgpu_scale!=s_out_scale)return 0;
+/* Wide layout of the present a provider is serving; zero outside a call. */
+static int s_pgpu_wide_w,s_pgpu_wide_off;
+int psx_presentation_gpu_wide_layout(int *wide_width,int *offset) {
+    if(wide_width)*wide_width=s_pgpu_wide_w;
+    if(offset)*offset=s_pgpu_wide_off;
+    return s_pgpu_wide_w>0;
+}
+/* wide_w > 0: a native-wide present, wide_w columns with the native display
+ * at column wide_off; the crop must then be wide_w wide. */
+static int presentation_gpu_source(int x,int y,int w,int h,int wide_w,int wide_off,int repeated,
+    int crop[4],GLuint *fbo,GLuint *texture,int *scale) {
+    const int out_w=wide_w>0?wide_w:w;
+    if(!s_pgpu_provider || !pgpu_available() || psx_openxr_session_active() || out_w>VRAM_W)return 0;
+    s_pgpu_wide_w=wide_w>0?wide_w:0;s_pgpu_wide_off=wide_w>0?wide_off:0;
+    const int provided=s_pgpu_provider(s_pgpu_provider_user,x,y,w,h,repeated,crop);
+    s_pgpu_wide_w=s_pgpu_wide_off=0;
+    if(!provided || !s_pgpu_output ||
+        crop[0]<0 || crop[1]<0 || crop[2]!=out_w || crop[3]!=h ||
+        crop[0]>VRAM_W-out_w || crop[1]>VRAM_H-h || s_pgpu_scale!=s_out_scale)return 0;
     *fbo=s_pgpu_fbo;*texture=s_pgpu_color;*scale=s_pgpu_scale;return 1;
 }
 static void pgpu_uniform_i(GLuint p,const char *name,int value) {
