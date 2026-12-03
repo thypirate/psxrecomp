@@ -111,6 +111,7 @@ static int lookup(uint32_t addr, uint32_t word, int32_t ix, int32_t iy,
 extern "C" void psx_mod_pgxp_forget_word(uint32_t addr);
 extern "C" void psx_mod_pgxp_mark_expand(uint32_t addr);
 extern "C" void psx_mod_pgxp_set_position(uint32_t addr, uint32_t word, int32_t x16, int32_t y16);
+extern "C" void psx_mod_pgxp_snap_keep_depth(uint32_t addr);
 extern "C" int psx_mod_pgxp_attach_projection(uint32_t addr, uint32_t word, float x, float y, float z,
                                               float near_z);
 
@@ -1050,6 +1051,31 @@ int main(void) {
         psx_mod_pgxp_forget_word(ADDR_A);
         CHECK(lookup(ADDR_A, word, 160, 80, nullptr, nullptr, nullptr) != PGXP_SRC_DATAFLOW);
         produce_at(ADDR_A);
+    }
+
+    /* Snap keeps the GTE depth and lands on the word's integers; a word with
+     * no tracked depth is forgotten instead. */
+    {
+        int32_t x = 0, y = 0; uint16_t z = 0;
+        produce_at(ADDR_A);
+        CHECK(lookup(ADDR_A, PACKED, 160, 80, &x, &y, &z) == PGXP_SRC_DATAFLOW && z == SZ3);
+        psx_mod_pgxp_snap_keep_depth(ADDR_A);
+        CHECK(lookup(ADDR_A, PACKED, 160, 80, &x, &y, &z) == PGXP_SRC_DATAFLOW);
+        CHECK(x == 160 * 65536 && y == 80 * 65536 && z == SZ3);
+        psx_mod_pgxp_forget_word(ADDR_A);
+        psx_mod_pgxp_snap_keep_depth(ADDR_A);
+        CHECK(lookup(ADDR_A, PACKED, 160, 80, nullptr, nullptr, nullptr) != PGXP_SRC_DATAFLOW);
+        produce_at(ADDR_A);
+    }
+    /* An attached projection gives a depth-less word its depth. */
+    {
+        const uint32_t word = (90u << 16) | 170u;
+        int32_t x = 0, y = 0; uint16_t z = 0;
+        pgxp_set_projection_tracking(1);
+        CHECK(psx_mod_pgxp_attach_projection(ADDR_B, word, 170.0f * 300, 90.0f * 300, 300.0f, 150.0f));
+        CHECK(lookup(ADDR_B, word, 170, 90, &x, &y, &z) == PGXP_SRC_DATAFLOW && z == 300);
+        pgxp_set_projection_tracking(0);
+        psx_mod_pgxp_forget_word(ADDR_B);
     }
 
     /* --- scalar tier: GTE-as-multiplier edge midpoint (Ape Escape terrain

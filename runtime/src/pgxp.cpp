@@ -1103,10 +1103,33 @@ extern "C" void psx_mod_pgxp_set_position(uint32_t addr, uint32_t word, int32_t 
     if (!g_pgxp_active || (addr & 3u)) return;
     PGXPValue *pv = pgxp_ptr_w(addr);
     if (!pv) return;
+    /* Keep the GTE depth of this exact word: perspective-correct texturing
+     * (and the depth buffer) need it even when the position is snapped. */
+    const int keep_z = pv->gen == s_gen && pv->value == word && (pv->flags & PGXP_F_VZ) && pv->z;
+    const uint16_t z = keep_z ? pv->z : 0;
     pv_reset(pv, word);
     pv->x16 = x16;
     pv->y16 = y16;
     pv->flags = PGXP_F_VXY;
+    if (keep_z) {
+        pv->z = z;
+        pv->flags |= PGXP_F_VZ;
+    }
+}
+
+/* Snap the stored word at addr to the integer position the PS1 draws (its
+ * 11-bit GPU fields) while keeping its depth: the model keeps the original
+ * shape, its textures stay perspective-correct. A word without a tracked
+ * depth is forgotten (stock path). */
+extern "C" void psx_mod_pgxp_snap_keep_depth(uint32_t addr) {
+    if (!g_pgxp_active || (addr & 3u)) return;
+    PGXPValue *pv = pgxp_ptr(addr);
+    if (!pv || pv->gen != s_gen || !(pv->flags & PGXP_F_VZ) || !pv->z) {
+        pgxp_invalidate_word(addr);
+        return;
+    }
+    const uint32_t w = pv->value;
+    psx_mod_pgxp_set_position(addr, w, ((int32_t)(w << 21) >> 21) * 65536, ((int32_t)(w << 5) >> 21) * 65536);
 }
 
 /* Attach a homogeneous projection record (PGXPProjection: x,y in screen units
@@ -1127,6 +1150,12 @@ extern "C" int psx_mod_pgxp_attach_projection(uint32_t addr, uint32_t word, floa
     }
     pv->projection = PGXPProjection{x, y, z, near_z};
     pv->flags |= PGXP_F_PROJECTION;
+    /* The projection's depth also gives a vertex built without one (a title's
+     * subdivision corner) perspective-correct texturing. */
+    if (!(pv->flags & PGXP_F_VZ) && z >= 1.0f && z < 65535.0f) {
+        pv->z = (uint16_t)z;
+        pv->flags |= PGXP_F_VZ;
+    }
     return 1;
 }
 

@@ -1163,6 +1163,10 @@ void psx_mod_set_precise_expand(float native_pixels);
 /* Set the exact screen position (16.16 native px) of the packed SXY word just
  * stored at addr, e.g. its integer plus a per-model sub-pixel shift. */
 void psx_mod_pgxp_set_position(uint32_t addr, uint32_t word, int32_t x16, int32_t y16);
+/* Snap the stored word at addr to its integer (PS1) position but keep its GTE
+ * depth, so a model keeps its original shape with perspective-correct
+ * textures. Forgets the word if it has no tracked depth. */
+void psx_mod_pgxp_snap_keep_depth(uint32_t addr);
 /* Attach a homogeneous projection record to the packed SXY word at addr (see
  * psx_mod_set_near_clip): x = OFX*z + H*vx, y = OFY*z + H*vy, z = view depth,
  * near_z = H/2. Returns 0 when PGXP projection tracking is off. */
