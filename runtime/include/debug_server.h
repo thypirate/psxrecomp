@@ -158,6 +158,10 @@ void debug_server_trace_mmio_write(uint32_t addr, uint32_t val, uint8_t width);
 void debug_server_trace_dispatch(uint32_t func_addr);
 void debug_server_trace_dispatch_return(uint32_t func_addr, CPUState *cpu);
 
+/* cyc_watch at a dispatch entry, in every build (Release included): callers
+ * gate it on g_psx_debug_block_interest & PSX_DEBUG_BLOCK_CYCLE. */
+void debug_server_cyc_watch_dispatch(uint32_t target);
+
 /* Direct-call entry hook — emitted by the recompiler at the top of every
  * generated function. Release (PSX_NO_DEBUG_TOOLS): inlined in cpu_state.h
  * (stamp g_psx_last_fn_entry). Debug builds use the out-of-line ring path. */

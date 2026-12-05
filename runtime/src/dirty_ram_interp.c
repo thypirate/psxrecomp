@@ -2993,6 +2993,12 @@ int dirty_ram_dispatch(CPUState* cpu, uint32_t addr, uint32_t stop_addr) {
      * and the handoff's baseline/scratch clears then corrupt the boot
      * (observed: MoH SLUS-00974 garbage-jump/VBLANK-wedge, 2026-08-06). */
     fntrace_maybe_mark_game_started(cpu, addr);
+    /* cyc_watch anchor on this path too, in every build (fntrace_record's
+     * twin; a repeat of the same entry at the same cycle is deduped). */
+    if (g_psx_debug_block_interest & PSX_DEBUG_BLOCK_CYCLE) {
+        extern void debug_server_cyc_watch_dispatch(uint32_t target);
+        debug_server_cyc_watch_dispatch(addr);
+    }
     if (addr == 0x8001A954u)      site_note(&g_site_dd954);   /* loop head re-dispatch */
     else if (addr == 0x80046264u) site_note(&g_site_dd264);   /* loop tail re-dispatch */
     int prev = g_dirty_interp_active;

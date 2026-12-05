@@ -153,6 +153,12 @@ static void fntrace_record_entry(CPUState* cpu, uint32_t target)
 void fntrace_record(CPUState* cpu, uint32_t target)
 #endif
 {
+    /* cyc_watch anchor (PSX_CYC_WATCH, the input schedule's frame 0) at the
+     * one dispatch observer every build has; one flag test when disarmed. */
+    if (g_psx_debug_block_interest & PSX_DEBUG_BLOCK_CYCLE) {
+        extern void debug_server_cyc_watch_dispatch(uint32_t target);
+        debug_server_cyc_watch_dispatch(target);
+    }
     /* The BIOS has completed the PS-X EXE load by the time it dispatches the
      * entry point. Apply the validated plan before the first guest instruction. */
     mod_runtime_on_dispatch(target);

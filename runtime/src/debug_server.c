@@ -2343,6 +2343,22 @@ static inline void cyc_watch_observe(uint32_t block_leader_phys)
     }
 }
 
+/* Dispatch-entry observer, present in EVERY build. The function-entry and
+ * block-leader observers above exist only with PSX_DEBUG_TOOLS, so in a
+ * Release build (rebuild --no-pgo) an armed anchor used to never hit and the
+ * input schedule (input_schedule.h, anchored on the first hit) stayed at
+ * rel_frame -1 forever. fntrace_record (compiled dispatch) and the dirty-RAM
+ * dispatch entry call this before the target runs: the same instant, and the
+ * same (phys, cycle) the debug observers see, so the dedupe in
+ * cyc_watch_observe keeps one hit per entry in debug builds. Without
+ * PSX_DEBUG_TOOLS only dispatched entries (jr/jalr targets such as a PS-X EXE
+ * entry) are observed; cyc_watch_dump reports which observers this build has. */
+void debug_server_cyc_watch_dispatch(uint32_t target)
+{
+    if (s_fmv_quiet) return;   /* as the debug observers */
+    cyc_watch_observe(target & 0x1FFFFFFFu);
+}
+
 /* ---- pc_probe: multi-PC block-leader counters + reg samples (default-off) ----
  * Arm via TCP `pc_probe_arm` or env PSX_PC_PROBE / PSX_ND_INTRO_PROBE.
  * Samples $t0/$fp/$v0/frame at matched leaders. Disarmed = one branch.
@@ -12489,16 +12505,21 @@ static void handle_cyc_watch(int id, const char *json)
 static void handle_cyc_watch_dump(int id, const char *json)
 {
     (void)json;
-    char buf[256];
+    char buf[384];
     snprintf(buf, sizeof(buf),
              "{\"id\":%d,\"ok\":true,\"anchor\":\"0x%08X\","
              "\"anchor_phys\":\"0x%08X\",\"end\":\"0x%08X\",\"end_phys\":\"0x%08X\","
              "\"region\":%d,\"armed\":%d,\"max_hits\":%u,"
-             "\"hits\":%u,\"entries\":[",
+             "\"observers\":\"%s\",\"hits\":%u,\"entries\":[",
              id, s_cyc_watch_anchor_raw, s_cyc_watch_anchor_phys,
              s_cyc_watch_end_raw, s_cyc_watch_end_phys,
              (s_cyc_watch_end_phys != 0u) ? 1 : 0,
              s_cyc_watch_armed ? 1 : 0, s_cyc_watch_max_hits,
+#ifdef PSX_NO_DEBUG_TOOLS
+             "dispatch",
+#else
+             "dispatch,function_entry,block_leader",
+#endif
              s_cyc_watch_hits);
     send_line(buf);
     for (uint32_t i = 0; i < s_cyc_watch_hits; i++) {
