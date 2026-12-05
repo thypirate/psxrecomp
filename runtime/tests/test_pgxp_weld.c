@@ -75,6 +75,39 @@ int main(void) {
     prepare_precise_triangle(3, 4, 5, tx, ty);
     assert(fixture_precise_triangle.xy[1] == 40 * 65536 + 0xC000);
     assert(gpu_pgxp_weld_enabled(&hits) && hits == 1);
+
+    /* Copies whose GTE depths differ by more than one are distinct vertices
+     * sharing a pixel: left apart. Within one, they weld. */
+    s_frame_count = 205;
+    g_test_precise_sz[2] = 700;
+    g_test_precise_sz[3] = 708;
+    for (int i = 0; i < 3; i++) gp0_cmd_buf[1 + i] = pack_vertex((int16_t)ax[i], (int16_t)ay[i]);
+    prepare_precise_triangle(1, 2, 3, ax, ay);
+    for (int i = 0; i < 3; i++) gp0_cmd_buf[3 + i] = pack_vertex((int16_t)bx[i], (int16_t)by[i]);
+    prepare_precise_triangle(3, 4, 5, bx, by);
+    assert(fixture_precise_triangle.xy[1] == 40 * 65536 + 0xC000);
+    assert(gpu_pgxp_weld_enabled(&hits) && hits == 1);
+    s_frame_count = 206;
+    g_test_precise_sz[3] = 701;
+    for (int i = 0; i < 3; i++) gp0_cmd_buf[1 + i] = pack_vertex((int16_t)ax[i], (int16_t)ay[i]);
+    prepare_precise_triangle(1, 2, 3, ax, ay);
+    for (int i = 0; i < 3; i++) gp0_cmd_buf[3 + i] = pack_vertex((int16_t)bx[i], (int16_t)by[i]);
+    prepare_precise_triangle(3, 4, 5, bx, by);
+    assert(fixture_precise_triangle.xy[1] == 40 * 65536 + 0x4000);
+    assert(gpu_pgxp_weld_enabled(&hits) && hits == 2);
+    g_test_precise_sz[2] = g_test_precise_sz[3] = 0;
+
+    /* Two corners of one triangle at one integer position are two vertices:
+     * the second is not welded onto the first (that would collapse an edge). */
+    s_frame_count = 207;
+    const int32_t cx[3] = {20, 20, 40}, cy[3] = {40, 40, 70};
+    g_test_precise_dy[1] = 0x2000;
+    g_test_precise_dy[2] = 0xA000;
+    for (int i = 0; i < 3; i++) gp0_cmd_buf[1 + i] = pack_vertex((int16_t)cx[i], (int16_t)cy[i]);
+    prepare_precise_triangle(1, 2, 3, cx, cy);
+    assert(fixture_precise_triangle.xy[1] == 40 * 65536 + 0x2000);
+    assert(fixture_precise_triangle.xy[3] == 40 * 65536 + 0xA000);
+    assert(gpu_pgxp_weld_enabled(&hits) && hits == 2);
     printf("pgxp_weld_test: OK\n");
     return 0;
 }

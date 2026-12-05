@@ -249,6 +249,11 @@ int pgxp_probe_precise_vertex(uint32_t addr, uint32_t packet_word,
 int pgxp_peek_precise_vertex(uint32_t addr, uint32_t packet_word,
                              int32_t int_x, int32_t int_y,
                              int32_t *x16, int32_t *y16);
+/* The same with the depth pgxp_get_precise_vertex gives the GPU (*sz), which
+ * the GPU's weld compares (gpu.c pgxp_weld_vertex). */
+int pgxp_peek_precise_vertex_depth(uint32_t addr, uint32_t packet_word,
+                                   int32_t int_x, int32_t int_y,
+                                   int32_t *x16, int32_t *y16, uint16_t *sz);
 
 /* --- observability -------------------------------------------------------- */
 

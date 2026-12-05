@@ -5177,8 +5177,15 @@ uint32_t gpu_texture_correction_hits(void) {
  * distinct vertices share integer positions, and moving a corner by up to a
  * pixel reshapes the triangle (a far face's eyes and mouth changed shape as
  * it drifted across pixel boundaries; a two-pixel floor did not stop it).
- * The slivers the weld closes are visible only on larger triangles. */
+ * The slivers the weld closes are visible only on larger triangles.
+ * Only copies of one point weld: a pixel can also hold distinct vertices
+ * (at a distant face, 3-4 pairs per frame: nose and cheek corners up to
+ * 10 SZ apart, or two corners of one triangle), and snapping one onto the
+ * other reshapes the mesh as the pairs change from frame to frame. Two
+ * corners of one triangle never weld to each other, and copies whose GTE
+ * depths differ by more than rounding (PGXP_WELD_MAX_DZ) are left apart. */
 #define PGXP_WELD_MIN_EDGE 4.0
+#define PGXP_WELD_MAX_DZ 1
 #define PGXP_WELD_CAP 4096u
 #define PGXP_WELD_PROBES 16u
 static int s_pgxp_weld = 0;
@@ -5236,7 +5243,7 @@ static void precise_expand_triangle(int32_t fx[3], int32_t fy[3], double e) {
     }
 }
 static uint64_t s_pgxp_weld_hits = 0;
-typedef struct { uint32_t key, frame; int32_t x16, y16; } PgxpWeldSlot;
+typedef struct { uint32_t key, frame; int32_t x16, y16; uint16_t sz; } PgxpWeldSlot;
 static PgxpWeldSlot s_pgxp_weld_slots[PGXP_WELD_CAP];
 
 void gpu_pgxp_weld_set(int enabled) { s_pgxp_weld = enabled ? 1 : 0; }
@@ -5246,18 +5253,22 @@ int gpu_pgxp_weld_enabled(uint64_t *hits) {
     return s_pgxp_weld;
 }
 
-static void pgxp_weld_vertex(int32_t ix, int32_t iy, int32_t *x16, int32_t *y16) {
+static void pgxp_weld_vertex(int32_t ix, int32_t iy, int32_t *x16, int32_t *y16, uint16_t sz) {
     const uint32_t key = (uint32_t)(uint16_t)ix | ((uint32_t)(uint16_t)iy << 16);
     const uint32_t frame = (uint32_t)s_frame_count + 1u;   /* 0 marks an unused slot */
     const uint32_t h = (key * 2654435761u) >> 20;
     for (uint32_t probe = 0; probe < PGXP_WELD_PROBES; probe++) {
         PgxpWeldSlot *slot = &s_pgxp_weld_slots[(h + probe) & (PGXP_WELD_CAP - 1u)];
         if (slot->frame != frame) {
-            slot->frame = frame; slot->key = key; slot->x16 = *x16; slot->y16 = *y16;
+            slot->frame = frame; slot->key = key; slot->x16 = *x16; slot->y16 = *y16; slot->sz = sz;
             return;
         }
         if (slot->key != key) continue;
         const int64_t dx = (int64_t)slot->x16 - *x16, dy = (int64_t)slot->y16 - *y16;
+        /* Copies of one point carry its GTE depth (SZ) to within rounding;
+         * a different SZ is another vertex that shares the pixel. */
+        const int dz = (int)slot->sz - (int)sz;
+        if (sz && slot->sz && (dz > PGXP_WELD_MAX_DZ || dz < -PGXP_WELD_MAX_DZ)) return;
         if ((dx || dy) && dx > -65536 && dx < 65536 && dy > -65536 && dy < 65536) {
             *x16 = slot->x16; *y16 = slot->y16;
             s_pgxp_weld_hits++;
@@ -5357,7 +5368,12 @@ static void prepare_precise_triangle(int i0, int i1, int i2,
         if (longest >= PGXP_WELD_MIN_EDGE * PGXP_WELD_MIN_EDGE)
             for (int i = 0; i < 3; i++)
                 if (weld_src[i]) {
-                    pgxp_weld_vertex(vx[i], vy[i], &fx[i], &fy[i]);
+                    /* Corners of one triangle are different vertices: a pixel
+                     * holding two of them does not name one vertex, and
+                     * welding there would collapse the triangle's edge. */
+                    const int j = (i + 1) % 3, k = (i + 2) % 3;
+                    if ((vx[i] == vx[j] && vy[i] == vy[j]) || (vx[i] == vx[k] && vy[i] == vy[k])) continue;
+                    pgxp_weld_vertex(vx[i], vy[i], &fx[i], &fy[i], rec.z[i]);
                     rec.x16[i] = fx[i];
                     rec.y16[i] = fy[i];
                 }

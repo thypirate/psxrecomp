@@ -513,8 +513,11 @@ uint32_t gpu_texture_correction_hits(void);
  * integer screen position share the first such vertex's precise position.
  * Meshes built from separately transformed parts (e.g. a face plate over a
  * head) meet exactly on the PS1 only after rounding; their precise copies can
- * differ by most of a pixel and open gaps onto the background. Returns the
- * state; *hits counts vertices moved since startup. */
+ * differ by most of a pixel and open gaps onto the background. Only copies of
+ * one point weld: never two corners of one triangle, and never copies whose
+ * GTE depths (SZ) differ by more than one (distinct vertices sharing a pixel,
+ * as on a distant face). Returns the state; *hits counts vertices moved since
+ * startup. */
 /* Native-wide letterbox bands (psx_mod_set_widescreen_band_extension). */
 void gpu_ws_set_band_extension(int on);
 int gpu_ws_band_extension(uint64_t *extended);
