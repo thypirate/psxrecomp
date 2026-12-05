@@ -5793,6 +5793,33 @@ static void gp0_exec_mono_quad(void) {
         vy[0] + ws_sy <= 0 && vy[2] + ws_sy >= ws_disp_h();
     const int ws_band = ws_full_width_screen && !ws_full_screen && !semi_trans &&
         s_ws_band_extension && ws_native_wide_active();
+    /* Also with the band extension: an axis-aligned quad (corners in any
+     * order) that continues past one side of the display, not just to it,
+     * continues to that side of the wide surface, e.g. a viewfinder's side
+     * masks (Syphon Filter 3's photo view: subtractive quads -28..72 and
+     * 312..412 of 384, between its letterbox bars). A quad ending at the edge,
+     * like a HUD panel, keeps its extent. One rect, as the semi path below. */
+    if (!ws_full_packet && !ws_full_width_screen && s_ws_band_extension &&
+        ws_native_wide_active() && ws_axis_aligned_quad(vx, vy)) {
+        int32_t lo_x = vx[0], hi_x = vx[0], lo_y = vy[0], hi_y = vy[0];
+        for (int i = 1; i < 4; i++) {
+            if (vx[i] < lo_x) lo_x = vx[i];
+            if (vx[i] > hi_x) hi_x = vx[i];
+            if (vy[i] < lo_y) lo_y = vy[i];
+            if (vy[i] > hi_y) hi_y = vy[i];
+        }
+        const int left = lo_x + ws_sx < 0, right = hi_x + ws_sx > ws_disp_w();
+        if (left != right && hi_y > lo_y) {
+            const int off = ws_nw_offset();
+            if (left) lo_x -= off;
+            else hi_x += off;
+            s_ws_band_extended++;
+            gr_set_semi_transparency(semi_trans, (int)semi_transparency);
+            gr_draw_flat_rect(lo_x + draw_offset_x, lo_y + draw_offset_y,
+                              (int)(hi_x - lo_x), (int)(hi_y - lo_y), color);
+            return;
+        }
+    }
     if (ws_full_packet || ws_full_screen || ws_band) {
         int32_t x = vx[0];
         int32_t y = vy[0];

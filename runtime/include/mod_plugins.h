@@ -1189,7 +1189,11 @@ int psx_mod_pgxp_attach_projection(uint32_t addr, uint32_t word, float x, float 
  * Native-wide letterbox bands. An opaque, untextured, axis-aligned quad that
  * spans the game's full display width but not its full height (cinematic
  * bars over an in-engine cutscene) is drawn across the revealed side margins
- * too, as full-screen quads already are. Off by default; inert at 4:3.
+ * too, as full-screen quads already are. Likewise an untextured axis-aligned
+ * quad, opaque or semi-transparent, that continues past one side of the
+ * display (a viewfinder's side mask) is continued to that side of the wide
+ * surface; one that only reaches the edge keeps its extent. Off by default;
+ * inert at 4:3.
  * Call from activation; cleared at every mod/session reset.
  */
 void psx_mod_set_widescreen_band_extension(int enabled);
