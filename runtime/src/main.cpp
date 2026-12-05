@@ -1142,9 +1142,9 @@ extern "C" void psx_frontend_on_savestate_loaded(void) {
     psx_local_mouse_reset();
     mod_runtime_on_savestate_loaded();
     dynres_note_savestate_loaded();
-#ifndef PSX_NO_DEBUG_TOOLS
+    /* Lean builds too: their TCP input routes (input_route_start after_load)
+     * and frame_fingerprint reset_on_load wait for this boundary. */
     debug_server_note_savestate_loaded();
-#endif
     s_disabled_frame_presented = false;
     s_force_present_after_load = true;
     /* Re-anchor wall pacing + FPS baseline: admit may have blocked for seconds
@@ -6215,9 +6215,7 @@ static int effective_player_mode(const PlayerInput& p) {
  * existing contracts. */
 static bool live_pad_mode(int s) {
     const PlayerInput& p = g_players[s];
-#ifndef PSX_NO_DEBUG_TOOLS
     if (debug_server_get_pad_type_override() >= 0) return false;
-#endif
     return !g_controller_mode_locked && p.mode != PSXRecompV4::PAD_MODE_NEGCON && !p.steering_wheel &&
         !g_mod_controller_policy[s].callback &&
         g_mod_controller_mode_override[s] < 0 &&
@@ -6948,31 +6946,25 @@ static int savestate_input_guard_active(void) {
  * the resolved type goes through the same coherent request channel as real
  * sampling — never slammed mid-
  * handshake (the v0.5.0 phantom-input lesson). */
-#ifndef PSX_NO_DEBUG_TOOLS
 static bool s_debug_profile_injected[2]{};
 static void restore_input_override_profile(int slot) {
     if (!s_debug_profile_injected[slot]) return;
     assert_sio_pad_profile(slot, slot == 0 && dev_any_input_enabled());
     s_debug_profile_injected[slot] = false;
 }
-#endif
 static void apply_input_override_to_sio(int override_word) {
-#ifndef PSX_NO_DEBUG_TOOLS
     if (debug_server_get_pad_type_override() < 0 &&
         debug_server_get_pad_connected_override(0) < 0)
         restore_input_override_profile(0);
     else
         s_debug_profile_injected[0] = true;
-#endif
     PlayerInput& p = g_players[0];
     const uint16_t w = (uint16_t)override_word;
     sio_set_pad_state_slot(0, w);
 
     uint8_t st[4] = { 0x80, 0x80, 0x80, 0x80 };
     int axes = 0;
-#ifndef PSX_NO_DEBUG_TOOLS
     axes = debug_server_get_axis_override(st);
-#endif
     const bool stick_live = axes != 0 && (st[0] != 0x80 || st[1] != 0x80 ||
                                           st[2] != 0x80 || st[3] != 0x80);
     const bool dpad_live  = ((uint16_t)~w & 0x00F0u) != 0;   /* up/right/down/left */
@@ -6986,9 +6978,7 @@ static void apply_input_override_to_sio(int override_word) {
      * so scripted input never presents ID 0x73 before the game asked for it
      * (the BIOS shell ignores such a pad). */
     bool game_owned_type = live_pad_mode(0);
-#ifndef PSX_NO_DEBUG_TOOLS
     game_owned_type = game_owned_type && debug_server_get_pad_type_override() < 0;
-#endif
     int mode;
     if (game_owned_type)              mode = sampled_pad_mode(0);
     else if (p.kind != 0)             mode = effective_player_mode(p);
@@ -6999,11 +6989,9 @@ static void apply_input_override_to_sio(int override_word) {
         0, 1, mode, w, st, stick_live, dpad_live);
     int eff_analog =
         effective_mode == (int)PSXRecompV4::PAD_MODE_ANALOG ? 1 : 0;
-#ifndef PSX_NO_DEBUG_TOOLS
     const int debug_type = debug_server_get_pad_type_override();
     if (debug_type == SIO_PAD_DUALSHOCK || debug_type == SIO_PAD_JOGCON)
         eff_analog = 1;
-#endif
     /* Injected input only (set_input / dev routing): fold the injected D-pad
      * word onto the left stick so stick-only menu/move paths respond to a
      * button-bit injection that has no physical stick behind it.
@@ -7026,17 +7014,13 @@ static void apply_input_override_to_sio(int override_word) {
     int injected_type = p.steering_wheel ? SIO_PAD_JOGCON
                                          : (eff_analog ? SIO_PAD_DUALSHOCK
                                                        : SIO_PAD_DIGITAL);
-#ifndef PSX_NO_DEBUG_TOOLS
     if (debug_type >= SIO_PAD_DIGITAL && debug_type <= SIO_PAD_JOGCON) {
         injected_type = debug_type;
         sio_set_pad_config_capable(0, injected_type != SIO_PAD_DIGITAL);
     }
-#endif
     if (!game_owned_type) sio_request_pad_type(0, injected_type);
-#ifndef PSX_NO_DEBUG_TOOLS
     const int debug_connected = debug_server_get_pad_connected_override(0);
     if (debug_connected >= 0) sio_set_pad_connected(0, debug_connected);
-#endif
     psx_selfcheck_note_pad(0, w, st[0], st[1], st[2], st[3],
                            (uint8_t)injected_type);
 }
@@ -7059,7 +7043,6 @@ extern "C" int psx_mod_read_local_pad_sticks(uint32_t player,
                                        netplay, resimulating))
         return 0;
 
-#ifndef PSX_NO_DEBUG_TOOLS
     /* The local debug injector supplies a deterministic host-side sample for
      * camera/input tests. It is never sourced from rollback or a peer. */
     if (player == 0) {
@@ -7069,7 +7052,6 @@ extern "C" int psx_mod_read_local_pad_sticks(uint32_t player,
             return 1;
         }
     }
-#endif
 
     if (attached) {
         /* Read the host pad mapping directly. The SIO-facing mode can be
@@ -7213,11 +7195,9 @@ static int capture_pad_slot_view(int s, PsxNetPad* out, bool guarded,
     int frame_type = p.steering_wheel ? SIO_PAD_JOGCON
                    : effective_mode == PSXRecompV4::PAD_MODE_NEGCON ? SIO_PAD_NEGCON
                    : (eff_analog ? SIO_PAD_DUALSHOCK : SIO_PAD_DIGITAL);
-#ifndef PSX_NO_DEBUG_TOOLS
     const int debug_type = debug_server_get_pad_type_override();
     if (debug_type >= SIO_PAD_DIGITAL && debug_type <= SIO_PAD_JOGCON)
         frame_type = debug_type;
-#endif
     if (guarded) {
         out->buttons = 0xFFFFu;
         out->lx = out->ly = out->rx = out->ry = 0x80u;
@@ -7507,9 +7487,7 @@ static void capture_override_pad(int override_word, PsxNetPad* out) {
     const uint16_t w = (uint16_t)override_word;
     uint8_t st[4] = { 0x80, 0x80, 0x80, 0x80 };
     int axes = 0;
-#ifndef PSX_NO_DEBUG_TOOLS
     axes = debug_server_get_axis_override(st);
-#endif
     const bool stick_live = axes != 0 && (st[0] != 0x80 || st[1] != 0x80 ||
                                           st[2] != 0x80 || st[3] != 0x80);
     const bool dpad_live  = ((uint16_t)~w & 0x00F0u) != 0;
@@ -7523,18 +7501,14 @@ static void capture_override_pad(int override_word, PsxNetPad* out) {
         0, 1, mode, w, st, stick_live, dpad_live);
     int eff_analog =
         effective_mode == (int)PSXRecompV4::PAD_MODE_ANALOG ? 1 : 0;
-#ifndef PSX_NO_DEBUG_TOOLS
     const int debug_type = debug_server_get_pad_type_override();
     if (debug_type == SIO_PAD_DUALSHOCK || debug_type == SIO_PAD_JOGCON)
         eff_analog = 1;
-#endif
     int frame_type = p.steering_wheel ? SIO_PAD_JOGCON
                    : effective_mode == PSXRecompV4::PAD_MODE_NEGCON ? SIO_PAD_NEGCON
                    : (eff_analog ? SIO_PAD_DUALSHOCK : SIO_PAD_DIGITAL);
-#ifndef PSX_NO_DEBUG_TOOLS
     if (debug_type >= SIO_PAD_DIGITAL && debug_type <= SIO_PAD_JOGCON)
         frame_type = debug_type;
-#endif
     /* Injected input only; see the note on the sibling fold above. Not
      * hardware behaviour, retained solely so injection can steer stick-only
      * games. */
@@ -8165,9 +8139,7 @@ static void apply_input_override_port2(int override_word) {
     static int s_was_driven;
     if (replay_session_owns_p1()) return;
     if (override_word < 0) {
-#ifndef PSX_NO_DEBUG_TOOLS
         restore_input_override_profile(1);
-#endif
         /* Ending an injection releases its buttons: with no device in the
          * port, nothing else would write the word again. A real device in
          * port 2 is resampled each frame anyway. */
@@ -8181,13 +8153,11 @@ static void apply_input_override_port2(int override_word) {
         sio_set_pad_analog(1, 0, 0x80, 0x80, 0x80, 0x80);
     }
     sio_set_pad_state_slot(1, (uint16_t)override_word);
-#ifndef PSX_NO_DEBUG_TOOLS
     const int debug_connected = debug_server_get_pad_connected_override(1);
     if (debug_connected >= 0) {
         s_debug_profile_injected[1] = true;
         sio_set_pad_connected(1, debug_connected);
     }
-#endif
 }
 
 static void sample_mouse_ports(void);
@@ -8227,9 +8197,7 @@ static void sample_pad_into_sio(int override) {
         apply_input_override_to_sio(override);
         return;
     }
-#ifndef PSX_NO_DEBUG_TOOLS
     restore_input_override_profile(0);
-#endif
     int n = g_offline_pad_count;
     if(mouse_seat_configured() && n<2) n=2;
     if (n < 1) n = 1;
@@ -8292,9 +8260,7 @@ static void sample_headless_pad_into_sio(int override) {
         apply_input_override_to_sio(override);
         return;
     }
-#ifndef PSX_NO_DEBUG_TOOLS
     restore_input_override_profile(0);
-#endif
     if (host_pad_layer(nullptr, nullptr, nullptr, nullptr)) {
         /* Debug host layer: P1 goes through the full offline resolution
          * (source, title transform) exactly as a windowed gamepad would. */
@@ -9922,10 +9888,8 @@ static bool drain_host_events() {
 static bool local_mouse_live(int override_word) {
     PadExtGate g{};
     g.injected_input = override_word >= 0;
-#ifndef PSX_NO_DEBUG_TOOLS
     uint8_t axes[4];
     g.injected_input = g.injected_input || debug_server_get_axis_override(axes) != 0;
-#endif
     g.headless = g_headless;
     g.netplay_active = psx_netplay_active();
     g.netplay_resim = psx_netplay_is_resimulating();
