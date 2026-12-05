@@ -7,7 +7,8 @@
  *     not the colour)
  *   - shaded line ...................... dithered
  *   - texture-modulated polygon ........ dithered (also at the neutral
- *     0x80 modulation, whose output is 5-bit exact)
+ *     0x80 modulation, whose output is 5-bit exact), also an axis-aligned
+ *     quad gpu.c draws through the rectangle path (gr_set_polygon_rect)
  *   - flat polygon, flat line, flat rect, raw-texture polygon,
  *     textured rectangle (modulated or not) ...... never dithered
  * With the bit clear nothing is dithered, and "off" is the true-colour
@@ -31,7 +32,7 @@ static int k_test_scale = 4;
 
 /* Regions (native px): x, y, w, h */
 enum { R_GOURAUD, R_GOURAUD_FLATCOL, R_SHADED_LINE, R_TEX_MOD, R_TEX_NEUTRAL,
-       R_FLAT_TRI, R_FLAT_RECT, R_FLAT_LINE, R_TEX_RAW, R_RECT_MOD, R_RECT_RAW, R_N };
+       R_FLAT_TRI, R_FLAT_RECT, R_FLAT_LINE, R_TEX_RAW, R_RECT_MOD, R_RECT_RAW, R_POLY_RECT, R_N };
 static const int REG[R_N][4] = {
     {0, 0, 160, 40},      /* Gouraud gradient */
     {170, 0, 60, 40},     /* Gouraud, equal 5-bit-exact vertex colours */
@@ -44,11 +45,13 @@ static const int REG[R_N][4] = {
     {80, 120, 70, 60},    /* raw textured polygon */
     {160, 120, 64, 64},   /* modulated textured rect */
     {240, 120, 64, 64},   /* raw textured rect */
+    {0, 190, 64, 40},     /* modulated quad drawn as a rect (polygon) */
 };
 static const char *RNAME[R_N] = {"gouraud", "gouraud equal colours", "shaded line",
     "modulated textured poly", "neutral-modulated textured poly", "flat triangle",
-    "flat rect", "flat line", "raw textured poly", "modulated textured rect", "raw textured rect"};
-static const int ELIGIBLE[R_N] = {1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0};
+    "flat rect", "flat line", "raw textured poly", "modulated textured rect", "raw textured rect",
+    "modulated quad drawn as a rect"};
+static const int ELIGIBLE[R_N] = {1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1};
 
 static void tquad(int x, int y, int w, int h, uint32_t c, int raw) {
     gr_draw_shaded_textured_triangle(x, y, 0, 0, c, x + w, y, 63, 0, c, x, y + h, 0, 63, c, 512, 256, 0x0008, raw);
@@ -82,6 +85,10 @@ static void scene(int bit, int depth) {
     tquad(80, 120, 70, 60, 0x6080a0, 1);
     gr_set_color_modulation(0x60, 0x80, 0xa0, 0);
     gr_draw_textured_rect(160, 120, 64, 64, 0, 0, 512, 256, 0x0008);
+    gr_set_color_modulation(0x60, 0x80, 0xa0, 0);
+    gr_set_polygon_rect(1);
+    gr_draw_textured_rect(0, 190, 64, 40, 0, 0, 512, 256, 0x0008);
+    gr_set_polygon_rect(0);
     gr_set_color_modulation(128, 128, 128, 1);
     gr_draw_textured_rect(240, 120, 64, 64, 0, 0, 512, 256, 0x0008);
     gr_set_color_modulation(128, 128, 128, 0);

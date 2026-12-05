@@ -5171,7 +5171,14 @@ uint32_t gpu_texture_correction_hits(void) {
  * position; a slot belongs to the frame stamped in it, so a new frame needs
  * no clearing. A vertex is moved only onto a position less than one pixel
  * away on both axes, so it never leaves the pixel the PS1 drew it at by more
- * than the precision it gained. A full probe run leaves the vertex alone. */
+ * than the precision it gained. A full probe run leaves the vertex alone.
+ * Only triangles at least PGXP_WELD_MIN_EDGE pixels long weld (or become a
+ * weld target): a distant model's triangles are a few pixels across, so
+ * distinct vertices share integer positions, and moving a corner by up to a
+ * pixel reshapes the triangle (a far face's eyes and mouth changed shape as
+ * it drifted across pixel boundaries; a two-pixel floor did not stop it).
+ * The slivers the weld closes are visible only on larger triangles. */
+#define PGXP_WELD_MIN_EDGE 4.0
 #define PGXP_WELD_CAP 4096u
 #define PGXP_WELD_PROBES 16u
 static int s_pgxp_weld = 0;
@@ -5295,6 +5302,7 @@ static void prepare_precise_triangle(int i0, int i1, int i2,
     const int idx[3] = { i0, i1, i2 };
     int32_t fx[3], fy[3];
     float vz[3] = {0, 0, 0};
+    int weld_src[3] = {0, 0, 0};
     int any_precise = 0, n_precise = 0;
     PGXPTriRecord rec;
     memset(&rec, 0, sizeof rec);
@@ -5329,8 +5337,7 @@ static void prepare_precise_triangle(int i0, int i1, int i2,
             any_precise = 1;
         fx[i] = (int32_t)((int64_t)px + (int64_t)(vx[i] - raw_x) * 65536);
         fy[i] = (int32_t)((int64_t)py + (int64_t)(vy[i] - raw_y) * 65536);
-        if (s_pgxp_weld && src != PGXP_SRC_NATIVE)
-            pgxp_weld_vertex(vx[i], vy[i], &fx[i], &fy[i]);
+        weld_src[i] = src != PGXP_SRC_NATIVE;
         rec.src[i] = (uint8_t)src;
         rec.vidx[i] = (uint8_t)idx[i];
         rec.raw_x[i] = (int16_t)raw_x;
@@ -5339,6 +5346,21 @@ static void prepare_precise_triangle(int i0, int i1, int i2,
         rec.x16[i] = fx[i];
         rec.y16[i] = fy[i];
         rec.z[i] = sz; /* receipt retains the hardware SZ, not the visual depth */
+    }
+    if (s_pgxp_weld && (weld_src[0] || weld_src[1] || weld_src[2])) {
+        double longest = 0;
+        for (int i = 0; i < 3; i++) {
+            const int j = (i + 1) % 3;
+            const double ex = ((double)fx[j] - fx[i]) / 65536.0, ey = ((double)fy[j] - fy[i]) / 65536.0;
+            if (ex * ex + ey * ey > longest) longest = ex * ex + ey * ey;
+        }
+        if (longest >= PGXP_WELD_MIN_EDGE * PGXP_WELD_MIN_EDGE)
+            for (int i = 0; i < 3; i++)
+                if (weld_src[i]) {
+                    pgxp_weld_vertex(vx[i], vy[i], &fx[i], &fy[i]);
+                    rec.x16[i] = fx[i];
+                    rec.y16[i] = fy[i];
+                }
     }
     if (geometry) {
         pgxp_note_triangle(n_precise);   /* G1.1 crack exposure: mixed share */
@@ -6094,12 +6116,14 @@ static void gp0_exec_textured_quad(void) {
     }
     if (reveal_count) {
         setup_textured_draw(color24, semi_trans, raw_texture);
+        gr_set_polygon_rect(1);
         for (int i = 0; i < reveal_count; i++)
             gr_draw_textured_rect_scaled(reveal_bands[i].x + draw_offset_x,
                                          reveal_bands[i].y + draw_offset_y,
                                          reveal_bands[i].w, reveal_bands[i].h,
                                          u[0], v[0], u[0], v[0],
                                          clut_x, clut_y, tpage);
+        gr_set_polygon_rect(0);
     }
 
     for (int i = 0; i < 4; i++) {
@@ -6134,14 +6158,16 @@ static void gp0_exec_textured_quad(void) {
         int top_v   = vy[0] < vy[2] ? v[0] : v[2];
         int bot_v   = vy[0] < vy[2] ? v[2] : v[0];
         if (w > 0 && h > 0) {
-            if (right_u - left_u == w && bot_v - top_v == h) {
+            /* Still a polygon: GP0(E1h) dithering applies (rectangles skip it). */
+            gr_set_polygon_rect(1);
+            if (right_u - left_u == w && bot_v - top_v == h)
                 gr_draw_textured_rect(x, y, w, h, left_u, top_v,
                                       clut_x, clut_y, tpage);
-                return;
-            }
-            gr_draw_textured_rect_scaled(x, y, w, h, left_u, top_v,
-                                         right_u, bot_v,
-                                         clut_x, clut_y, tpage);
+            else
+                gr_draw_textured_rect_scaled(x, y, w, h, left_u, top_v,
+                                             right_u, bot_v,
+                                             clut_x, clut_y, tpage);
+            gr_set_polygon_rect(0);
             return;
         }
     }

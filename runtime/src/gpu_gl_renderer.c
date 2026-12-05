@@ -512,7 +512,7 @@ enum {
     RTH_WIDE_RECOVERY, RTH_INTERP_SUSPENDED, RTH_PRESENT_VRAM,
     RTH_PRESENT_WIDE, RTH_STATE, RTH_PEEK, RTH_RING_CAPTURE, RTH_DYN_STEP,
     RTH_FRAME, RTH_FG_SRC, RTH_DEPTH, RTH_HD_NOTE, RTH_DITHER, RTH_WIDE_FEEDBACK,
-    RTH_PRESENTATION_CAPTURE, RTH_VRAM_SYNC_COPY
+    RTH_PRESENTATION_CAPTURE, RTH_VRAM_SYNC_COPY, RTH_POLY_RECT
 };
 /* GP0(A0) whose payload gpu.c is still streaming into its array (the
  * facade's vram_upload_open, emulation thread), tracked whatever the HD
@@ -972,6 +972,7 @@ static void c5_to_float(uint16_t c, float *r, float *g, float *b) {
  * gpu_textured_triangle. */
 static int s_dither_mode = 1, s_dither_bit = 0;
 static int s_prim_shaded = 0, s_prim_rect = 0;
+static int s_poly_rect = 0;   /* the rect draws are a polygon's (gr_set_polygon_rect): dithered */
 /* Added to a geometry vertex's a_col.a (as 2*131072) for an eligible prim. */
 #define GPU_GEO_DITHER_CODE 262144.0f
 static float geo_dither_code(void) {
@@ -1828,7 +1829,7 @@ static const char *GEO_VS =
     "uniform float u_xhalf;  /* x clip half-extent (px); 512 canonical */\n"
     "uniform float u_xscale; /* native-wide 2D-backdrop x-stretch; 1 canonical */\n"
     "uniform float u_xcenter;/* stretch centre in VRAM px; 0 canonical */\n"
-    "uniform float u_zbias;  /* PGXP depth: relative near bias of the colour pass */\n"
+    "uniform float u_zbias;  /* PGXP depth: near bias of the colour pass (> 0 relative, < 0 SZ units) */\n"
     "noperspective out vec4 v_col;\n"
     "smooth out vec3 v_col_p;   /* perspective-correct colour (PGXP, G1.14) */\n"
     "flat out int v_cp;\n"
@@ -1849,7 +1850,7 @@ static const char *GEO_VS =
     "  if (far_code) { uint bits = floatBitsToUint(-a); m = float(bits & 1u); cp = float((bits >> 1u) & 1u); dth = float((bits >> 2u) & 1u); sz = uintBitsToFloat(bits & 0xfffffff8u) - 2.0; }\n"
     "  v_dith = int(dth);\n"
     "  if (a < 0.0 && !far_code) { m = 0.0; zn = 1.0; sz = 0.0; cp = 0.0; }\n"
-    "  else if (sz > 0.5) { zn = 1.0 - 512.0 / (max(sz * (1.0 - u_zbias) - (u_zbias > 0.0 ? 48.0 : 0.0), 1.0) + 256.0); if (cp > 0.5) w = sz / 1024.0; }\n"
+    "  else if (sz > 0.5) { zn = 1.0 - 512.0 / (max(u_zbias < 0.0 ? sz + u_zbias : sz * (1.0 - u_zbias) - (u_zbias > 0.0 ? 48.0 : 0.0), 1.0) + 256.0); if (cp > 0.5) w = sz / 1024.0; }\n"
     "  v_col = vec4(a_col.rgb, m); v_col_p = a_col.rgb; v_cp = int(cp);\n"
     "  v_b3d = ((a >= 0.0 || far_code) && sz > 0.5) ? 1.0 : 0.0;\n"
     "  float xb = a_pos.x;\n"
@@ -1906,7 +1907,7 @@ static const char *TEX_VS =
     "uniform float u_xhalf;  /* x clip half-extent (px); 512 canonical */\n"
     "uniform float u_xscale; /* native-wide 2D-backdrop x-stretch; 1 canonical */\n"
     "uniform float u_xcenter;/* stretch centre in VRAM px; 0 canonical */\n"
-    "uniform float u_zbias;  /* PGXP depth: relative near bias of the colour pass */\n"
+    "uniform float u_zbias;  /* PGXP depth: near bias of the colour pass (> 0 relative, < 0 SZ units) */\n"
     "noperspective out vec2 v_uv; noperspective out vec4 v_col;\n"
     "smooth out vec2 v_uv_p;  /* perspective-correct UV (used when v_persp!=0) */\n"
     "flat out int v_persp;\n"
@@ -1949,7 +1950,7 @@ static const char *TEX_VS =
     "  float pz = a_col.a < 0.0 ? -a_col.a : 0.0;\n"
     "  float cp = pz >= 65536.0 ? 1.0 : 0.0, sz = pz - 65536.0 * cp, zn = 0.0;\n"
     "  if (a_col.a > 1.5) { uint bits = floatBitsToUint(a_col.a); cp = float((bits >> 1u) & 1u); sz = uintBitsToFloat(bits & 0xfffffff8u) - 2.0; }\n"
-    "  if (sz > 0.5) { zn = 1.0 - 512.0 / (max(sz * (1.0 - u_zbias) - (u_zbias > 0.0 ? 48.0 : 0.0), 1.0) + 256.0); if (a_q <= 0.0 && cp > 0.5) w = sz / 1024.0; }\n"
+    "  if (sz > 0.5) { zn = 1.0 - 512.0 / (max(u_zbias < 0.0 ? sz + u_zbias : sz * (1.0 - u_zbias) - (u_zbias > 0.0 ? 48.0 : 0.0), 1.0) + 256.0); if (a_q <= 0.0 && cp > 0.5) w = sz / 1024.0; }\n"
     "  v_cp = int(cp); v_b3d = sz > 0.5 ? 1.0 : 0.0;\n"
     "  vec2 ndc = vec2((xb+u_shift+u_xoff)/u_xhalf - 1.0, (a_pos.y+u_shift)/256.0 - 1.0);\n"
     "  gl_Position = vec4(ndc * w, zn * w, w); }\n";
@@ -2459,7 +2460,7 @@ static void hr_end(void) {
 /* PGXP depth state for one draw (G1.14). 0: no depth (the default GL state
  * everywhere else), 1: opaque 3D polygon, 2: depth clear draw (always pass,
  * write the far clear depth, no colour or stencil), 3: title-selected opaque 3D
- * polygon (as 1, with its own tolerance; see pgxp_depth_sel_tol).
+ * polygon (depth written before colour; see pgxp_depth_sel_bias).
  *
  * Mode 1 is two passes so that near-coplanar surfaces keep the PS1's
  * painter order (R4's lane markings and decals are separate polygons drawn
@@ -2483,22 +2484,32 @@ static float pgxp_depth_tol(void) {
     }
     return s_pgxp_depth_tol;
 }
-/* Mode 3 is mode 1 for title-selected triangles (psx_mod_set_selective_depth):
- * whole models (characters) sorted among themselves, whose parts overlap by
- * far less than the decal tolerance above (a pistol at the hip is a few dozen
- * SZ units in front of the thigh), so its own tolerance, PSX_PGXP_DEPTH_SEL_TOL
- * (default 0: plain LEQUAL, no bias). */
-static float s_pgxp_depth_sel_tol = -1.0f;
-static float pgxp_depth_sel_tol(void) {
-    if (s_pgxp_depth_sel_tol < 0.0f) {
-        const char *e = getenv("PSX_PGXP_DEPTH_SEL_TOL");
-        s_pgxp_depth_sel_tol = e && *e ? (float)atof(e) : 0.0f;
-        if (s_pgxp_depth_sel_tol < 0.0f) s_pgxp_depth_sel_tol = 0.0f;
-        if (s_pgxp_depth_sel_tol > 0.5f) s_pgxp_depth_sel_tol = 0.5f;
+/* Mode 3 is for title-selected triangles (psx_mod_set_selective_depth): whole
+ * models (characters) sorted among themselves. A batch holds a whole model, so
+ * mode 1's order (colour, then depth) would leave the triangles of one batch
+ * untested against each other: only earlier batches occlude, so a pistol and
+ * the thigh of the same model were never sorted (2026-12-05, SF3 Montana
+ * scientist: 0 px changed with the test on). Mode 3 therefore lays
+ * down the batch's depth FIRST (depth_apply_ex) and then draws colour LEQUAL
+ * without writing: each fragment shows only where it is within the bias of
+ * the nearest marked surface at that pixel (this batch's or an earlier one's),
+ * and among those painter order still decides. The bias is absolute, in SZ
+ * units (PSX_PGXP_DEPTH_SEL_BIAS, default 2), so that abutting parts of a
+ * model (face, hair, collar) whose interpolated depths differ by a unit or two
+ * keep the PS1's order, while a part clearly in front or behind (a gun a few
+ * SZ units off the thigh) is sorted. The default is not tuned yet. */
+static float s_pgxp_depth_sel_bias = -1.0f;
+static float pgxp_depth_sel_bias(void) {
+    if (s_pgxp_depth_sel_bias < 0.0f) {
+        const char *e = getenv("PSX_PGXP_DEPTH_SEL_BIAS");
+        s_pgxp_depth_sel_bias = e && *e ? (float)atof(e) : 2.0f;
+        if (s_pgxp_depth_sel_bias < 0.0f) s_pgxp_depth_sel_bias = 0.0f;
+        if (s_pgxp_depth_sel_bias > 256.0f) s_pgxp_depth_sel_bias = 256.0f;
     }
-    return s_pgxp_depth_sel_tol;
+    return s_pgxp_depth_sel_bias;
 }
-static void depth_apply_ex(int mode, int tex) {
+/* n: vertices of the bound buffer about to be drawn (mode 3's depth pass). */
+static void depth_apply_ex(int mode, int tex, int n) {
     if (mode == 0) return;
     glEnable(GL_DEPTH_TEST);
     if (mode == 2) {
@@ -2507,17 +2518,31 @@ static void depth_apply_ex(int mode, int tex) {
         glDisable(GL_STENCIL_TEST);
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
     } else {
-        glDepthMask(GL_FALSE);
         glDepthFunc(GL_LEQUAL);
+        if (mode == 3) {   /* the batch's true depth first, no colour */
+            p_glUniform1f(tex ? s_tex_uZbias : s_geo_uZbias, 0.0f);
+            GLboolean st = glIsEnabled(GL_STENCIL_TEST), bl = glIsEnabled(GL_BLEND);
+            glDisable(GL_STENCIL_TEST); glDisable(GL_BLEND);
+            glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+            glDepthMask(GL_TRUE);
+            if (tex) p_glUniform1i(s_uSemipass, 0);
+            glDrawArrays(GL_TRIANGLES, 0, n);
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            if (st) glEnable(GL_STENCIL_TEST);
+            if (bl) glEnable(GL_BLEND);
+        }
+        glDepthMask(GL_FALSE);
         p_glUniform1f(tex ? s_tex_uZbias : s_geo_uZbias,
-                      mode == 3 ? pgxp_depth_sel_tol() : pgxp_depth_tol());
+                      mode == 3 ? -pgxp_depth_sel_bias() : pgxp_depth_tol());
     }
 }
 /* After the colour pass of mode 1: the depth-only pass (n vertices of the
- * bound buffer), then back to the default state. */
+ * bound buffer), then back to the default state (mode 3 wrote its depth in
+ * depth_apply_ex). */
 static void depth_restore_ex(int mode, int tex, int n) {
     if (mode == 0) return;
-    if (mode == 1 || mode == 3) {
+    if (mode == 3) p_glUniform1f(tex ? s_tex_uZbias : s_geo_uZbias, 0.0f);
+    if (mode == 1) {
         p_glUniform1f(tex ? s_tex_uZbias : s_geo_uZbias, 0.0f);
         GLboolean st = glIsEnabled(GL_STENCIL_TEST), bl = glIsEnabled(GL_BLEND);
         glDisable(GL_STENCIL_TEST); glDisable(GL_BLEND);
@@ -4170,7 +4195,7 @@ static void hiw_replay_wide(void) {
             p_glUniform1i(s_uMaskset, c->mask);
             p_glBufferData(PSXGL_ARRAY_BUFFER, (ptrdiff_t)((size_t)c->vcount * TEXV * sizeof(float)),
                            s_hq_v + c->vfirst, PSXGL_STREAM_DRAW);
-            depth_apply_ex(c->depth, 1);
+            depth_apply_ex(c->depth, 1, c->vcount);
             tex_draw_passes_ex(c->vcount, c->semi, c->mask, c->check, 0, -1);
             depth_restore_ex(c->depth, 1, c->vcount);
         } else {
@@ -4187,7 +4212,7 @@ static void hiw_replay_wide(void) {
             mask_stencil_ex(c->mask, c->check);
             p_glBufferData(PSXGL_ARRAY_BUFFER, (ptrdiff_t)((size_t)c->vcount * 6 * sizeof(float)),
                            s_hq_v + c->vfirst, PSXGL_STREAM_DRAW);
-            depth_apply_ex(c->depth, 0);
+            depth_apply_ex(c->depth, 0, c->vcount);
             BCLS_DRAW(c->semi, c->depth, c->mask, c->check, -1, glDrawArrays(GL_TRIANGLES, 0, c->vcount));
             depth_restore_ex(c->depth, 0, c->vcount);
         }
@@ -4254,7 +4279,7 @@ static void hiw_flush_queue(void) {
                 p_glUniform1i(s_uMaskset, c->mask);
                 p_glBufferData(PSXGL_ARRAY_BUFFER, (ptrdiff_t)((size_t)c->vcount * TEXV * sizeof(float)),
                                s_hq_v + c->vfirst, PSXGL_STREAM_DRAW);
-                depth_apply_ex(c->depth, 1);
+                depth_apply_ex(c->depth, 1, c->vcount);
                 tex_draw_passes_ex(c->vcount, c->semi, c->mask, c->check, 0, -1);
                 depth_restore_ex(c->depth, 1, c->vcount);
             } else {
@@ -4268,7 +4293,7 @@ static void hiw_flush_queue(void) {
                 mask_stencil_ex(c->mask, c->check);
                 p_glBufferData(PSXGL_ARRAY_BUFFER, (ptrdiff_t)((size_t)c->vcount * 6 * sizeof(float)),
                                s_hq_v + c->vfirst, PSXGL_STREAM_DRAW);
-                depth_apply_ex(c->depth, 0);
+                depth_apply_ex(c->depth, 0, c->vcount);
                 BCLS_DRAW(c->semi, c->depth, c->mask, c->check, -1, glDrawArrays(GL_TRIANGLES, 0, c->vcount));
                 depth_restore_ex(c->depth, 0, c->vcount);
             }
@@ -4315,7 +4340,7 @@ static void flush_tex_batch_impl(void) {
     p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_tex_vbo);
     p_glBufferData(PSXGL_ARRAY_BUFFER, (ptrdiff_t)(nverts * TEXV * sizeof(float)), s_tb, PSXGL_STREAM_DRAW);
 
-    depth_apply_ex(dmode, 1);
+    depth_apply_ex(dmode, 1, nverts);
     tex_batch_draw_passes(nverts, semi);
     depth_restore_ex(dmode, 1, nverts);
 
@@ -4344,7 +4369,7 @@ static void flush_tex_batch_impl(void) {
         gl_perf_mirror_begin();
         wide_target_begin(dx, s_tex_uXoff, s_tex_uXhalf);
         wide_set_bd_scale(s_tex_uXscale, s_tex_uXcenter);
-        depth_apply_ex(dmode, 1);
+        depth_apply_ex(dmode, 1, nverts);
         if (s_ws_ablate != 2) tex_batch_draw_passes(nverts, semi);
         depth_restore_ex(dmode, 1, nverts);
         wide_clear_bd_scale(s_tex_uXscale, s_tex_uXcenter);
@@ -4455,7 +4480,7 @@ static void flush_flat_batch_impl(void) {
     if (nl) memcpy(&s_fb[nverts * 6], s_fbl, (size_t)nl * 2 * 6 * sizeof(float));
     p_glBufferData(PSXGL_ARRAY_BUFFER, (ptrdiff_t)((nverts + 2 * nl) * 6 * sizeof(float)),
                    s_fb, PSXGL_STREAM_DRAW);
-    depth_apply_ex(dmode, 0);
+    depth_apply_ex(dmode, 0, nverts);
     BCLS_DRAW(semi, dmode, mask, s_mask_check, b3d, if (nl) flat_batch_draw_hr_lines(nverts, nl);
                        else glDrawArrays(fmode, 0, nverts));
     depth_restore_ex(dmode, 0, nverts);
@@ -4477,7 +4502,7 @@ static void flush_flat_batch_impl(void) {
         gl_perf_mirror_begin();
         wide_target_begin(dx, s_geo_uXoff, s_geo_uXhalf);
         wide_set_bd_scale(s_geo_uXscale, s_geo_uXcenter);
-        depth_apply_ex(dmode, 0);
+        depth_apply_ex(dmode, 0, nverts);
         if (s_ws_ablate != 2) BCLS_DRAW(semi, dmode, mask, s_mask_check, b3d, glDrawArrays(fmode, 0, nverts));
         depth_restore_ex(dmode, 0, nverts);
         wide_clear_bd_scale(s_geo_uXscale, s_geo_uXcenter);
@@ -4981,8 +5006,9 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
                                   uint16_t clut_x, uint16_t clut_y, int rawtex,
                                   int semi, const int *lim) {
     /* PS1 dithering: texture-modulated polygons only (never raw texels or
-     * rectangles), while E1 bit 9 is set. */
-    const int dither_tex = s_dither_mode && s_dither_bit && !rawtex && !s_prim_rect;
+     * rectangles), while E1 bit 9 is set. A polygon gpu.c draws through the
+     * rectangle path stays a polygon. */
+    const int dither_tex = s_dither_mode && s_dither_bit && !rawtex && (!s_prim_rect || s_poly_rect);
     // Mode 2 needs proven world geometry. Sprites, HUD and untracked packets
     // retain point sampling; their cutout pixels must stay sharp.
     const int untracked=(lim && !s_projected_uv_valid) || (!s_pc_valid && !s_pq_valid);
@@ -5427,6 +5453,7 @@ static void dither_apply_uniforms(void) {
 }
 /* GP0(E1h) bit 9: recorded; it is read when each primitive is queued. */
 static void glb_set_dither(int on) { s_dither_bit = on ? 1 : 0; }
+static void glb_set_polygon_rect(int on) { s_poly_rect = on ? 1 : 0; }
 void gl_renderer_set_dithering(int mode) {
     GL_RT_SYNC("dithering");
     mode = (mode == 1 || mode == 2) ? mode : 0;
@@ -10951,6 +10978,7 @@ static const GpuRenderBackend GL_BACKEND = {
     .set_precise_triangle = glb_set_precise_triangle,
     .set_perspective_triangle = glb_set_perspective_triangle,
     .set_dither = glb_set_dither,
+    .set_polygon_rect = glb_set_polygon_rect,
     .fill_rect = glb_fill_rect, .copy_rect = glb_copy_rect,
     .draw_flat_triangle = glb_draw_flat_triangle, .draw_gouraud_triangle = glb_draw_gouraud_triangle,
     .draw_textured_triangle = glb_draw_textured_triangle,
@@ -11416,6 +11444,8 @@ static void rtb_set_texture_filter(int b) { GL_RT_SYNC("texture_filter"); glb_se
 static int  rtb_texture_filter(void) { return s_tex_filter; }
 static void rtb_set_dither(int on) {
     RTH_DIRECT_OR(RTH_REC(RTH_DITHER, 0, on ? 1 : 0)); glb_set_dither(on); }
+static void rtb_set_polygon_rect(int on) {
+    RTH_DIRECT_OR(RTH_REC(RTH_POLY_RECT, 0, on ? 1 : 0)); glb_set_polygon_rect(on); }
 static void rtb_set_semi_transparency(int e, int m) {
     RTH_DIRECT_OR(RTH_REC(RTH_SEMI, 0, e, m)); glb_set_semi_transparency(e, m); }
 static void rtb_set_mask_bits(int sb, int cb) {
@@ -11661,6 +11691,7 @@ static const GpuRenderBackend GL_RT_BACKEND = {
     .set_precise_triangle = rtb_set_precise_triangle,
     .set_perspective_triangle = rtb_set_perspective_triangle,
     .set_dither = rtb_set_dither,
+    .set_polygon_rect = rtb_set_polygon_rect,
     .fill_rect = rtb_fill_rect, .copy_rect = rtb_copy_rect,
     .draw_flat_triangle = rtb_draw_flat_triangle, .draw_gouraud_triangle = rtb_draw_gouraud_triangle,
     .draw_textured_triangle = rtb_draw_textured_triangle,
@@ -11702,6 +11733,7 @@ static void gl_rth_exec(void *user, const RtCmd *c, const void *payload) {
     case RTH_PRESENTATION_CAPTURE: presentation_gpu_capture_record(payload);break;
     case RTH_SEMI:      glb_set_semi_transparency(v[0], v[1]); break;
     case RTH_DITHER:    glb_set_dither(v[0]); break;
+    case RTH_POLY_RECT: glb_set_polygon_rect(v[0]); break;
     case RTH_MASK:      glb_set_mask_bits(v[0], v[1]); break;
     case RTH_TWIN:      glb_set_texture_window((uint32_t)v[0]); break;
     case RTH_MOD:       glb_set_color_modulation(v[0], v[1], v[2], v[3]); break;

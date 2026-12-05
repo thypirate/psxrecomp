@@ -64,6 +64,17 @@ int main(void) {
     for (int i = 0; i < 3; i++) gp0_cmd_buf[3 + i] = pack_vertex((int16_t)bx[i], (int16_t)by[i]);
     prepare_precise_triangle(3, 4, 5, bx, by);
     assert(fixture_precise_triangle.xy[1] == 40 * 65536);
+
+    /* Triangles under four pixels (a distant model) neither weld nor become a target. */
+    s_frame_count = 204;
+    g_test_precise_words = 0x3Fu;
+    const int32_t sx[3] = {18, 20, 21}, sy[3] = {38, 40, 38}, tx[3] = {20, 22, 21}, ty[3] = {40, 40, 42};
+    for (int i = 0; i < 3; i++) gp0_cmd_buf[1 + i] = pack_vertex((int16_t)sx[i], (int16_t)sy[i]);
+    prepare_precise_triangle(1, 2, 3, sx, sy);
+    for (int i = 0; i < 3; i++) gp0_cmd_buf[3 + i] = pack_vertex((int16_t)tx[i], (int16_t)ty[i]);
+    prepare_precise_triangle(3, 4, 5, tx, ty);
+    assert(fixture_precise_triangle.xy[1] == 40 * 65536 + 0xC000);
+    assert(gpu_pgxp_weld_enabled(&hits) && hits == 1);
     printf("pgxp_weld_test: OK\n");
     return 0;
 }

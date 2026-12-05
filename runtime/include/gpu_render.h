@@ -68,6 +68,11 @@ void gr_set_perspective_triangle(int enabled, float q0, float q1, float q2);
 /* GP0(E1h) bit 9 (dither enable). Only a backend with [video] dithering
  * implements it; the default renderers stay true colour. */
 void gr_set_dither(int enabled);
+/* The next rectangle draws are a textured polygon that gpu.c draws through the
+ * rectangle path (an axis-aligned quad, or its widescreen reveal bands): they
+ * keep the polygon's dithering (GP0(E1h) bit 9 applies to texture-modulated
+ * polygons, never to GP0(60h-7Fh) rectangles). on == 0 after the draws. */
+void gr_set_polygon_rect(int on);
 /* PGXP depth for the NEXT triangle (docs/ENHANCEMENTS.md G1.14): the GTE SZ
  * of each vertex (1..65535), taken from validated dataflow shadows. Only a
  * backend with a PGXP depth buffer / perspective-correct colour uses it;
@@ -253,6 +258,8 @@ typedef struct GpuRenderBackend {
                                int raw, int semi);
     /* Appended: gr_display_mode_changed. NULL = nothing to hand over. */
     void (*display_mode_changed)(void);
+    /* Appended: gr_set_polygon_rect. NULL = no dithering state to keep. */
+    void (*set_polygon_rect)(int on);
 } GpuRenderBackend;
 
 enum { GR_HD_NOTE_INVALIDATE = 0, GR_HD_NOTE_TRACK_UPLOAD = 1,
