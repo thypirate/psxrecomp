@@ -1265,6 +1265,10 @@ int main(void) {
         struct { int32_t x16, y16; } verts[] = {
             { X16, Y16 },                                     /* 160.5, 80.25 */
             { -57 * 65536 + 0x4000, -3 * 65536 + 0xC000 },    /* -56.75, -2.25 */
+            /* 10.5, 7.25: y < 32 leaves the OR's high half 0, which the ANDI
+             * operand's exact zero half claims; the y field at bit 11 must
+             * still win the slot. */
+            { 10 * 65536 + 0x8000, 7 * 65536 + 0x4000 },
         };
         for (const auto &vt : verts) {
             const uint32_t xi = (uint32_t)(vt.x16 >> 16) & 0xFFFFu;

@@ -2010,9 +2010,9 @@ static void alu_fields(uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2
             continue;                          /* not this word's field       */
         placed[np++] = kept[i];
     }
-    int z_ok = 1;
-    uint16_t z = 0;
-    int carried = 0;
+    /* The field that ended up in each coordinate slot (0: x16, 1: y16), for
+     * the depth rule below; a slot taken over later forgets its old field. */
+    const PGXPField *in_slot[2] = { nullptr, nullptr };
     for (int i = 0; i < np; ++i) {
         const PGXPField &f = placed[i];
         /* The half model may already hold this coordinate: same standard
@@ -2024,12 +2024,11 @@ static void alu_fields(uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2
             const uint16_t std_f = hi ? PGXP_F_VY : PGXP_F_VX;
             const int32_t have = hi ? dst->y16 : dst->x16;
             if ((dst->flags & std_f) && ((have ^ f.c16) & 0xFFFF) == 0) {
-                if (!f.has_z || (carried && f.z != z)) z_ok = 0;
-                z = f.z;
-                ++carried;
+                in_slot[hi] = &f;
                 continue;
             }
         }
+        int slot;
         const uint32_t half = f.off == 16 ? result >> 16 : result & 0xFFFFu;
         if ((f.off == 0 || f.off == 16) &&
             !(dst->flags & (f.off == 16 ? (PGXP_F_VY | PGXP_F_FY) : (PGXP_F_VX | PGXP_F_FX)))) {
@@ -2039,15 +2038,45 @@ static void alu_fields(uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2
                 ((int64_t)(int16_t)(uint16_t)half - sext11(half)) * 65536);
             if (f.off == 16) { dst->y16 = v; dst->flags |= (uint16_t)(PGXP_F_VY | (f.derived ? PGXP_F_DY : 0)); }
             else             { dst->x16 = v; dst->flags |= (uint16_t)(PGXP_F_VX | (f.derived ? PGXP_F_DX : 0)); }
+            slot = f.off == 16;
         } else if (!(dst->flags & (PGXP_F_VX | PGXP_F_FX))) {
             dst->x16 = f.c16; dst->fxoff = f.off;
             dst->flags |= (uint16_t)(PGXP_F_FX | (f.derived ? PGXP_F_DX : 0));
+            slot = 0;
         } else if (!(dst->flags & (PGXP_F_VY | PGXP_F_FY))) {
             dst->y16 = f.c16; dst->fyoff = f.off;
             dst->flags |= (uint16_t)(PGXP_F_FY | (f.derived ? PGXP_F_DY : 0));
+            slot = 1;
+        } else if ((f.c16 & 0xFFFF) && (dst->flags & (PGXP_F_VY | PGXP_F_DY)) == PGXP_F_VY &&
+                   (dst->y16 & 0xFFFF) == 0) {
+            /* Both slots taken, one by a standard half that is an exact
+             * integer: it says no more than the guest word, while this field
+             * carries a sub-pixel position. SF3 packs x11 | y11 << 11 |
+             * (SZ >> s) << 22: the x half comes from an ANDI 0x7FF, whose
+             * zero high half alu_bitwise marks exact, and the OR carries that
+             * zero into a high half whose field is zero whenever y < 32 and
+             * the depth bits are a multiple of 32 - which then crowded out the
+             * real y at bit 11, and the vertex drew at its integer pixel. */
+            dst->flags &= (uint16_t)~PGXP_F_VY;
+            dst->y16 = f.c16; dst->fyoff = f.off;
+            dst->flags |= (uint16_t)(PGXP_F_FY | (f.derived ? PGXP_F_DY : 0));
+            slot = 1;
+        } else if ((f.c16 & 0xFFFF) && (dst->flags & (PGXP_F_VX | PGXP_F_DX)) == PGXP_F_VX &&
+                   (dst->x16 & 0xFFFF) == 0) {
+            dst->flags &= (uint16_t)~PGXP_F_VX;        /* the same, low half  */
+            dst->x16 = f.c16; dst->fxoff = f.off;
+            dst->flags |= (uint16_t)(PGXP_F_FX | (f.derived ? PGXP_F_DX : 0));
+            slot = 0;
         } else continue;
-        if (!f.has_z || (carried && f.z != z)) z_ok = 0;
-        z = f.z;
+        in_slot[slot] = &f;
+    }
+    int carried = 0, z_ok = 1;
+    uint16_t z = 0;
+    for (int s = 0; s < 2; ++s) {
+        const PGXPField *f = in_slot[s];
+        if (!f) continue;
+        if (!f->has_z || (carried && f->z != z)) z_ok = 0;
+        z = f->z;
         ++carried;
     }
     /* Depth stays with fields that all came from one projected vertex. */
@@ -2922,5 +2951,15 @@ extern "C" int pgxp_load_precise_word(uint32_t addr, uint32_t packed,
         return 0;
     }
     s_stats.word_hit++;
+    return 1;
+}
+
+extern "C" int pgxp_peek_precise_word(uint32_t addr, uint32_t packed, uint16_t *z) {
+    if (!s_enabled) return 0;
+    const PGXPValue *pv = pgxp_ptr(addr);
+    if (!pv || pv->gen != s_gen || pv->value != packed || (pv->flags & PGXP_F_VXY) != PGXP_F_VXY ||
+        !(pv->flags & PGXP_F_VZ) || pv->z == 0)
+        return 0;
+    if (z) *z = pv->z;
     return 1;
 }

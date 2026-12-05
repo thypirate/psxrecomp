@@ -337,6 +337,10 @@ int pgxp_store_flagged_gte_sxy(uint32_t addr, uint8_t reg,
  * nonzero when the tracked word matches `packed` AND carries a depth. */
 int pgxp_load_precise_word(uint32_t addr, uint32_t packed,
                            int32_t *x16, int32_t *y16, uint16_t *z);
+/* Same decision as pgxp_load_precise_word, not counted in the stats: for a
+ * presentation provider that textures a triangle of the frame again and must
+ * choose perspective or affine as the GPU does. */
+int pgxp_peek_precise_word(uint32_t addr, uint32_t packed, uint16_t *z);
 
 /* Render-pass checkpoint: journal every shadow a sandboxed pass mutates and
  * put the shadows back when the sandbox restores the machine. Use through
