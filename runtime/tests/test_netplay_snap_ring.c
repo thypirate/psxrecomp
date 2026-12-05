@@ -59,6 +59,9 @@ uint32_t boot_state_last_vram_dirty_rows(void) { return 0; }
 int boot_state_last_vram_incremental(void) { return 0; }
 #endif
 
+/* The PSX_RB_SNAP_AUDIT file names the seat (psx_netplay.c); one seat here. */
+int psx_netplay_local_slot(void) { return 0; }
+
 #include "netplay_snap_ring.h"
 #include "../src/netplay_snap_ring.c"
 

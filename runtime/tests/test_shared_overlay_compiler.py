@@ -19,6 +19,7 @@ def main():
     parser.add_argument('--verify-toolkit', type=Path, help='Read-only cross-check of a backend-produced managed toolkit')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
+    RMOD = root.parent / 'external/shared-cores/recomp-mod-core'
     text = (root/'src/main.cpp').read_text(encoding='utf-8')
     start = text.index('static std::filesystem::path resolve_overlay_compiler_path(')
     resolver = text[start:text.index('\n}\n', start)+2]
@@ -83,7 +84,9 @@ int main(int argc,char** argv) {
 }
 ''',encoding='utf-8')
         subprocess.run([compiler,'-std=c++17','-Werror=return-type','-static','-I'+str(root/'include'),
-                        '-I'+str(root.parent/'recompiler/include'),str(src),str(root/'src/psx_sha256.c'),'-o',str(probe)],env=env,check=True)
+                        '-I'+str(root.parent/'recompiler/include'),str(src),str(root/'src/psx_sha256.c'),
+                            # psx_sha256 wraps recomp-mod-core's SHA-256 primitive.
+                            '-I'+str(RMOD/'include'), str(RMOD/'src/rmod_sha256.c'),'-o',str(probe)],env=env,check=True)
         if args.verify_toolkit:
             checked=subprocess.run([str(probe),str(args.verify_toolkit.resolve())],cwd=cwd,env=env,text=True,capture_output=True,check=True)
             assert Path(checked.stdout)==Path((args.verify_toolkit/'compiler.txt').read_text().strip())

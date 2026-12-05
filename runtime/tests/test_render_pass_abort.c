@@ -226,6 +226,25 @@ int gl_renderer_stereo_end(uint32_t eye, int keep) {
     return 1;
 }
 void gl_renderer_stereo_stage_reset(void) { s_stereo_mask = 0; }
+/* One parked local pair (render_pass.c prepare/commit), leased as the renderer
+ * does: a complete pair parks once, and the lease publishes or cancels once. */
+static uint64_t s_parked_lease, s_next_parked_lease = 1;
+uint64_t gl_renderer_stereo_stage_park(void) {
+    if (s_stereo_mask != 3u || s_parked_lease) return 0;
+    s_stereo_mask = 0;
+    return s_parked_lease = s_next_parked_lease++;
+}
+void gl_renderer_stereo_parked_cancel(uint64_t lease) {
+    if (lease == s_parked_lease) s_parked_lease = 0;
+}
+int gl_renderer_stereo_parked_publish(uint64_t lease, uint64_t id, uint64_t cycle,
+                                      const int32_t view[2][3]) {
+    (void)cycle; (void)view;
+    if (!lease || lease != s_parked_lease) return 0;
+    s_stereo_published = id;
+    s_parked_lease = 0;
+    return 1;
+}
 int gl_renderer_stereo_stage_readback_pair(uint32_t w,uint32_t h,uint8_t *rgba) {
     (void)w;(void)h;(void)rgba;return 0;
 }

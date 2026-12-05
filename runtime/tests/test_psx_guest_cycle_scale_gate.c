@@ -87,6 +87,8 @@ int  psx_netplay_active(void) { return 0; }
 int  psx_selfcheck_enabled(void) { return 0; }
 void dirty_ram_ld_delay_discard(void) {}
 void dirty_ram_irq_ambient_resync_after_restore(void) {}
+int  g_boot_state_cpu_timing_restored = 0;          /* boot_state.c, read by psx_cycles.c */
+int  psx_mod_host_output_scope(void) { return 0; } /* mod_runtime.cpp: no host-output callback */
 
 static uint8_t s_ram[0x200000];
 static uint32_t read_ram(uint32_t phys, uint32_t size) {

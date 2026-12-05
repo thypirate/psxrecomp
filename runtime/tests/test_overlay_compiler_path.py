@@ -12,6 +12,7 @@ def main():
     parser.add_argument('--compiler', default=os.environ.get('CXX', 'c++'))
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
+    RMOD = root.parent / 'external/shared-cores/recomp-mod-core'
     text = (root / 'src/main.cpp').read_text(encoding='utf-8')
     start = text.index('static std::filesystem::path resolve_overlay_compiler_path(')
     end = text.index('\n}\n', start) + 2
@@ -56,7 +57,9 @@ int main(int argc, char** argv) {
         for src, dst in ((source, probe), (stub, bundled)):
             subprocess.run([compiler, '-std=c++17', '-Werror=return-type', '-static',
                             '-I'+str(root/'include'), '-I'+str(root.parent/'recompiler/include'),
-                            str(src), str(root/'src/psx_sha256.c'), '-o', str(dst)], check=True, env=env)
+                            str(src), str(root/'src/psx_sha256.c'),
+                            # psx_sha256 wraps recomp-mod-core's SHA-256 primitive.
+                            '-I'+str(RMOD/'include'), str(RMOD/'src/rmod_sha256.c'), '-o', str(dst)], check=True, env=env)
         relative = bundled.relative_to(toolkit).as_posix()
         for configured in (relative, str(bundled)):
             resolved = subprocess.check_output([str(probe), str(toolkit), configured], cwd=unrelated, text=True)

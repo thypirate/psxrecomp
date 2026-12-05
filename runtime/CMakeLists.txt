@@ -379,7 +379,7 @@ if(BUILD_TESTING)
     # The missing-SBI warning in the run report.
     add_executable(missing_sbi_report_test
         ${PSXRECOMP_ROOT}/tools/tests/test_missing_sbi_report.cpp
-        src/start_refusal.c)
+        src/start_refusal.c src/psx_sha256.c)
     target_include_directories(missing_sbi_report_test PRIVATE include)
     add_test(NAME missing_sbi_report_test COMMAND missing_sbi_report_test)
     add_executable(mod_function_replacements_test tests/test_mod_function_replacements.c src/mod_function_replacements.c)
@@ -2392,6 +2392,13 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_test(NAME mod_netplay_profile_options_test COMMAND mod_runtime_test --profile-options)
     add_test(NAME mod_netplay_option_renderer_missing_test COMMAND mod_runtime_test --option-renderer-missing)
     add_test(NAME mod_native_loader_bridge_test COMMAND mod_runtime_test --native-loading)
+    # Every mode of mod_runtime_test clears and refills the same fixed
+    # %TEMP%/psxrecomp-mod-runtime-test tree, so parallel ctest runs race on it.
+    set_tests_properties(mod_runtime_test mod_commands_test
+        mod_netplay_missing_plugin_test mod_netplay_missing_renderer_test
+        mod_netplay_profile_options_test mod_netplay_option_renderer_missing_test
+        mod_native_loader_bridge_test
+        PROPERTIES RESOURCE_LOCK psxrecomp_mod_runtime_test_tmp)
 
     add_executable(neversoft_helpers_test tests/test_neversoft_helpers.cpp)
     target_include_directories(neversoft_helpers_test PRIVATE include)
@@ -3751,10 +3758,65 @@ if(BUILD_TESTING AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
     add_test(NAME memory_cd_register_mirror_test COMMAND memory_cd_register_mirror_test)
 endif()
 
+# Runtime and recompiler headers name shared-core headers in their own
+# declarations (psx_sha256.h -> recomp_mod/sha256.h, mips_decoder.h ->
+# mips_recomp/decoder.h, iso_reader.h -> recomp_image/image_reader.hpp, ...),
+# so those include roots are part of the headers' interface. Every target that
+# compiles against runtime/include or recompiler/include gets them, as the
+# runtime target does by linking the cores. Compile usage only: what a target
+# links stays with the source rules below.
+add_library(psx_runtime_shared_headers INTERFACE)
+foreach(_core IN ITEMS recomp_mod_hash mips_recomp_core recomp_image_core
+        recomp_persistence_core recomp_input_core recomp_diagnostics_core
+        retro_presentation)
+  target_include_directories(psx_runtime_shared_headers INTERFACE
+      $<TARGET_PROPERTY:${_core},INTERFACE_INCLUDE_DIRECTORIES>)
+endforeach()
+cmake_path(SET _psx_header_roots NORMALIZE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+cmake_path(SET _psx_recompiler_headers NORMALIZE "${PSXRECOMP_ROOT}/recompiler/include")
+list(APPEND _psx_header_roots "${_psx_recompiler_headers}")
+
+# Section-GC fixtures (-flto with --gc-sections / -dead_strip) link only the
+# code the test reaches: the ELF and Mach-O linkers resolve symbols after LTO
+# has dropped the unreachable functions. lld's COFF linker instead checks for
+# unresolved symbols before LTO, so on MinGW it rejects references made only by
+# code LTO discards. -force:unresolved skips that pre-LTO check and -WX keeps
+# every symbol still referenced after LTO a hard error: the same contract the
+# fixtures have on the other platforms.
+set(_psx_coff_lto_gc OFF)
+if(WIN32 AND NOT MSVC AND CMAKE_C_COMPILER_LINKER_ID STREQUAL "LLD")
+  set(_psx_coff_lto_gc ON)
+endif()
+
 # Compatibility reader/parser targets use the shared implementation too.
 get_property(_shared_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(_target IN LISTS _shared_targets)
+  get_target_property(_type ${_target} TYPE)
+  if(_type STREQUAL "INTERFACE_LIBRARY" OR _type STREQUAL "UTILITY")
+    continue()
+  endif()
+  if(_psx_coff_lto_gc AND _type STREQUAL "EXECUTABLE")
+    get_target_property(_link_options ${_target} LINK_OPTIONS)
+    if("${_link_options}" MATCHES "-flto" AND "${_link_options}" MATCHES "gc-sections")
+      target_link_options(${_target} PRIVATE
+          "LINKER:-Xlink=-force:unresolved" "LINKER:-Xlink=-WX")
+    endif()
+  endif()
+  get_target_property(_includes ${_target} INCLUDE_DIRECTORIES)
+  foreach(_include IN LISTS _includes)
+    if(_include MATCHES "^\\$<")
+      continue()
+    endif()
+    cmake_path(SET _include NORMALIZE "${_include}")
+    if(_include IN_LIST _psx_header_roots)
+      target_link_libraries(${_target} PRIVATE psx_runtime_shared_headers)
+      break()
+    endif()
+  endforeach()
   get_target_property(_sources ${_target} SOURCES)
+  if("${_sources}" MATCHES "mips_decoder[.]cpp")
+    target_link_libraries(${_target} PRIVATE mips-recomp-core::core)
+  endif()
   if("${_sources}" MATCHES "(frame_pacing|host_deadline)[.]c")
     target_link_libraries(${_target} PRIVATE retro-runtime::presentation)
   endif()

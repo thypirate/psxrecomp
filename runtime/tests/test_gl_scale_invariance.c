@@ -153,6 +153,16 @@ int render_pass_netplay_enabled(void){return 0;}
 /* Guest clock the renderer's stereo-pair freshness reads; test stand-ins, as
  * in test_gl_readback_region.c. */
 uint64_t psx_cycle_count=0;
+/* The renderer's present path: input-latency slots, the --capture session
+ * and the guest clock. No latency ring and no capture in these fixtures. */
+uint64_t latency_ring_current_frame(void){return UINT64_MAX;}
+void latency_ring_replay_frame(uint64_t frame){(void)frame;}
+int psx_capture_active(void){return 0;}
+int psx_capture_wants_readback(void){return 0;}
+void psx_capture_store_frame(const uint8_t *rgb,int w,int h){(void)rgb;(void)w;(void)h;}
+uint64_t psx_get_cycle_count(void){return psx_cycle_count;}
+/* gpu.c: the displayed width, no widescreen expansion here. */
+int gpu_ws_display_width(void){GpuDisplayInfo d;gpu_get_display_info(&d);return d.width?(int)d.width:320;}
 uint32_t g_psx_vblank_cycles=564480u;
 static uint16_t vram[1024*512], peek[1024*512];
 static int si_max_dim(void) { return s_gl_max_dim > 0 ? s_gl_max_dim : 1 << 30; }

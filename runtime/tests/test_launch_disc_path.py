@@ -13,6 +13,7 @@ def main():
     parser.add_argument('--compiler', default=os.environ.get('CXX', 'c++'))
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
+    IMAGE = root.parent / 'external/shared-cores/recomp-image-core'
     text = (root / 'src/main.cpp').read_text(encoding='utf-8')
     start = text.index('static std::filesystem::path normalize_disc_path_for_launch(')
     end = text.index('\n}\n', start) + 2
@@ -48,7 +49,9 @@ int main(int argc, char** argv) {
         env['PATH'] = str(Path(compiler).parent) + os.pathsep + env.get('PATH', '')
         subprocess.run([compiler, '-std=c++17', '-O2', '-I' + str(root/'include'),
                         '-I' + str(root.parent/'recompiler/include'), str(source),
-                        str(root/'src/disc_path.cpp'), str(root/'src/cue_sheet.cpp'), '-o', str(program)],
+                        str(root/'src/disc_path.cpp'), str(root/'src/cue_sheet.cpp'),
+                        # cue_sheet.cpp adapts recomp-image-core's parser.
+                        '-I'+str(IMAGE/'include'), '-I'+str(IMAGE/'src'), str(IMAGE/'src/cue_sheet.cpp'), '-o', str(program)],
                        check=True, env=env)
         for stem, tracks in [('disc', 12), ('album', 8)]:
             (work/(stem+'.bin')).write_bytes(bytes(2352*40))

@@ -37,7 +37,9 @@ def main():
         print(r.stdout,r.stderr[-4000:],flush=True)
         if r.returncode: raise subprocess.CalledProcessError(r.returncode,command)
     flags=['-std=gnu11','-O'+args.optimization,'-DPSX_SDL3=1',*([] if args.debug_tools else ['-DPSX_NO_DEBUG_TOOLS=1']),
-           '-ffunction-sections','-fdata-sections','-I',fw/'runtime/include','-I',fw/'runtime/src']
+           '-ffunction-sections','-fdata-sections','-I',fw/'runtime/include','-I',fw/'runtime/src',
+           # frame_pacing.h is the shared presentation core's header-only pacer.
+           '-I',fw/'external/shared-cores/recomp-presentation-core/include']
     # MinGW reports undefined symbols even from sections it would discard.
     # Match the other standalone GL runners: eliminate them before PE linking.
     if platform.system()=='Windows': flags.append('-flto')
@@ -82,6 +84,9 @@ def main():
         libraries+=['-liconv','-Wl,-dead_strip']
     else: libraries+=['-lGL','-ldl','-lpthread']
     if platform.system()!='Darwin': libraries+=['-Wl,--gc-sections']
+    if platform.system()=='Windows':
+        from run_gl_scale_invariance import coff_lto_link_flags
+        libraries+=coff_lto_link_flags(args.cxx if args.hd_pack else args.cc)
     run([args.cxx if args.hd_pack else args.cc,*objects,args.sdl_library,'-o',exe,*libraries])
     if not args.build_only:
         arguments=list(args.argument)

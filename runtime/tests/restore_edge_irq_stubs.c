@@ -34,6 +34,17 @@ void psx_host_write_word(uint32_t addr, uint32_t value)
     memcpy(&g_test_ram[addr & 0x1FFFFCu], &value, 4);
 }
 uint8_t *memory_get_ram_ptr(void) { return g_test_ram; }
+/* memory.c's side-effect-free word read (interrupts.c inspects the
+ * instruction an RFE steps over): main RAM and its mirrors only here. */
+int psx_peek_word(uint32_t addr, uint32_t *out)
+{
+    const uint32_t phys = addr & 0x1FFFFFFFu;
+    if (addr >= 0xC0000000u || (addr & 3u) || phys >= 0x00800000u) return 0;
+    memcpy(out, &g_test_ram[phys & 0x1FFFFCu], 4);
+    return 1;
+}
+/* dirty_ram_interp.c: no interpreted load delay is ever pending here. */
+void dirty_ram_ld_delay_flush(struct CPUState *cpu) { (void)cpu; }
 
 /* Null-PC recovery (psx_netplay_rb.c): the harness decides. */
 int (*g_test_recover_null_pc)(struct CPUState *, uint32_t *) = NULL;

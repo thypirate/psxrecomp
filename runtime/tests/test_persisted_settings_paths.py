@@ -38,6 +38,7 @@ def main():
     parser.add_argument('--compiler', default=os.environ.get('CXX', 'c++'))
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
+    IMAGE = root.parent / 'external/shared-cores/recomp-image-core'
     text = (root / 'src/main.cpp').read_text(encoding='utf-8')
     for site in CALL_SITES:
         assert site in text, 'main.cpp no longer anchors: ' + site
@@ -109,7 +110,9 @@ int main(int argc, char** argv) {
         exe = base / ('probe.exe' if os.name == 'nt' else 'probe')
         subprocess.run([compiler, '-std=c++17', '-Werror=return-type', '-I'+str(root/'include'),
                         '-I'+str(root.parent/'recompiler/include'), str(source),
-                        str(root/'src/disc_path.cpp'), str(root/'src/cue_sheet.cpp'), '-o', str(exe)],
+                        str(root/'src/disc_path.cpp'), str(root/'src/cue_sheet.cpp'),
+                        # cue_sheet.cpp adapts recomp-image-core's parser.
+                        '-I'+str(IMAGE/'include'), '-I'+str(IMAGE/'src'), str(IMAGE/'src/cue_sheet.cpp'), '-o', str(exe)],
                        check=True, env=env)
 
         def probe(mode, path):

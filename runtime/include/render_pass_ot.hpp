@@ -1,8 +1,11 @@
 #pragma once
-#include "render_pass_replay.hpp"
 #include "gpu.h"
 #include "mod_memory.h"
+#include "mod_plugins.h"
+#include "psx_cycle_freeze.h"
+#include <cstdint>
 #include <utility>
+#include <vector>
 
 /* Preserve packets prepended after a title's world draw, and retarget the
  * completed OT's screen environment to the impending display bank. Operates

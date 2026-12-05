@@ -78,7 +78,9 @@ def main():
         (dest / "receipt.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
         return r
 
-    includes = ["-I", framework / "runtime/include", "-I", framework / "runtime/src"]
+    includes = ["-I", framework / "runtime/include", "-I", framework / "runtime/src",
+                # frame_pacing.h is the shared presentation core's header-only pacer.
+                "-I", framework / "external/shared-cores/recomp-presentation-core/include"]
     for d in sdl_includes:
         includes += ["-I", d]
     src = framework / "runtime/src"
@@ -87,7 +89,9 @@ def main():
     sources = [("probe", fixture), ("sw", src / "gpu_sw_renderer.c"),
                ("rp", src / "render_pass_plan.c"),
                ("xr", src / "psx_openxr.c"), ("rth", src / "render_thread.c"), ("pth", src / "present_thread.c"),
-               ("facade", src / "gpu_render.c"), ("fg", src / "frame_gen.c")]
+               ("facade", src / "gpu_render.c")]
+    if (src / "frame_gen.c").exists():  # retired with the legacy frame generation
+        sources.append(("fg", src / "frame_gen.c"))
     sections = [] if platform.system() == "Darwin" else ["-ffunction-sections", "-fdata-sections"]
     # MinGW's PE linker reports undefined references from sections it later
     # collects, so there LTO drops them first (as run_gl_scale_invariance.py).
@@ -113,7 +117,9 @@ def main():
         link += ["-liconv", "-lm", "-lpthread", "-Wl,-dead_strip"]
     elif WINDOWS:
         # -static: no libwinpthread/libgcc DLLs needed next to probe.exe.
-        link += ["-flto", "-static", *["-l" + x for x in WIN_LIBS], "-lm", "-Wl,--gc-sections"]
+        from run_gl_scale_invariance import coff_lto_link_flags
+        link += ["-flto", "-static", *["-l" + x for x in WIN_LIBS], "-lm", "-Wl,--gc-sections",
+                 *coff_lto_link_flags(args.cc)]
     else:
         link += ["-lGL", "-lm", "-ldl", "-lpthread", "-Wl,--gc-sections"]
     r = run(link)

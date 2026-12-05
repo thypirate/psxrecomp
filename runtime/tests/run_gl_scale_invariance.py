@@ -71,6 +71,23 @@ SKIP_EXIT = 77  # CTest SKIP_RETURN_CODE, as wtrace_dump_test uses it
 WINDOWS = os.name == "nt" or platform.system().startswith(("MINGW", "MSYS", "CYGWIN"))
 
 
+def coff_lto_link_flags(cc):
+    """Link flags that let LTO drop unreachable references on MinGW clang.
+
+    GNU ld resolves symbols after LTO; lld's COFF linker (llvm-mingw clang)
+    checks for unresolved symbols BEFORE LTO and so rejects references that
+    only unused renderer functions make. -force:unresolved skips only that
+    pre-LTO check; -WX keeps every symbol still referenced after LTO a link
+    error (runtime/CMakeLists.txt applies the same pair to its fixtures)."""
+    if not WINDOWS:
+        return []
+    try:
+        version = subprocess.run([str(cc), "--version"], capture_output=True, text=True).stdout
+    except OSError:
+        return []
+    return ["-Wl,-Xlink=-force:unresolved", "-Wl,-Xlink=-WX"] if "clang" in version.lower() else []
+
+
 def parse_run(stdout):
     """Return (checks, failures, digest or None) from a fixture run."""
     summary = re.search(r"^checks=(\d+) failures=(\d+)$", stdout, re.M)
@@ -123,7 +140,9 @@ def main():
         (dest / "receipt.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
         return r
 
-    includes = ["-I", framework / "runtime/include", "-I", framework / "runtime/src"]
+    includes = ["-I", framework / "runtime/include", "-I", framework / "runtime/src",
+                # frame_pacing.h is the shared presentation core's header-only pacer.
+                "-I", framework / "external/shared-cores/recomp-presentation-core/include"]
     for d in sdl_includes:
         includes += ["-I", d]
     # The fixture #includes gpu_gl_renderer.c; these are the other runtime
@@ -174,7 +193,8 @@ def main():
         link += ["-liconv", "-lm", "-Wl,-dead_strip"]
     elif WINDOWS:
         # -static: no libwinpthread/libgcc DLLs needed next to probe.exe.
-        link += ["-flto", "-static", *["-l" + x for x in WIN_LIBS], "-lm", "-Wl,--gc-sections"]
+        link += ["-flto", "-static", *["-l" + x for x in WIN_LIBS], "-lm", "-Wl,--gc-sections",
+                 *coff_lto_link_flags(args.cc)]
     else:
         link += ["-lGL", "-lm", "-ldl", "-lpthread", "-Wl,--gc-sections"]
     r = run(link)

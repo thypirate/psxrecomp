@@ -6,7 +6,7 @@
 
 /* The stub read service below never creates an ISOReader. Its lifetime symbol
  * is required by the real preparation-scoped shared-reader holder. */
-namespace PS1 { struct CHDState {}; ISOReader::~ISOReader() = default; }
+namespace recomp_image { struct CHDState {}; ImageReader::~ImageReader() = default; }
 
 static std::string fingerprint = "resident-whole-fixture-v1";
 static std::vector<Bytes> inputs;

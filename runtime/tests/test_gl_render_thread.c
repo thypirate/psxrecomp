@@ -104,6 +104,16 @@ int psx_present_vsync_owns_cadence(void){
     return 0;
 }
 void latency_ring_mark(LatencyStage s){(void)s;}
+/* The renderer's present path: input-latency slots, the --capture session
+ * and the guest clock. No latency ring and no capture in these fixtures. */
+uint64_t latency_ring_current_frame(void){return UINT64_MAX;}
+void latency_ring_replay_frame(uint64_t frame){(void)frame;}
+int psx_capture_active(void){return 0;}
+int psx_capture_wants_readback(void){return 0;}
+void psx_capture_store_frame(const uint8_t *rgb,int w,int h){(void)rgb;(void)w;(void)h;}
+uint64_t psx_get_cycle_count(void){return psx_cycle_count;}
+/* gpu.c: the displayed width, no widescreen expansion here. */
+int gpu_ws_display_width(void){GpuDisplayInfo d;gpu_get_display_info(&d);return d.width?(int)d.width:320;}
 void gpu_timeline_note(uint8_t k,uint32_t a,uint32_t b){(void)k;(void)a;(void)b;}
 
 static uint16_t vram[1024*512];

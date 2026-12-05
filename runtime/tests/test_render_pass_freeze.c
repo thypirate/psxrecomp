@@ -62,6 +62,8 @@ int  psx_netplay_active(void) { return 0; }
 int  psx_selfcheck_enabled(void) { return 0; }
 void dirty_ram_ld_delay_discard(void) {}
 void dirty_ram_irq_ambient_resync_after_restore(void) {}
+int  g_boot_state_cpu_timing_restored = 0;          /* boot_state.c, read by psx_cycles.c */
+int  psx_mod_host_output_scope(void) { return 0; } /* mod_runtime.cpp: no host-output callback */
 
 static int failures;
 #define CHECK(c, m) do { if (!(c)) { fprintf(stderr, "FAIL: %s\n", m); failures++; } } while (0)

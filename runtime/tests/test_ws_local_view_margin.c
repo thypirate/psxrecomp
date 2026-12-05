@@ -10,6 +10,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+/* CMake links the real src/ws_ui_group.c into this test. */
+#define GPU_EXEC_REAL_UI_GROUP
 #include "../src/gpu.c"
 #include "gpu_exec_stubs.inc"
 

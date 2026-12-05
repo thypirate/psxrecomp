@@ -22,6 +22,9 @@ def main():
 #include <cassert>
 #include <cstdio>
 #include "digital_pad_snapshot.h"
+#include "input_schedule.h"
+static uint32_t s_cyc_watch_hits; // anchor never hits: no PSX_INPUT_SCHEDULE here
+[[maybe_unused]] static auto *const s_isched_status = input_schedule_status; // TCP-only reader
 struct Step {unsigned frames; unsigned buttons;};
 static Step s_input_route[2]={{2,0xffdf},{1,0xffff}};
 static unsigned s_input_route_port=1,s_input_route_count=2,s_input_route_index;

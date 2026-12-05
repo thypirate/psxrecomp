@@ -40,6 +40,12 @@ extern uint8_t *memory_get_scratchpad_ptr(void);
 /* Stub-side mutation counters (psx_ram_runtime_map_stubs.c). */
 extern int g_stub_device_restores;
 
+/* dma.c's CPU hold for a GPU linked list (psx_cycles.c in the runtime): it
+ * services devices with a cause and marks the hold in the headroom counter.
+ * Device service is inert here, as psx_devices_service_to_now is. */
+uint32_t psx_hr_gpu_hold_depth;
+void psx_devices_service_to_now_cause(unsigned request) { (void)request; }
+
 static int failures;
 
 static int check(int cond, const char *label) {

@@ -45,6 +45,12 @@ extern void     memory_set_sr_ptr(const uint32_t *p);
 extern int      g_dma_exec_depth;
 extern uint64_t psx_cycle_count;
 
+/* dma.c's CPU hold for a GPU linked list (psx_cycles.c in the runtime): it
+ * services devices with a cause and marks the hold in the headroom counter.
+ * Device service is inert here, as psx_devices_service_to_now is. */
+uint32_t psx_hr_gpu_hold_depth;
+void psx_devices_service_to_now_cause(unsigned request) { (void)request; }
+
 /* BIU values the kernel and the tests use (Beetle cpu.cpp BIU_* bits). */
 #define BIU_FLUSH_TAGS  0x804u    /* I-cache on + tag-test (boot / FlushCache) */
 #define BIU_FLUSH_DATA  0x800u    /* I-cache on, no mode bit */
