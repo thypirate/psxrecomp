@@ -17,9 +17,14 @@ Existing video mods and resident-loading preferences are independent product
 features. Older BIOS runtime controls have not yet been migrated by this helper.
 
 Each runtime writes `<executable>.execution.json`. Startup reports its profile
-and identity. Snapshot layout compatibility and the pre-frame network content
-gate incorporate the execution identity, including no-mod LAN sessions. Do not
-promise cross-profile savestate compatibility or netplay. Normal memory cards
+and identity. The pre-frame network content gate incorporates the execution
+identity (source and contract hashes), including no-mod LAN sessions. Savestate
+compatibility (`PSX_EXECUTION_COOKIE`) is narrower: the profile plus each
+family's declared CONTRACT, not its source bytes, so a body edit that keeps the
+contract keeps older savestates loadable (every snapshot section still checks
+its own layout). A change that alters what a resumed state means must bump the
+family's CONTRACT version. Do not promise cross-profile savestate compatibility
+or netplay. Normal memory cards
 remain game data. Keep generated outputs, overlay caches and packages in their
 own build directories; do not overlay a candidate's runtime on another profile.
 

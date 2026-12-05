@@ -111,10 +111,12 @@ set_source_files_properties("${{CMAKE_CURRENT_SOURCE_DIR}}/lle.c" PROPERTIES
     GENERATED TRUE COMPILE_DEFINITIONS LLE_SOURCE_FLAG=1)
 set_source_files_properties("${{CMAKE_CURRENT_SOURCE_DIR}}/common.c" PROPERTIES
     GENERATED TRUE COMPILE_DEFINITIONS COMMON_SOURCE_FLAG=1)
-add_executable(fixture main.c common.c "{root.as_posix()}/runtime/src/psx_sha256.c")
-target_include_directories(fixture PRIVATE "{root.as_posix()}/runtime/include")
-add_executable(fixture-pgxp main.c common.c "{root.as_posix()}/runtime/src/psx_sha256.c")
-target_include_directories(fixture-pgxp PRIVATE "{root.as_posix()}/runtime/include")
+# psx_sha256 wraps the shared recomp-mod-core SHA-256 primitive.
+set(RMOD "{root.as_posix()}/external/shared-cores/recomp-mod-core")
+add_executable(fixture main.c common.c "{root.as_posix()}/runtime/src/psx_sha256.c" "${{RMOD}}/src/rmod_sha256.c")
+target_include_directories(fixture PRIVATE "{root.as_posix()}/runtime/include" "${{RMOD}}/include")
+add_executable(fixture-pgxp main.c common.c "{root.as_posix()}/runtime/src/psx_sha256.c" "${{RMOD}}/src/rmod_sha256.c")
+target_include_directories(fixture-pgxp PRIVATE "{root.as_posix()}/runtime/include" "${{RMOD}}/include")
 psxrecomp_execution_profile(fixture CONTRACT_FILES shared.h)
 psxrecomp_execution_profile(fixture-pgxp CONTRACT_FILES shared.h)
 psxrecomp_add_implementation(fixture NAME triple CONTRACT integer-v1
@@ -141,10 +143,17 @@ psxrecomp_add_implementation(fixture NAME triple CONTRACT integer-v1
             assert values[3] == hashlib.sha256(("psx-session-execution-v1:" + values[2]).encode()).hexdigest()
             return manifest
 
+        def cookie(build):
+            # The savestate cookie: profile + implementation contracts, not body bytes.
+            text = (build / "psx_execution" / "fixture" / "profile.h").read_text()
+            return text.split("PSX_EXECUTION_COOKIE", 1)[1].split()[0]
+
         enhanced_build = configure("ENHANCED")
         enhanced = build_run(enhanced_build)
+        enhanced_cookie = cookie(enhanced_build)
         reference = build_run(configure("REFERENCE"))
         assert enhanced["identity"] != reference["identity"]
+        assert enhanced_cookie != cookie(Path(temp) / "REFERENCE"), "savestates must not cross profiles"
         # The reference body is maintained once, and modifications still
         # refresh its selected-source fingerprint without manual configure.
         (source / "lle.c").write_text("int operation(int x) { int s=0; for(int i=0;i<x;++i) s+=3; return s; }\n")
@@ -170,6 +179,7 @@ psxrecomp_add_implementation(fixture NAME triple CONTRACT integer-v1
         (source / "hle.c").write_text("int operation(int x) { return x + x + x; }\n")
         changed = build_run(enhanced_build)  # automatic CMake reconfigure
         assert changed["identity"] != enhanced["identity"]
+        assert cookie(enhanced_build) == enhanced_cookie, "a body edit under the same contract keeps savestates"
         assert build_run(configure("REFERENCE"))["identity"] == reference["identity"]
         (source / "contract.h").write_text("/* caller contract revision 2 */\n")
         changed_contract = build_run(enhanced_build)
@@ -183,6 +193,13 @@ psxrecomp_add_implementation(fixture NAME triple CONTRACT integer-v1
         (source / "common.c").write_text("int common_game_body(void) { return 2 + 3; }\n")
         assert build_run(enhanced_build)["identity"] != common_before["identity"]
         assert build_run(Path(temp) / "REFERENCE")["identity"] != reference_before["identity"]
+        assert cookie(enhanced_build) == enhanced_cookie, "contract-file and common-body edits keep savestates"
+        # Bumping a family's contract is how a change that alters resumed state retires old savestates.
+        cmake_lists = (source / "CMakeLists.txt").read_text()
+        (source / "CMakeLists.txt").write_text(cmake_lists.replace("CONTRACT integer-v1", "CONTRACT integer-v2"))
+        bumped = build_run(enhanced_build)
+        assert bumped["identity"] != enhanced["identity"]
+        assert cookie(enhanced_build) != enhanced_cookie, "a contract bump must retire older savestates"
         # Private HLE input is not required to build the maintained reference.
         (source / "hle.c").unlink()
         build_run(configure("REFERENCE", "reference-no-private"))
