@@ -6453,10 +6453,11 @@ static uint16_t controller_pad_buttons(const ControllerMap& map,
  * centred (0x80/0x80); beyond it the vector MAGNITUDE is rescaled to the full
  * range along the stick's true direction, so diagonals are preserved (a
  * per-axis deadzone snaps diagonals toward the cardinals and feels notchy —
- * bad for directional analog like Ape Escape's net swing). The magnitude is
- * capped at 32767 before rescale so a full-diagonal push (raw mag ~46341) maps
- * to ~0x9E/0x9E per axis — the circular gate a real DualShock stick reports,
- * not 0xFF/0xFF. At dz==0 it reduces to a plain magnitude-preserving map. */
+ * bad for directional analog like Ape Escape's net swing). Full travel maps to
+ * a real DualShock's full swing (1.387 axis full scales, Beetle's measurement)
+ * with each axis clipped at the byte limits, so a full diagonal reads near
+ * 0xFD/0x02 like the hardware, not a radius-1 circle (~0xDA/0x25), which
+ * reaches the magnitude SF3 needs to run only at exactly full travel. */
 /* Radial deadzone + anti-deadzone in ONE place: psx_stick_to_dualshock
  * (runtime/src/psx_stick.c), the shared implementation master calls. The
  * per-player deadzone is PR #110's; anti_deadzone is master's [controller]

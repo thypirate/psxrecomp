@@ -21,6 +21,17 @@ static uint8_t signed_axis_to_byte(int value)
     return (uint8_t)byte;
 }
 
+/* A DualShock stick's full swing is wider than one axis: its pots reach the
+ * byte limits before the circular gate does, so a full diagonal push reads
+ * near a corner of the byte square. Beetle PSX (input.c, DUALSHOCK_RADIUS_Q16)
+ * measures (0x00, 0x05) on a real DualShock's left stick at full diagonal:
+ * radius sqrt(0x80^2 + 0x7B^2) / 0x80 = 1.387 axis full scales. DuckStation's
+ * AnalogSensitivity default (1.33, "130% to 140% for recent controllers, e.g.
+ * DualShock 4, Xbox One Controller") models the same range. A host stick is
+ * a circle of radius 1, so full travel maps to this radius and each axis
+ * then clips at the byte limit, as the pots do. */
+#define PSX_DUALSHOCK_FULL_SWING 1.38687
+
 void psx_stick_to_dualshock(int16_t x, int16_t y,
                             int deadzone, int anti_deadzone,
                             uint8_t *out_x, uint8_t *out_y)
@@ -54,7 +65,8 @@ void psx_stick_to_dualshock(int16_t x, int16_t y,
         travel = 1.0;
 
     output_magnitude = (double)anti_deadzone +
-                       travel * (32767.0 - (double)anti_deadzone);
+                       travel * (PSX_DUALSHOCK_FULL_SWING * 32767.0 -
+                                 (double)anti_deadzone);
     scale = output_magnitude / magnitude;
     scaled_x = (int)lround(raw_x * scale);
     scaled_y = (int)lround(raw_y * scale);
