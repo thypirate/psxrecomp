@@ -27,13 +27,24 @@ void psx_host_enh_requests(PsxHostEnhRequests* out) {
     if (out) *out = s_req;
 }
 
+static int s_title_resolution_declared;
+
+void psx_host_enh_set_title_resolution(int value) {
+    s_title_resolution_declared = value != PSX_IR_UNSET;
+}
+
+int psx_host_enh_title_resolution_declared(void) {
+    return s_title_resolution_declared;
+}
+
 void psx_host_enh_player_clear(void) {
     memset(&s_player, 0, sizeof s_player);
     s_player.crt_strength_pct = PSX_HOST_ENH_STRENGTH_DEFAULT;
     s_player.rewind_depth = PSX_HOST_ENH_REWIND_DEPTH_DEFAULT;
     s_player.rewind_interval = PSX_HOST_ENH_REWIND_INTERVAL_DEFAULT;
     s_player.resolution = 1;
-    s_player.resolution_value = PSX_HOST_ENH_RESOLUTION_DEFAULT;
+    /* UNSET = "Game default": resolves to the title's baseline. */
+    s_player.resolution_value = s_title_resolution_declared ? PSX_IR_UNSET : PSX_HOST_ENH_RESOLUTION_DEFAULT;
     s_player.resolution_min = PSX_IR_UNSET;
     s_player_ready = 1;
 }

@@ -20057,6 +20057,7 @@ int main(int argc, char** argv) {
                                     psx_ir_is_auto(gc.runtime.video_internal_resolution)) ? 1 : 0;
             /* The baseline the player's Internal resolution resolves over. */
             g_title_resolution.internal_resolution = g_video_internal_res;
+            psx_host_enh_set_title_resolution(g_video_internal_res);
             g_title_resolution.dynamic_resolution = g_video_dynres;
             g_title_scale = g_video_scale;
             g_video_dynres_min   = gc.runtime.video_dynamic_resolution_min;

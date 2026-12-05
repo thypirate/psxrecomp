@@ -198,10 +198,16 @@ static inline int psx_host_enh_render_scale(int value, int ref_lines,
 void psx_host_enh_reset(void);
 
 /* The player's settings, kept across sessions. clear() is a fresh profile
- * (Internal resolution 4x, nothing else); set() records one validated
- * settings.toml value by its "section.key" id and returns 0 for an id that is
- * not one of these settings. Neither touches the running session. */
+ * (Internal resolution: the title's own when it declares one, else 4x;
+ * nothing else); set() records one validated settings.toml value by its
+ * "section.key" id and returns 0 for an id that is not one of these settings.
+ * Neither touches the running session. */
 void psx_host_enh_player_clear(void);
+/* The title's [video] internal_resolution (PSX_IR_UNSET when it declares
+ * none), set when game.toml is read: a fresh profile then starts on "Game
+ * default" instead of 4x. declared() says whether it did. */
+void psx_host_enh_set_title_resolution(int value);
+int  psx_host_enh_title_resolution_declared(void);
 int  psx_host_enh_player_set(const char* id, const char* value);
 
 /* A copy of this session's requests. */
