@@ -33,7 +33,7 @@ inline constexpr const char kInternalResolutionChoices[] =
  * declarations and operational compiler/cache settings are not preferences. */
 inline const PlayerSettingSpec kExtraPlayerSettings[] = {
     {"video","internal_resolution","Internal resolution","Display",PlayerSettingKind::Choice,0,0,kInternalResolutionChoices},
-    {"video","antialiasing_mode","Post-process antialiasing","Display",PlayerSettingKind::Choice,0,0,"off,fxaa,fxaa_hq"},
+    {"video","antialiasing_mode","Post-process antialiasing","Display",PlayerSettingKind::Choice,0,0,"off,fxaa,fxaa_hq,smaa"},
     {"video","bloom","Bloom strength (0-2)","Display",PlayerSettingKind::Number,0,2,""},
     {"video","post_shader","Post-effect chain (.pfx)","Display",PlayerSettingKind::Text,0,0,""},
     {"video","pgxp_tolerance","PGXP tolerance (-1 disables clamp)","Display",PlayerSettingKind::Number,-1,1e12,""},

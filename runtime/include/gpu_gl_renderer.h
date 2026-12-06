@@ -206,7 +206,7 @@ int  gl_renderer_has_bezel(void);
  * antialiasing_mode, PSX_AA_MODE). Off by default; OSD and bezel are not
  * filtered and guest VRAM is never touched. Takes effect at the next present;
  * safe to call from any thread. */
-enum { GL_POST_AA_OFF = 0, GL_POST_AA_FXAA = 1, GL_POST_AA_FXAA_HQ = 2 };
+enum { GL_POST_AA_OFF = 0, GL_POST_AA_FXAA = 1, GL_POST_AA_FXAA_HQ = 2, GL_POST_AA_SMAA = 3 };
 /* Post-effect pipeline (gl_postfx.inc, docs/POST_EFFECTS.md). All elective,
  * off by default; safe from any thread, effective at the next present.
  * Bloom ([video] bloom, 0 = off .. 2; PSX_BLOOM overrides) is the built-in

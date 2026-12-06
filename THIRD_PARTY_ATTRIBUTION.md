@@ -96,6 +96,21 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
+## SMAA — post-process anti-aliasing (Jimenez et al.)
+
+`[video] antialiasing_mode = "smaa"` runs the reference
+[SMAA](https://github.com/iryoku/smaa) 1x shader by Jorge Jimenez, Jose I.
+Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez, licensed
+**MIT**. Vendored unmodified from commit
+`71c806a838bdd7d517df19192a20f0c61b3ca29d` in `runtime/third_party/smaa/`:
+`SMAA.hlsl` (the shader, used in its GLSL 3 mode with the HIGH preset),
+`AreaTex.h` and `SearchTex.h` (its precomputed lookup textures) and
+`LICENSE.txt`; each source file carries the notice too. The runtime compiles
+the shader text from `smaa_hlsl.inc`, a C string made from `SMAA.hlsl` by
+`tools/embed_smaa_shader.py` (line endings and two non-ASCII bytes in a
+comment diagram changed only). The notice ships as
+`runtime/licenses/smaa-LICENSE.txt`.
+
 ## Vendored libraries
 
 These are checked in under `recompiler/lib/` and `runtime/third_party/` with

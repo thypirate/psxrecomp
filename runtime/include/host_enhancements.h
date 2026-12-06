@@ -89,7 +89,7 @@ typedef struct PsxHostEnhRequests {
     int resolution_supersample; /* 0 keeps the title's factor, else milli */
     int resolution_dynamic;     /* 0 follows resolution, 1 off, 2 on */
     int post;                   /* a post-processing setting is saved */
-    int post_antialiasing;      /* PSX_HOST_ENH_DEFAULT or 0..2 */
+    int post_antialiasing;      /* PSX_HOST_ENH_DEFAULT or 0..3 (GL_POST_AA_*) */
     int post_bloom;             /* Game default, off or on */
     int post_bloom_pct;         /* 1..200 */
     int post_shader_mode;       /* Game default, off or custom */

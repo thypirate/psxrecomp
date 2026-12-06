@@ -256,6 +256,7 @@ typedef void   (APIENTRY *PFN_glBindFramebuffer)(GLenum, GLuint);
 typedef void   (APIENTRY *PFN_glFramebufferTexture2D)(GLenum, GLenum, GLenum, GLuint, GLint);
 typedef GLenum (APIENTRY *PFN_glCheckFramebufferStatus)(GLenum);
 typedef void   (APIENTRY *PFN_glBlitFramebuffer)(GLint,GLint,GLint,GLint,GLint,GLint,GLint,GLint,GLbitfield,GLenum);
+typedef void   (APIENTRY *PFN_glClearBufferfv)(GLenum, GLint, const GLfloat *);
 typedef void   (APIENTRY *PFN_glGenRenderbuffers)(GLsizei, GLuint *);
 typedef void   (APIENTRY *PFN_glDeleteRenderbuffers)(GLsizei, const GLuint *);
 typedef void   (APIENTRY *PFN_glBindRenderbuffer)(GLenum, GLuint);
@@ -330,6 +331,7 @@ static PFN_glBindFramebuffer   p_glBindFramebuffer;
 static PFN_glFramebufferTexture2D p_glFramebufferTexture2D;
 static PFN_glCheckFramebufferStatus p_glCheckFramebufferStatus;
 static PFN_glBlitFramebuffer   p_glBlitFramebuffer;
+static PFN_glClearBufferfv     p_glClearBufferfv;   /* optional (post-effect `clear`) */
 static PFN_glGenQueries          p_glGenQueries;
 static PFN_glDeleteQueries       p_glDeleteQueries;
 static PFN_glBeginQuery          p_glBeginQuery;
@@ -424,6 +426,8 @@ static int load_modern_gl(void) {
     p_glGetQueryObjectui64v = (void *)SDL_GL_GetProcAddress("glGetQueryObjectui64v");
     p_glGetQueryObjectiv    = (void *)SDL_GL_GetProcAddress("glGetQueryObjectiv");
     p_glQueryCounter        = (void *)SDL_GL_GetProcAddress("glQueryCounter");
+    /* Optional: post-effect passes that `clear` fall back to glClear without it. */
+    p_glClearBufferfv       = (void *)SDL_GL_GetProcAddress("glClearBufferfv");
     /* Optional (XR colour program cleanup only): never fails modern-GL init. */
     p_glDeleteProgram       = (void *)SDL_GL_GetProcAddress("glDeleteProgram");
     /* Optional: only the debug presented-image ring maps pack buffers. */
@@ -1541,10 +1545,12 @@ static const char *PRESENT_VS =
  *
  * FXAA here is an independent implementation of the published technique
  * (luma contrast test, edge orientation, bounded end-of-edge search,
- * sub-pixel blend); it is one copy plus one full-screen pass. */
+ * sub-pixel blend); it is one copy plus one full-screen pass. SMAA is the
+ * reference SMAA 1x (runtime/third_party/smaa): one copy plus three passes
+ * (luma edges, blending weights, neighbourhood blending). */
 static GLuint build_program(const char *vs, const char *fs);
-/* FXAA is the "fxaa"/"fxaa_hq" built-in chain (postfx_chain.c, run by
- * gl_postfx.inc); these are its counters. */
+/* FXAA and SMAA are the "fxaa"/"fxaa_hq"/"smaa" built-in chains
+ * (postfx_chain.c, run by gl_postfx.inc); these are their counters. */
 static uint64_t s_paa_passes = 0;
 #ifndef PSX_NO_DEBUG_TOOLS
 /* Cost of the pass (debug server post_aa), only with PSX_POST_AA_TIME=N: the
@@ -1559,7 +1565,7 @@ static uint64_t s_paa_gpu_n = 0, s_paa_t0 = 0;
 
 
 int gl_renderer_set_post_aa(int mode) {
-    if (mode < GL_POST_AA_OFF || mode > GL_POST_AA_FXAA_HQ) mode = GL_POST_AA_OFF;
+    if (mode < GL_POST_AA_OFF || mode > GL_POST_AA_SMAA) mode = GL_POST_AA_OFF;
     /* Live debug/launcher changes use the same context-ownership handoff as
      * the other renderer settings, never racing an in-flight present. */
     GL_RT_SYNC("post_aa");

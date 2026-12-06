@@ -156,6 +156,7 @@ int player_settings_option(void* context,const char* package,const char* feature
                   id=="video.internal_resolution"?" 1x is native. Until you choose, the game's own resolution is used (Game default), or 4x if the game sets none. Hardware and memory limits may reduce the effective scale.":
                   id=="video.dynamic_resolution"?" Steps the internal resolution down when frames would be missed, between the floor and the Internal resolution choice.":
                   id=="video.crt_filter"?" raw shows the picture unfiltered.":
+                  id=="video.antialiasing_mode"?" Smooths jagged edges of the finished picture (OpenGL). FXAA blurs along edges; SMAA follows each edge's shape and also smooths long, shallow steps that FXAA leaves, for a little more GPU time.":
                   id=="video.texture_filtering"?" Stable 3D filters recognized 3D geometry on OpenGL and keeps untracked UI nearest. Other backends use bilinear, including UI.":
                   id=="audio.spu_hq"?" On or off replaces the game's own choice.":
                   id=="video.rewind"?" Needs a build with rewind; the Rewind hotkey steps back.":
@@ -185,6 +186,12 @@ int player_settings_choice(void* context,const char* package,const char* feature
         if (!std::strcmp(option,"video.internal_resolution")) {
             if (value=="default") label="Game default";
             else for (const auto& preset:k_psx_ir_presets) if (value==preset.id) label=preset.label;
+        }
+        if (!std::strcmp(option,"video.antialiasing_mode")) {
+            if (value=="off") label="Off";
+            else if (value=="fxaa") label="FXAA";
+            else if (value=="fxaa_hq") label="FXAA (high quality)";
+            else if (value=="smaa") label="SMAA";
         }
         if (!std::strcmp(option,"video.texture_filtering")) {
             if (value=="nearest") label="Nearest";

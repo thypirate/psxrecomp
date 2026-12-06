@@ -512,7 +512,7 @@ struct RuntimeConfig {
 
     // antialiasing_mode: post-process anti-aliasing of the composed game image
     // (OpenGL; GL_POST_AA_* in gpu_gl_renderer.h): "off" (default) | "fxaa" |
-    // "fxaa_hq". Separate from the legacy antialiasing bool above, which the
+    // "fxaa_hq" | "smaa". Separate from the legacy antialiasing bool above, which the
     // launcher and settings.toml already persist as the linear present filter.
     int                   video_antialiasing_mode = 0;
     // bloom: opt-in glow strength, 0.0 (off, the default) .. 2.0. A plain

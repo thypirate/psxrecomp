@@ -18874,7 +18874,7 @@ int ovl_look_set(int setting, int value) {
     int rc = 1;
     switch (setting) {
     case PSX_MENU_SESSION_ANTIALIASING:
-        if (value < 0 || value > 2) return 0;
+        if (value < GL_POST_AA_OFF || value > GL_POST_AA_SMAA) return 0;
         g_ovl_sess_aa = value;
         break;
     case PSX_MENU_SESSION_DITHERING:
@@ -22659,7 +22659,7 @@ session_reboot:
         else std::fprintf(stdout, "psxrecomp: PSX_INTERNAL_RESOLUTION=%s not understood "
                           "(native, 720p, 1080p, 1440p, 4k, 5k, 8k, display, or lines)\n", e);
     }
-    /* PSX_SUPERSAMPLE (1.0..4.0) and PSX_AA_MODE (off, fxaa, fxaa_hq): one-run
+    /* PSX_SUPERSAMPLE (1.0..4.0) and PSX_AA_MODE (off, fxaa, fxaa_hq, smaa): one-run
      * overrides of [video] supersample / antialiasing_mode. */
     if (const char* e = std::getenv("PSX_SUPERSAMPLE")) {
         const int m = psx_ss_parse_milli(e);
@@ -22670,7 +22670,8 @@ session_reboot:
         if (!std::strcmp(e, "off")) g_video_post_aa_env = GL_POST_AA_OFF;
         else if (!std::strcmp(e, "fxaa")) g_video_post_aa_env = GL_POST_AA_FXAA;
         else if (!std::strcmp(e, "fxaa_hq")) g_video_post_aa_env = GL_POST_AA_FXAA_HQ;
-        else std::fprintf(stdout, "psxrecomp: PSX_AA_MODE=%s not understood (off, fxaa, fxaa_hq)\n", e);
+        else if (!std::strcmp(e, "smaa")) g_video_post_aa_env = GL_POST_AA_SMAA;
+        else std::fprintf(stdout, "psxrecomp: PSX_AA_MODE=%s not understood (off, fxaa, fxaa_hq, smaa)\n", e);
     }
     const int effective_ss = display_supersample(nullptr);
     if (!g_video_ss_disable_at_lines && effective_ss != 1000)

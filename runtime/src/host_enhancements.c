@@ -240,6 +240,7 @@ int psx_host_enh_parse_post_aa(const char* text) {
     if (is(text, "off")) return 0;
     if (is(text, "fxaa")) return 1;
     if (is(text, "fxaa_hq")) return 2;
+    if (is(text, "smaa")) return 3;
     return PSX_HOST_ENH_DEFAULT;
 }
 

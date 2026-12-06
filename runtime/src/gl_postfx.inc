@@ -9,7 +9,7 @@
  * a chain that reads a fresh copy of the image and writes it back:
  *   1. bloom      built-in "bloom" preset, [video] bloom (strength uniform)
  *   2. user       [video] post_shader / PSX_POST_SHADER: any .pfx preset
- *   3. AA         built-in "fxaa"/"fxaa_hq" preset, [video] antialiasing_mode
+ *   3. AA         built-in "fxaa"/"fxaa_hq"/"smaa" preset, [video] antialiasing_mode
  * All are elective and off by default; with no stage active nothing here
  * runs. Like the former fixed passes this runs in the window rect before
  * hold-last capture and the OSD, on whichever thread presents (the render
@@ -33,6 +33,9 @@
  * build and GL fixture that compiles the renderer gets it with no extra
  * source); runtime/tests/test_postfx_chain.c builds it alone. */
 #include "postfx_chain.c"
+/* SMAA's precomputed lookup textures (inputs smaa_area / smaa_search). */
+#include "../third_party/smaa/AreaTex.h"
+#include "../third_party/smaa/SearchTex.h"
 
 /* Uniform locations, looked up once per program (a lookup per frame is a
  * driver round trip on a threaded GL). */
@@ -56,7 +59,7 @@ typedef struct {
     GLuint   htex[PFX_MAX_PASSES], hfbo[PFX_MAX_PASSES];   /* `history` copies */
     int      hw[PFX_MAX_PASSES], hh[PFX_MAX_PASSES], hist[PFX_MAX_PASSES];
 } PfxStage;
-enum { PFX_STAGE_BLOOM, PFX_STAGE_USER, PFX_STAGE_AA, PFX_STAGE_HQ, PFX_NSTAGES };
+enum { PFX_STAGE_BLOOM, PFX_STAGE_USER, PFX_STAGE_AA, PFX_STAGE_HQ, PFX_STAGE_SMAA, PFX_NSTAGES };
 static PfxStage s_pfx[PFX_NSTAGES];
 static char   s_pfx_user_path[1024] = "";
 static int    s_pfx_user_env = 0;
@@ -67,6 +70,7 @@ static int    s_bloom_time = 0;             /* debug: glFinish-bracketed cost */
 static double s_bloom_us_sum = 0.0; static uint64_t s_bloom_us_n = 0;   /* real frames */
 static double s_bloom_gus_sum = 0.0; static uint64_t s_bloom_gus_n = 0; /* generated frames */
 static uint64_t s_pfx_reused = 0;           /* passes skipped on generated frames */
+static GLuint s_smaa_area_tex = 0, s_smaa_search_tex = 0;   /* uploaded on first use */
 
 /* The mask (see above). */
 static GLuint s_mask_src_fbo = 0, s_mask_src_rb = 0;
@@ -138,8 +142,14 @@ static int pfx_stage_on(int i) {
     case PFX_STAGE_USER:  return s_pfx_user_path[0] != 0;
     case PFX_STAGE_AA:    return s_post_aa == GL_POST_AA_FXAA;
     case PFX_STAGE_HQ:    return s_post_aa == GL_POST_AA_FXAA_HQ;
+    case PFX_STAGE_SMAA:  return s_post_aa == GL_POST_AA_SMAA;
     }
     return 0;
+}
+/* The [video] antialiasing_mode stages (one at a time, last in the order;
+ * PSX_POST_AA_TIME times them). */
+static int pfx_stage_is_aa(int i) {
+    return i == PFX_STAGE_AA || i == PFX_STAGE_HQ || i == PFX_STAGE_SMAA;
 }
 static int postfx_active(void) {
     for (int i = 0; i < PFX_NSTAGES; i++) if (pfx_stage_on(i)) return 1;
@@ -190,7 +200,8 @@ static int pfx_stage_load(int i) {
     char err[256] = "";
     int ok;
     if (i == PFX_STAGE_USER) ok = pfx_chain_load_file(s_pfx_user_path, &st->chain, err, sizeof err);
-    else ok = pfx_chain_builtin(i == PFX_STAGE_BLOOM ? "bloom" : i == PFX_STAGE_AA ? "fxaa" : "fxaa_hq",
+    else ok = pfx_chain_builtin(i == PFX_STAGE_BLOOM ? "bloom" : i == PFX_STAGE_AA ? "fxaa"
+                                : i == PFX_STAGE_HQ ? "fxaa_hq" : "smaa",
                                 &st->chain, err, sizeof err);
     if (!ok) {
         fprintf(stdout, "psxrecomp: post effect '%s' not loaded: %s\n",
@@ -303,6 +314,33 @@ static void pfx_fbo_attach(GLuint *f, GLuint tex) {
     if (!*f) p_glGenFramebuffers(1, f);
     p_glBindFramebuffer(PSXGL_FRAMEBUFFER, *f);
     p_glFramebufferTexture2D(PSXGL_FRAMEBUFFER, PSXGL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+}
+
+/* SMAA's AreaTex (RG8) / SearchTex (R8), row 0 first as the headers store
+ * them (the frame postfx_chain.c's SMAA passes work in), linear and clamped
+ * as SMAA asks. Made once per context. */
+static GLuint pfx_lut_tex(int from) {
+    GLuint *t = from == PFX_IN_SMAA_AREA ? &s_smaa_area_tex : &s_smaa_search_tex;
+    if (*t) return *t;
+    const int area = from == PFX_IN_SMAA_AREA;
+    glGenTextures(1, t);
+    glBindTexture(GL_TEXTURE_2D, *t);
+    GLint align = 4;
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &align);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    if (area)
+        glTexImage2D(GL_TEXTURE_2D, 0, 0x822B /*RG8*/, AREATEX_WIDTH, AREATEX_HEIGHT, 0,
+                     0x8227 /*RG*/, GL_UNSIGNED_BYTE, areaTexBytes);
+    else
+        glTexImage2D(GL_TEXTURE_2D, 0, 0x8229 /*R8*/, SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT, 0,
+                     0x1903 /*RED*/, GL_UNSIGNED_BYTE, searchTexBytes);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, align);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    return *t;
 }
 
 /* Window-sized mask from the presented surface's marks (fresh) or the last. */
@@ -526,6 +564,8 @@ static int pfx_stage_run(PfxStage *st, int generated, int lx, int ly, int lw, in
                 p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, 0);
                 p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, st->dfbo[i]);
                 p_glBlitFramebuffer(lx, ly, lx + lw, ly + lh, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+            } else if (ps->in[k].from == PFX_IN_SMAA_AREA || ps->in[k].from == PFX_IN_SMAA_SEARCH) {
+                (void)pfx_lut_tex(ps->in[k].from);
             }
         }
         /* Allocate/reset before sampling, including the final window pass.
@@ -541,6 +581,16 @@ static int pfx_stage_run(PfxStage *st, int generated, int lx, int ly, int lw, in
         }
         if (last) { p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0); glViewport(lx, ly, lw, lh); }
         else { p_glBindFramebuffer(PSXGL_FRAMEBUFFER, st->fbo[i]); glViewport(0, 0, w, h); }
+        if (ps->clear && !last) {
+            /* A pass that discards starts from zero, not the last frame. */
+            static const GLfloat zero[4] = { 0, 0, 0, 0 };
+            if (p_glClearBufferfv) p_glClearBufferfv(0x1800 /*GL_COLOR*/, 0, zero);
+            else {
+                GLfloat clear[4]; glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
+                glClearColor(0,0,0,0); glClear(GL_COLOR_BUFFER_BIT);
+                glClearColor(clear[0],clear[1],clear[2],clear[3]);
+            }
+        }
         const GLuint prog = st->prog[i];
         const PfxLocs *L = &st->loc[i];
         p_glUseProgram(prog);
@@ -550,7 +600,9 @@ static int pfx_stage_run(PfxStage *st, int generated, int lx, int ly, int lw, in
                            : from == PFX_IN_SOURCE_DOWN ? st->dtex[i]
                            : from == PFX_IN_MASK ? s_mask_tex
                            : from == PFX_IN_DEPTH ? s_depth_tex
-                           : from == PFX_IN_HISTORY ? st->htex[i] : st->tex[from];
+                           : from == PFX_IN_HISTORY ? st->htex[i]
+                           : (from == PFX_IN_SMAA_AREA || from == PFX_IN_SMAA_SEARCH) ? pfx_lut_tex(from)
+                           : st->tex[from];
             p_glActiveTexture(PSXGL_TEXTURE0 + (GLenum)k);
             glBindTexture(GL_TEXTURE_2D, t);
             p_glUniform1i(L->in[k], k);
@@ -648,7 +700,7 @@ static void postfx_present(int fresh, int with_aa, int lx, int ly, int lw, int l
     int mask_done = 0, mask_ok = 0, depth_done = 0, depth_ok = 0;
     for (int i = 0; i < PFX_NSTAGES; i++) {
         if (!pfx_stage_on(i)) continue;
-        if ((i == PFX_STAGE_AA || i == PFX_STAGE_HQ) && !with_aa) continue;
+        if (pfx_stage_is_aa(i) && !with_aa) continue;
         if (!pfx_stage_load(i)) continue;
         PfxStage *st = &s_pfx[i];
         if (st->chain.uses_mask) {
@@ -666,7 +718,7 @@ static void postfx_present(int fresh, int with_aa, int lx, int ly, int lw, int l
         }
         int reps = 1; double *sum = NULL; uint64_t *cnt = NULL;
 #ifndef PSX_NO_DEBUG_TOOLS
-        if (i == PFX_STAGE_AA || i == PFX_STAGE_HQ) {
+        if (pfx_stage_is_aa(i)) {
             if (s_paa_time < 0) {
                 const char *e = getenv("PSX_POST_AA_TIME");
                 s_paa_time = e ? atoi(e) : 0;
@@ -693,7 +745,7 @@ static void postfx_present(int fresh, int with_aa, int lx, int ly, int lw, int l
 #endif
         if (!ran) continue;
         if (i == PFX_STAGE_BLOOM) s_bloom_passes++;
-        if (i == PFX_STAGE_AA || i == PFX_STAGE_HQ) s_paa_passes++;
+        if (pfx_stage_is_aa(i)) s_paa_passes++;
     }
     s_mask_src_valid = 0; s_mask_ctr_valid = 0;
     pfx_state_restore(&saved);
@@ -711,6 +763,7 @@ static void postfx_release(void) {
         s_pfx[i].failed = 0;
     }
     s_mask_tex = s_mask_fbo = s_mask_prog = s_mask_map_prog = 0;
+    s_smaa_area_tex = s_smaa_search_tex = 0;
     memset(s_smask, 0, sizeof s_smask);
     s_depth_tex = s_depth_fbo = s_depth_map_prog = 0; s_depth_w = s_depth_h = 0; s_depth_ok = 0;
     memset(s_sdepth, 0, sizeof s_sdepth);

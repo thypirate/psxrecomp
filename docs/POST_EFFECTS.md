@@ -11,14 +11,15 @@ a fresh copy of the image:
 |---|---|---|
 | bloom | `[video] bloom = 0..2` (`PSX_BLOOM`) | built-in `bloom` |
 | user | `[video] post_shader = "<file>.pfx"` (`PSX_POST_SHADER`) | your preset |
-| AA | `[video] antialiasing_mode = "fxaa" \| "fxaa_hq"` | built-in `fxaa` / `fxaa_hq` |
+| AA | `[video] antialiasing_mode = "fxaa" \| "fxaa_hq" \| "smaa"` | built-in `fxaa` / `fxaa_hq` / `smaa` |
 
 They run on whichever thread presents (the render thread included), before
-hold-last capture, screenshots and the OSD. Smooth motion's generated frames
-run bloom and the user chain; AA stays on real frames, as before. Passes
-marked `generated reuse` (bloom's bright and blur passes) are not run again
-on generated frames: those reuse the last real frame's glow and mask and run
-only the rest (bloom's masked composite, over their own picture).
+hold-last capture, screenshots and the OSD. Every presented frame runs all
+three stages, Smooth motion's generated frames included, so in-between frames
+get the same AA as real ones (the presenter passes `with_aa = 1` for every
+path). Passes marked `generated reuse` (bloom's bright and blur passes) would
+reuse the last real frame's glow and mask on a frame presented without AA;
+no present path does that at the moment.
 
 `source` is a full-size copy of the image, made only when a pass that runs
 reads it; `source_down` is the image blitted straight to that pass's size.
@@ -33,10 +34,12 @@ touches.
 pfx 1                              # required first line
 pass <name>                        # the last pass writes the window
   shader <file.glsl|builtin:name>  # file paths resolve next to the preset
-  input <sampler> <source|source_down|mask|previous|<earlier pass>>
+  input <sampler> <source|source_down|mask|depth|history|smaa_area|smaa_search|previous|<earlier pass>>
   scale <f>                        # target size as a fraction of the game rect (default 1)
   format rgba8|rgba16f             # default rgba8
   filter linear|nearest            # how later passes sample this target
+  clear                            # zero the target before the pass draws (for a
+                                   # shader that discards; not the last pass)
   uniform <name> <f> [f [f [f]]]   # float .. vec4
   blend replace|screen             # last pass: write, or screen o + dst*(1-o)
                                    # onto the window (discard keeps dst exactly)
@@ -54,7 +57,11 @@ uniform sampler2D <sampler>;   // one per input
 ```
 
 Built-in shaders: `blur` (9-tap Gaussian along `u_dir`, in px), `fxaa`,
-`bloom_bright` and `bloom_composite`. The built-in presets are listed in
+`bloom_bright`, `bloom_composite` and SMAA's three passes, `smaa_edges`
+(input `u_tex`), `smaa_weights` (`u_edges`, `u_area`, `u_search`) and
+`smaa_blend` (`u_tex`, `u_blend`): the reference SMAA 1x shader
+(`runtime/third_party/smaa`, MIT) with the HIGH preset. `smaa_area` and
+`smaa_search` are its precomputed AreaTex and SearchTex. The built-in presets are listed in
 `runtime/src/postfx_chain.c`. A preset that fails to parse, or a pass that
 fails to compile, is logged and its stage skipped.
 

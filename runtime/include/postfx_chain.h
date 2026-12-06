@@ -9,15 +9,19 @@
  *   pfx 1                              # format version (required first)
  *   pass <name>                        # starts a pass; the last pass writes the window
  *     shader <file.glsl|builtin:name>  # fragment body (see below)
- *     input <sampler> <source|source_down|mask|depth|history|previous|<pass name>>
+ *     input <sampler> <source|source_down|mask|depth|history|smaa_area|smaa_search|previous|<pass name>>
  *                                      # depth: PGXP view depth sz (GTE screen z, R32F;
  *                                      # 0 where nothing 3D drew); history: this pass's
  *                                      # own target from the last real frame (not last pass)
  *                                      # source_down: the image scaled to this pass's
  *                                      # target (one bilinear blit, no full-size copy)
+ *                                      # smaa_area / smaa_search: SMAA's precomputed
+ *                                      # AreaTex (160x560 RG8) and SearchTex (64x16 R8)
  *     scale <f>                        # target size, fraction of the game rect (default 1)
  *     format rgba8|rgba16f             # target format (default rgba8)
  *     filter linear|nearest            # how later passes sample this target (default linear)
+ *     clear                            # zero the target before the pass draws (for a
+ *                                      # shader that discards; not the last pass)
  *     uniform <name> <f> [f [f [f]]]   # float, vec2, vec3 or vec4
  *     blend replace|screen             # how the window pass lands (default replace):
  *                                      # screen = o + dst * (1 - o); discard leaves dst
@@ -43,7 +47,7 @@ extern "C" {
 enum { PFX_MAX_PASSES = 16, PFX_MAX_INPUTS = 4, PFX_MAX_UNIFORMS = 8, PFX_NAME = 32 };
 /* Input sources; a value >= 0 is an earlier pass's index. */
 enum { PFX_IN_SOURCE = -1, PFX_IN_MASK = -2, PFX_IN_SOURCE_DOWN = -3, PFX_IN_DEPTH = -4,
-       PFX_IN_HISTORY = -5 };
+       PFX_IN_HISTORY = -5, PFX_IN_SMAA_AREA = -6, PFX_IN_SMAA_SEARCH = -7 };
 enum { PFX_BLEND_REPLACE = 0, PFX_BLEND_SCREEN = 1 };
 enum { PFX_FMT_RGBA8 = 0, PFX_FMT_RGBA16F = 1 };
 
@@ -65,6 +69,7 @@ typedef struct {
     int        format, nearest;
     int        reuse_generated;      /* generated frames reuse the last real frame's target */
     int        blend;                /* PFX_BLEND_*: the window pass only */
+    int        clear;                /* zero the target before drawing */
     int        ninputs, nuniforms;
     PfxInput   in[PFX_MAX_INPUTS];
     PfxUniform u[PFX_MAX_UNIFORMS];
@@ -88,10 +93,10 @@ int  pfx_chain_parse(const char *text, const char *name, PfxShaderLoader load, v
                      PfxChain *out, char *err, int errlen);
 /* Load a preset file; shader files resolve relative to its directory. */
 int  pfx_chain_load_file(const char *path, PfxChain *out, char *err, int errlen);
-/* A built-in preset ("bloom", "fxaa", "fxaa_hq"); 0 if unknown. */
+/* A built-in preset ("bloom", "fxaa", "fxaa_hq", "smaa"); 0 if unknown. */
 int  pfx_chain_builtin(const char *name, PfxChain *out, char *err, int errlen);
-/* A built-in shader body by name, or NULL. */
-const char *pfx_builtin_shader(const char *name);
+/* A built-in shader body by name (malloc'd; the caller frees it), or NULL. */
+char *pfx_builtin_shader(const char *name);
 /* Set every pass's uniform `name` (count values); returns how many were set. */
 int  pfx_chain_set_uniform(PfxChain *c, const char *name, int count, const float *v);
 void pfx_chain_free(PfxChain *c);

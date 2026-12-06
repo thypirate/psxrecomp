@@ -963,8 +963,9 @@ static RuntimeConfig parse_runtime_block(const toml::value& cfg, const fs::path&
             if (mode == "off")          rt.video_antialiasing_mode = 0;
             else if (mode == "fxaa")    rt.video_antialiasing_mode = 1;
             else if (mode == "fxaa_hq") rt.video_antialiasing_mode = 2;
+            else if (mode == "smaa")    rt.video_antialiasing_mode = 3;
             else throw std::runtime_error(fmt::format(
-                "[video] antialiasing_mode must be \"off\", \"fxaa\" or \"fxaa_hq\": {}", mode));
+                "[video] antialiasing_mode must be \"off\", \"fxaa\", \"fxaa_hq\" or \"smaa\": {}", mode));
         }
         // bloom: opt-in glow (OpenGL), 0.0 (off, default) .. 2.0.
         if (video.contains("bloom")) {

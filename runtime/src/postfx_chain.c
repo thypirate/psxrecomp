@@ -98,16 +98,69 @@ static const char BLOOM_COMPOSITE_FS[] =
     "  o = vec4(clamp(textureLod(u_bloom, v_uv, 0.0).rgb * u_strength, 0.0, 1.0), 0.0);\n"
     "}\n";
 
-static const struct { const char *name, *body; } k_shaders[] = {
-    { "fxaa", FXAA_FS },
-    { "bloom_bright", BLOOM_BRIGHT_FS },
-    { "blur", BLUR_FS },
-    { "bloom_composite", BLOOM_COMPOSITE_FS },
+/* SMAA 1x ([video] antialiasing_mode "smaa"): the reference shader by Jorge
+ * Jimenez et al. (runtime/third_party/smaa, MIT), compiled unchanged in its
+ * GLSL 3 mode with the HIGH preset; below are its three passes' entry points,
+ * called as the reference's own wrappers call them. The vertex-stage offsets
+ * are computed per fragment (PRESENT_VS is shared by every pass).
+ *
+ * Orientation: v_uv runs bottom-up like the window and SMAA takes it as its
+ * top-down texcoord, so it filters the vertically mirrored image and writes
+ * the result back mirrored again. Everything it reads (the image, its own
+ * targets, AreaTex and SearchTex uploaded row 0 first) is in that same frame,
+ * so the algorithm runs exactly as written; only which vertical neighbour of
+ * a pixel counts as "top" is swapped. */
+#include "../third_party/smaa/smaa_hlsl.inc"
+static const char SMAA_PRELUDE[] =
+    "#define SMAA_GLSL_3\n"
+    "#define SMAA_PRESET_HIGH\n"
+    "#define SMAA_RT_METRICS vec4(u_rcp, u_size)\n"
+    "#define SMAA_AREATEX_SELECT(s) s.rg\n"
+    "#define SMAA_SEARCHTEX_SELECT(s) s.r\n";
+/* 1: luma edges. It discards pixels without an edge: the pass clears. */
+static const char SMAA_EDGES_FS[] =
+    "void main(){\n"
+    "  vec4 off[3]; SMAAEdgeDetectionVS(v_uv, off);\n"
+    "  o = vec4(SMAALumaEdgeDetectionPS(v_uv, off, u_tex), 0.0, 0.0);\n"
+    "}\n";
+/* 2: blending weights from the edges, AreaTex and SearchTex (1x: no
+ * subsample indices). */
+static const char SMAA_WEIGHTS_FS[] =
+    "void main(){\n"
+    "  vec2 pix; vec4 off[3]; SMAABlendingWeightCalculationVS(v_uv, pix, off);\n"
+    "  o = SMAABlendingWeightCalculationPS(v_uv, pix, off, u_edges, u_area, u_search, vec4(0.0));\n"
+    "}\n";
+/* 3: neighbourhood blending of the image by those weights. */
+static const char SMAA_BLEND_FS[] =
+    "void main(){\n"
+    "  vec4 off; SMAANeighborhoodBlendingVS(v_uv, off);\n"
+    "  o = vec4(SMAANeighborhoodBlendingPS(v_uv, off, u_tex, u_blend).rgb, 1.0);\n"
+    "}\n";
+
+/* smaa: the body follows SMAA_PRELUDE and the SMAA shader. */
+static const struct { const char *name, *body; int smaa; } k_shaders[] = {
+    { "fxaa", FXAA_FS, 0 },
+    { "bloom_bright", BLOOM_BRIGHT_FS, 0 },
+    { "blur", BLUR_FS, 0 },
+    { "bloom_composite", BLOOM_COMPOSITE_FS, 0 },
+    { "smaa_edges", SMAA_EDGES_FS, 1 },
+    { "smaa_weights", SMAA_WEIGHTS_FS, 1 },
+    { "smaa_blend", SMAA_BLEND_FS, 1 },
 };
 
-const char *pfx_builtin_shader(const char *name) {
-    for (size_t i = 0; i < sizeof k_shaders / sizeof k_shaders[0]; i++)
-        if (!strcmp(k_shaders[i].name, name)) return k_shaders[i].body;
+char *pfx_builtin_shader(const char *name) {
+    for (size_t i = 0; i < sizeof k_shaders / sizeof k_shaders[0]; i++) {
+        if (strcmp(k_shaders[i].name, name)) continue;
+        const size_t n0 = k_shaders[i].smaa ? sizeof SMAA_PRELUDE - 1 : 0;
+        const size_t n1 = k_shaders[i].smaa ? sizeof PFX_SMAA_HLSL - 1 : 0;
+        const size_t n2 = strlen(k_shaders[i].body);
+        char *s = (char *)malloc(n0 + n1 + n2 + 1);
+        if (!s) return NULL;
+        if (n0) memcpy(s, SMAA_PRELUDE, n0);
+        if (n1) memcpy(s + n0, PFX_SMAA_HLSL, n1);
+        memcpy(s + n0 + n1, k_shaders[i].body, n2 + 1);
+        return s;
+    }
     return NULL;
 }
 
@@ -144,12 +197,20 @@ static const char FXAA_PFX[] =
     "pfx 1\npass fxaa\n  shader builtin:fxaa\n  input u_tex source\n  uniform u_quality 0\n";
 static const char FXAA_HQ_PFX[] =
     "pfx 1\npass fxaa\n  shader builtin:fxaa\n  input u_tex source\n  uniform u_quality 1\n";
+/* SMAA 1x: edges and weights at the game rect's size, in linear-filtered
+ * rgba8 (the searches read two edges per bilinear fetch), then the window. */
+static const char SMAA_PFX[] =
+    "pfx 1\n"
+    "pass edges\n  shader builtin:smaa_edges\n  input u_tex source\n  clear\n"
+    "pass weights\n  shader builtin:smaa_weights\n  input u_edges edges\n"
+    "  input u_area smaa_area\n  input u_search smaa_search\n"
+    "pass blend\n  shader builtin:smaa_blend\n  input u_tex source\n  input u_blend weights\n";
 
 static char *pfx_builtin_only(const char *arg, void *user, char *err, int errlen) {
     (void)user;
     if (strncmp(arg, "builtin:", 8) == 0) {
-        const char *b = pfx_builtin_shader(arg + 8);
-        if (b) return strdup(b);
+        char *b = pfx_builtin_shader(arg + 8);
+        if (b) return b;
         snprintf(err, (size_t)errlen, "unknown built-in shader '%s'", arg + 8);
         return NULL;
     }
@@ -160,7 +221,8 @@ static char *pfx_builtin_only(const char *arg, void *user, char *err, int errlen
 int pfx_chain_builtin(const char *name, PfxChain *out, char *err, int errlen) {
     const char *text = !strcmp(name, "bloom") ? BLOOM_PFX
                      : !strcmp(name, "fxaa") ? FXAA_PFX
-                     : !strcmp(name, "fxaa_hq") ? FXAA_HQ_PFX : NULL;
+                     : !strcmp(name, "fxaa_hq") ? FXAA_HQ_PFX
+                     : !strcmp(name, "smaa") ? SMAA_PFX : NULL;
     if (!text) { snprintf(err, (size_t)errlen, "unknown preset '%s'", name); return 0; }
     return pfx_chain_parse(text, name, pfx_builtin_only, NULL, out, err, errlen);
 }
@@ -240,13 +302,15 @@ int pfx_chain_parse(const char *text, const char *name, PfxShaderLoader load, vo
             else if (!strcmp(f, "mask")) { from = PFX_IN_MASK; out->uses_mask = 1; }
             else if (!strcmp(f, "depth")) { from = PFX_IN_DEPTH; out->uses_depth = 1; }
             else if (!strcmp(f, "history")) from = PFX_IN_HISTORY;
+            else if (!strcmp(f, "smaa_area")) from = PFX_IN_SMAA_AREA;
+            else if (!strcmp(f, "smaa_search")) from = PFX_IN_SMAA_SEARCH;
             else if (!strcmp(f, "previous")) {
                 if (self == 0) { pfx_chain_free(out); return pfx_fail(err, errlen, line, "the first pass has no previous"); }
                 from = self - 1;
             } else {
                 from = -100;
                 for (int i = 0; i < self; i++) if (!strcmp(out->pass[i].name, f)) from = i;
-                if (from == -100) { pfx_chain_free(out); return pfx_fail(err, errlen, line, "unknown input '%s' (source, mask, depth, history, previous or an earlier pass)", f); }
+                if (from == -100) { pfx_chain_free(out); return pfx_fail(err, errlen, line, "unknown input '%s' (source, mask, depth, history, smaa_area, smaa_search, previous or an earlier pass)", f); }
             }
             snprintf(cur->in[cur->ninputs].sampler, PFX_NAME, "%s", s);
             cur->in[cur->ninputs++].from = from;
@@ -270,6 +334,8 @@ int pfx_chain_parse(const char *text, const char *name, PfxShaderLoader load, vo
             if (!strcmp(v, "replace")) cur->blend = PFX_BLEND_REPLACE;
             else if (!strcmp(v, "screen")) cur->blend = PFX_BLEND_SCREEN;
             else { pfx_chain_free(out); return pfx_fail(err, errlen, line, "blend must be replace or screen"); }
+        } else if (!strcmp(kw, "clear")) {
+            cur->clear = 1;
         } else if (!strcmp(kw, "generated")) {
             char v[16]; pfx_word(&q, v, sizeof v);
             if (!strcmp(v, "reuse")) cur->reuse_generated = 1;
@@ -300,6 +366,7 @@ int pfx_chain_parse(const char *text, const char *name, PfxShaderLoader load, vo
     /* The window pass draws over the game rect at its own size, every time. */
     out->pass[out->npasses - 1].scale = 1.0f;
     out->pass[out->npasses - 1].reuse_generated = 0;
+    out->pass[out->npasses - 1].clear = 0;            /* the window keeps its picture */
     for (int i = 0; i < out->npasses - 1; i++)
         if (out->pass[i].blend != PFX_BLEND_REPLACE) {
             snprintf(err, (size_t)errlen, "pass '%s': only the last pass may blend", out->pass[i].name);

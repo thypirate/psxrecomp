@@ -957,7 +957,7 @@ Both are opt-in and change nothing unless set.
 ```toml
 [video]
 supersample = 1.5               # 1.0..4.0, default 1.0
-antialiasing_mode = "fxaa"      # off (default) | fxaa | fxaa_hq
+antialiasing_mode = "fxaa"      # off (default) | fxaa | fxaa_hq | smaa
 ```
 
 `supersample` multiplies the target of a line preset or Match display before
@@ -991,7 +991,12 @@ pixels, so guest VRAM, readbacks, render passes and the Smooth motion sources
 are untouched; the bezel and OSD stay sharp; 24-bit FMV frames are not
 filtered. The PS1 HUD is part of the same image and is filtered too. `fxaa` is one copy and one full-screen pass (on an M4, at most 0.4 /
 0.7 / 1.5 ms at 1080p / 1440p / 4K, fence-timed with the copy); `fxaa_hq` lowers the contrast threshold and searches further along
-long edges. `PSX_AA_MODE=off|fxaa|fxaa_hq` overrides it for one run and the
+long edges. `smaa` is the reference SMAA 1x (Jimenez et al., MIT; HIGH preset): luma edge
+detection, blending weights from its precomputed area and search textures, and neighbourhood
+blending, one copy and three passes. It follows each edge's shape and also smooths long, shallow
+steps that `fxaa_hq` leaves (Syphon Filter 3, Tokyo, 2560x1440 on an RX 6800: 0.27 ms against
+0.18 ms for `fxaa_hq` and 0.16 ms for `fxaa`, fence-timed with the copy; wall textures untouched
+by all three). `PSX_AA_MODE=off|fxaa|fxaa_hq|smaa` overrides it for one run and the
 `post_aa` TCP command switches it live. The older boolean `antialiasing` key is
 unrelated: it is the linear present filter, the title's baseline for the
 player's Image filtering / Smooth scaling setting.

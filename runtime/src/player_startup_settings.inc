@@ -18,7 +18,7 @@ static void apply_extra_player_settings(const PSXRecompV4::UserSettings& prefs,
         if (found==prefs.extra_player_settings.end() || !PSXRecompV4::player_setting_valid(spec,found->second)) continue;
         const auto& value=found->second;
         (void)psx_host_enh_player_set(id.c_str(),value.c_str());
-        if (id=="video.antialiasing_mode") { g_video_post_aa=value=="off" ? 0 : value=="fxaa" ? 1 : 2; }
+        if (id=="video.antialiasing_mode") { g_video_post_aa=value=="off" ? 0 : value=="fxaa" ? 1 : value=="smaa" ? 3 : 2; }
         if (id=="video.bloom") { g_video_bloom=static_cast<decltype(g_video_bloom)>(std::strtod(value.c_str(),nullptr)); }
         if (id=="video.post_shader") { g_video_post_shader=value; }
         /* Resolution preferences replace the title baseline the player's
@@ -57,7 +57,7 @@ static void apply_extra_player_settings(const PSXRecompV4::UserSettings& prefs,
 static std::map<std::string,std::string> player_settings_baseline(bool fast_boot,bool bios_hle,
         bool keep_intro,int audio_buffer,const std::filesystem::path& memcard_dir) {
     std::map<std::string,std::string> values;
-    values["video.antialiasing_mode"]=g_video_post_aa==0 ? "off" : g_video_post_aa==1 ? "fxaa" : "fxaa_hq";
+    values["video.antialiasing_mode"]=g_video_post_aa==0 ? "off" : g_video_post_aa==1 ? "fxaa" : g_video_post_aa==3 ? "smaa" : "fxaa_hq";
     values["video.bloom"]=player_setting_text(g_video_bloom);
     values["video.post_shader"]=g_video_post_shader;
     values["video.supersample"]=player_setting_text(g_video_ss_milli/1000.0);
