@@ -23,9 +23,11 @@ static void check(bool value, const char* message) {
     }
 }
 
+// Binary: the fixtures author exact bytes (a text-mode stream on Windows would
+// write every LF as CR LF, so "abc" CR LF reached the reader as CR CR LF).
 static void write_text(const fs::path& path, const std::string& text) {
     fs::create_directories(path.parent_path());
-    std::ofstream out(path);
+    std::ofstream out(path, std::ios::binary);
     out << text;
 }
 

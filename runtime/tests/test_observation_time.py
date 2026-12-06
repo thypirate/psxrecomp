@@ -82,7 +82,9 @@ def main():
             # The actual descriptor and edge bodies are extracted unchanged.
             'static int s_in_shadow, s_suppress_irq, s_irq_suppress_cdrom_only, s_irq_defer_cdrom;\n'
             'static uint32_t s_irq_budget_cycles, s_irq_ratelimit;\n'
-            'static void (*g_overlay_flush_pending_cycles)(void);\n'
+            # g_overlay_flush_pending_cycles is declared extern by
+            # psx_block_edge.h; overlay_flush_hook.c below stands in for the
+            # loader's one definition (this probe is included by every unit).
             'static int overlay_unit_irq_defer_enabled(void) { return 0; }\n'+
             # Delivery remains the existing fixture's observation seam. This
             # counter only establishes that fallback returns to that boundary.
@@ -93,6 +95,8 @@ def main():
             callback('overlay_observation_fallback')+'\n'+
             callback('overlay_note_skipped_edge')+'\n'+
             callback('overlay_observation_view')+'\n#endif\n')
+        flush_hook = temp/'overlay_flush_hook.c'
+        flush_hook.write_text('void (*g_overlay_flush_pending_cycles)(void);\n')
         if not args.clock_only:
             probe = temp/'edge_probe.c'
             probe.write_text('#include "cpu_state.h"\nvoid emitted_common_edge(CPUState *cpu, uint32_t pc) { PSX_BLOCK_EDGE(cpu, pc); }\n')
@@ -111,11 +115,12 @@ def main():
             for native in [False, True]:
                 exe = temp/f'clock-{opt}-{int(native)}.exe'
                 defs = ['-DPSX_OBSERVATION_TIME=1'] if native else []
+                hook = [str(flush_hook)] if native else []
                 run([args.cc, '-std=c11', '-O'+opt, '-DPSX_NO_DEBUG_TOOLS',
                      '-DPSX_TEST_OVERLAY_CHARGE=1', '-include', str(overlay_charge),
                      '-I'+str(inc), '-I'+str(temp), *defs,
                      str(root/'runtime/tests/test_psx_cycle_event_boundaries.c'),
-                     str(root/'runtime/src/psx_cycles.c'), '-o', str(exe)])
+                     str(root/'runtime/src/psx_cycles.c'), *hook, '-o', str(exe)])
                 run([str(exe)])
         # Reuse the clock fixture with actual root counters for the affected
         # on-demand vs conservative elapsed-time/IRQ differential.
