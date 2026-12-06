@@ -88,15 +88,20 @@ static void test_pass_only_tags_and_phase(void) {
      * GPU restore. render_pass_abort_test covers the watchdog control flow
      * separately with a mocked GPU/presenter. */
     start_scene();
+    /* The legacy phase-backdrop opt-in is title configuration: it keeps the
+     * wide composite on its own (42ddce61) and is not pass state. The latch a
+     * pass may set and must roll back is ws_background_tags_used. */
     ws_nw_phase_backdrop = 1;
     ws_bg_phase_note(0x28u);
     assert(psx_ws_prim_in_backdrop() == 1);
-    assert(!gpu_ws_background_requires_full_composite());
+    assert(!ws_background_tags_used);
+    assert(gpu_ws_background_requires_full_composite());
     assert(gpu_pass_checkpoint_save());
     gpu_ws_tag_background_prim(command_addr - 4u);
     gpu_ws_tag_hud_prim(command_addr - 4u, 1);
     gpu_ws_tag_world_primitive(command_addr - 4u, 1);
     ws_bg_phase_note(0x30u);
+    assert(ws_background_tags_used);
     assert(gpu_ws_background_requires_full_composite());
     gpu_pass_checkpoint_restore();
     packet_to_ram(canonical, 5);
@@ -104,7 +109,13 @@ static void test_pass_only_tags_and_phase(void) {
     assert(!ws_nw_explicit_background());
     assert(!ws_nw_explicit_hud_delta(NULL));
     assert(!gpu_ws_background_stretch_active());
+    assert(!ws_background_tags_used);
+    assert(ws_nw_phase_backdrop == 1);
+    assert(gpu_ws_background_requires_full_composite());
+    /* Without the opt-in only the (rolled-back) tag latch could require it. */
+    ws_nw_phase_backdrop = 0;
     assert(!gpu_ws_background_requires_full_composite());
+    ws_nw_phase_backdrop = 1;
     assert(!ws_tagged_world_primitive());
     assert(psx_ws_prim_in_backdrop() == 1); /* Original early-backdrop phase. */
 }

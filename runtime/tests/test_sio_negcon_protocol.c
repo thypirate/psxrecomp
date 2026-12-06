@@ -13,6 +13,13 @@ uint32_t sio_snapshot_bytes(void);
 void sio_snapshot_write(uint8_t *p);
 int sio_snapshot_read(const uint8_t *p, uint32_t len);
 
+/* The snapshot ends with the native-peripheral section (sio.c
+ * sio_snap_emit_peripherals): per pad the device kind, mouse buttons, 6 GunCon
+ * bytes, then mouse pressed (u8), two press cycles (u64) and two motion axes
+ * (i16); then pad_response[8..PAD_RESPONSE_MAX=34). Snapshots written before
+ * that section end right after the pad-mode section. */
+#define SIO_PERIPHERAL_SNAPSHOT_BYTES (29u * PSX_MAX_PLAYERS + 26u)
+
 uint32_t i_stat = 0;
 uint32_t i_mask = 0;
 uint32_t g_debug_current_func_addr = 0;
@@ -300,9 +307,12 @@ static void snapshot_pad_mode(void) {
     sio_request_pad_type(0, SIO_PAD_DIGITAL);
     EXPECT("snap.restore.lock.holds", 0xE3, poll(0, d));
 
-    EXPECT("snap.legacy.restore", 1, sio_snapshot_read(snap, len - mode_bytes));
+    /* Pre-pad-mode snapshots also predate the peripheral section. */
+    EXPECT("snap.legacy.restore", 1,
+           sio_snapshot_read(snap, len - SIO_PERIPHERAL_SNAPSHOT_BYTES - mode_bytes));
     EXPECT("snap.legacy.unlocked", 0, sio_get_pad_mode_locked(0));
     EXPECT("snap.bad.len", 0, sio_snapshot_read(snap, len - 1));
+    EXPECT("snap.bad.len.mode_only", 0, sio_snapshot_read(snap, len - mode_bytes));
     free(snap);
 }
 

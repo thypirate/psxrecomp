@@ -10,6 +10,14 @@
 uint32_t sio_snapshot_bytes(void);
 void sio_snapshot_write(uint8_t *p);
 int sio_snapshot_read(const uint8_t *p, uint32_t len);
+int sio_snapshot_validate(const uint8_t *p, uint32_t len);
+
+/* The snapshot ends with the native-peripheral section (sio.c
+ * sio_snap_emit_peripherals): per pad the device kind, mouse buttons, 6 GunCon
+ * bytes, then mouse pressed (u8), two press cycles (u64) and two motion axes
+ * (i16); then pad_response[8..PAD_RESPONSE_MAX=34). Snapshots written before
+ * that section end right after the pad-mode section. */
+#define SIO_PERIPHERAL_SNAPSHOT_BYTES (29u * PSX_MAX_PLAYERS + 26u)
 
 uint32_t i_stat = 0;
 uint32_t i_mask = 0;
@@ -221,13 +229,16 @@ int main(void) {
     (void)xchg(0, 0x00);
 
     const uint32_t snapshot_len = sio_snapshot_bytes();
-    /* JogCon steering[0] sits before steering[1..], the motor bytes and the
-     * trailing pad-mode section (lock + device per pad). */
-    const uint32_t steering_at = snapshot_len - 2u * PSX_MAX_PLAYERS -
+    /* JogCon steering[0] sits before steering[1..], the motor bytes, the
+     * pad-mode section (lock + device per pad) and the peripheral section. */
+    const uint32_t pre_peripheral_len = snapshot_len - SIO_PERIPHERAL_SNAPSHOT_BYTES;
+    const uint32_t steering_at = pre_peripheral_len - 2u * PSX_MAX_PLAYERS -
                                  2u * PSX_MAX_PLAYERS;
     uint8_t *snapshot = (uint8_t *)malloc(snapshot_len);
     if (!snapshot) return 1;
     sio_snapshot_write(snapshot);
+    EXPECT("snapshot.pre_peripheral.len", 1,
+           sio_snapshot_validate(snapshot, pre_peripheral_len));
     EXPECT("snapshot.steering.field", 0x80, snapshot[steering_at]);
 
     sio_set_pad_sticks(0, 0xFF, 0x80, 0x80, 0x80);

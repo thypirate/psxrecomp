@@ -127,10 +127,13 @@ int main(void)
     CHECK(got.analog == 1u, "held analog");
     CHECK(got.is_predicted, "hold-last predicted");
 
-    /* Idle invent ignores prior hold (MotK menu path). */
+    /* Idle invent ignores prior hold (MotK menu path): buttons released and
+     * axes centred, but the seat keeps its device type (recomp-net 0470f39:
+     * a digital fill flipped an analog seat for one replayed tick). */
     CHECK(netplay_ih_invent_idle(&h, 1, 13, &got), "invent idle");
     CHECK(got.is_predicted && got.buttons == 0xFFFFu, "idle buttons");
-    CHECK(got.stick_x == 0 && got.stick_y == 0 && got.analog == 0u, "idle sticks");
+    CHECK(got.stick_x == 0 && got.stick_y == 0, "idle sticks");
+    CHECK(got.analog == 1u, "idle keeps the seat's device type");
     CHECK(h.invent_count == 3u, "invent count after idle");
 
     /* Promote replaces predicted (tick 13 idle row). */

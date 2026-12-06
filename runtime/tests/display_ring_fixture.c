@@ -29,6 +29,9 @@ static int gl_renderer_fbo_peek_deferred(int x,int y,int w,int h,uint16_t *p) {
     return 1;
 }
 static void gl_renderer_render_thread_sync(const char *s) { check(!strcmp(s,"display_ring")); ++sync_calls; }
+/* The default ring skips capture while the GL render thread owns VRAM. */
+static int render_thread_active;
+static int gl_renderer_render_thread_active(void) { return render_thread_active; }
 static int json_get_int(const char *j,const char *key,int fallback) { (void)j;(void)fallback;check(!strcmp(key,"frame"));return requested_frame; }
 static int json_get_str(const char *j,const char *key,char *p,size_t n) { (void)j;check(!strcmp(key,"path"));snprintf(p,n,"ring-fixture-output.bin");return 1; }
 static void send_err(int id,const char *message) { (void)id;snprintf(response,sizeof(response),"%s",message);++errors; }
@@ -76,7 +79,11 @@ int main(void) {
     /* Reuse of a slot must refuse an old frame, including after disabled capture. */
     s_frame_count=65;disp_ring_capture();requested_frame=1;handle_display_ring_get(1,"");check(errors==2);
     current.disabled=1;s_frame_count=66;disp_ring_capture();requested_frame=2;handle_display_ring_get(1,"");check(errors==3);
-    check(sync_calls==6);free(s_disp_ring_px);
+    /* With the render thread active, default capture (no PSX_DISPLAY_RING)
+     * leaves the ring untouched: frame 3 stays served. */
+    render_thread_active=1;s_frame_count=67;current.disabled=0;disp_ring_capture();render_thread_active=0;
+    requested_frame=3;handle_display_ring_get(1,"");check(encoded==4 && errors==3);
+    check(sync_calls==7);free(s_disp_ring_px);
     printf("display ring: %u checks, %d failures; full historical480i/depth24, CPU/FBO ownership, stale-frame refusal\n",checks,failures);
     return failures?1:0;
 }
