@@ -34,7 +34,17 @@ assert RENDERER.count("!psx_present_vsync_owns_cadence() &&") == skips, (
 # The OSD query goes through ov_needs_present(), which is host_osd_needs_present()
 # except when the render thread replays a present recorded with its own copy
 # of the overlay state (docs/RENDER_THREAD.md).
-assert RENDERER.count("!ov_needs_present() &&") == skips
+# ov_needs_present() also gates arming the presentation display after a
+# full present, so check the skip conditions themselves: each is the
+# `if (` that leads to its s_probe_skip++.
+pos = 0
+for _ in range(skips):
+    site = RENDERER.index("s_probe_skip++;", pos)
+    condition = RENDERER[RENDERER.rindex("if (", 0, site):site]
+    for gate in ("!ov_needs_present() &&", "!psx_present_vsync_owns_cadence() &&",
+                 "!gl_renderer_interpolation_owns_cadence()) {"):
+        assert gate in condition, "a present-skip site lost its gate: " + gate
+    pos = site + 1
 assert ": host_osd_needs_present();" in RENDERER
 assert RENDERER.count("!gl_renderer_interpolation_owns_cadence()) {") == skips
 

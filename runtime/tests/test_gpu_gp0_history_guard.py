@@ -19,6 +19,8 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 GPU_C = ROOT / "runtime" / "src" / "gpu.c"
 GPU_TIMELINE_C = ROOT / "runtime" / "src" / "gpu_timeline.c"
+# The real video-timing owner: GPUSTAT's interlace field reads its vblank length.
+VIDEO_TIMING_C = ROOT / "runtime" / "src" / "psx_video_timing.c"
 DEFAULT_GCC = pathlib.Path(r"C:\msys64\mingw64\bin\gcc.exe")
 
 DRIVER_C = r"""
@@ -233,7 +235,6 @@ uint32_t g_psx_ram_size = 0x00200000u;
 uint32_t g_psx_ram_mask = 0x001FFFFFu;
 int gte_nclip_zero_positive(int32_t mac0, uint32_t pc)
 { (void)mac0; (void)pc; return 0; }
-void psx_video_timing_set_pal(int pal) { (void)pal; }
 GrBackend gr_backend(void) { return GR_BACKEND_SOFTWARE; }
 int gl_renderer_texture_banks_supported(void) { return 0; }
 int gl_renderer_select_texture_bank(uint16_t id) { return id == 0; }
@@ -314,6 +315,18 @@ void gl_renderer_fg_source(const uint32_t id[3], const int32_t pc[9], const int3
     const int32_t x[3], const int32_t y[3])
 { (void)id; (void)pc; (void)h; (void)x; (void)y; abort(); }
 void gte_fg_source_set(int enabled) { if (enabled) abort(); }
+/* Native-wide near clipping and title-marked expand/selective depth need the
+ * OpenGL backend and a title switch: never reached by this software fixture. */
+int gl_renderer_projective_supported_any_target(void) { abort(); }
+void gl_renderer_set_pgxp_depth_selective(int on) { if (on) abort(); }
+int pgxp_word_marked_expand(uint32_t addr, uint32_t packed)
+{ (void)addr; (void)packed; abort(); }
+int pgxp_word_marked_depth(uint32_t addr, uint32_t packed)
+{ (void)addr; (void)packed; abort(); }
+/* The software backend has no display-mode hand-over hook. */
+void gr_display_mode_changed(void) {}
+/* GPUSTAT bit 31 reads the beam phase: the fixture sits at the vblank start. */
+uint32_t interrupts_get_cycles_since_vblank(void) { return 0; }
 int gte_fg_source_enabled(void) { return 0; }
 void pgxp_set_enabled(int enabled) { (void)enabled; }
 int pgxp_get_gte_sxy_checked(uint32_t slot, uint32_t packed, int require_valid,
@@ -340,8 +353,8 @@ void event_ring_record_aux(uint16_t kind, uint8_t detail, uint32_t aux)
 int psx_get_in_exception(void) { return 0; }
 int psx_netplay_active(void) { return 0; }
 int sio_hold_present_for_card(void) { return 0; }
-uint32_t psx_compiled_irq_resume_pc = 0;
-uint32_t psx_last_irq_check_pc = 0;
+uint32_t psx_compiled_irq_resume_pc(void) { return 0; }
+uint32_t psx_last_irq_check_pc(void) { return 0; }
 uint32_t psx_netplay_rb_sticky_bb_pc = 0;
 void mod_runtime_on_vblank(void) {}
 void sio_ape_card_unstick_pump(void) {}
@@ -527,6 +540,7 @@ def build(cc: str, work: pathlib.Path, name: str, prod: bool) -> pathlib.Path:
         str(work / "driver.c"),
         str(GPU_C),
         str(GPU_TIMELINE_C),
+        str(VIDEO_TIMING_C),
         str(work / "stubs.c"),
     ])
     if platform.system() == "Darwin":

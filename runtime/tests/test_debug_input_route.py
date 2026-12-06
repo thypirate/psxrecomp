@@ -4,6 +4,7 @@ Extract the unchanged function bodies from debug_server.c; stub only JSON and
 responses. Live game qualification must additionally check native pad input.
 """
 import argparse
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -26,7 +27,9 @@ def main():
     source = (runtime / 'src/debug_server.c').read_text(encoding='utf-8')
     frontend = (runtime / 'src/main.cpp').read_text(encoding='utf-8')
     vblank = frontend[frontend.index('static NetplayVblankEpilogue sdl_vblank_present_body(void) {'):]
-    poll_start = vblank.index('#ifndef PSX_NO_DEBUG_TOOLS\n    debug_server_set_fmv_quiet')
+    # The FMV quiet window is set in both builds, right before the pause/poll
+    # boundary; the input poll ends where the wall-time stamp begins.
+    poll_start = vblank.index('    debug_server_set_fmv_quiet(mdec_recently_active(2));')
     poll_end = vblank.index('    /* Always-on wall-time stamp', poll_start)
     input_poll = vblank[poll_start:poll_end]
     declarations = source.split('#define INPUT_ROUTE_MAX_STEPS', 1)[1].split(
@@ -38,6 +41,10 @@ def main():
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <stdbool.h>
+/* The anchor-relative file schedule is header-only: link the real one. */
+#include "input_schedule.h"
+static uint32_t s_cyc_watch_hits;
 #define PSX_BSS
 static uint64_t s_frame_count;
 typedef struct { unsigned unused; } PsxFrameFingerprint;
@@ -55,9 +62,17 @@ static uint16_t s_host_buttons;
 static char response[512];
 static unsigned poll_calls, record_calls, watch_calls;
 static void debug_server_poll(void){++poll_calls;}
+static unsigned display_calls, history_calls, fmv_calls;
+static int mdec_recently_active(unsigned frames){(void)frames;return 0;}
+static void debug_server_set_fmv_quiet(int quiet){(void)quiet;++fmv_calls;}
+static void debug_server_record_display_frame(void){++display_calls;}
+static void debug_server_history_frame(void){++history_calls;}
+#define PSX_HEADROOM_RECORD_FRAME() ((void)0)
+/* Unattended capture (psx_capture.h) replaces TCP input for its frames. */
+static int capture_requested, capture_p1=-1, capture_p2=-1;
+static int psx_capture_requested(void){return capture_requested;}
+static int psx_capture_input(int *p1,int *p2){*p1=capture_p1;*p2=capture_p2;return 1;}
 #ifndef PSX_NO_DEBUG_TOOLS
-static int mdec_recently_active(int frames){(void)frames;return 0;}
-static void debug_server_set_fmv_quiet(int quiet){(void)quiet;}
 static void debug_server_wait_if_paused(void){}
 static void debug_server_record_frame(void){++record_calls;++s_frame_count;}
 static void debug_server_check_watchpoints(void){++watch_calls;}
@@ -160,17 +175,39 @@ int main(void){
     vblank_input_poll(&p1,&p2);assert(p1==0xfff7&&p2==-1);
     vblank_input_poll(&p1,&p2);assert(p1==-1&&p2==-1);
     assert(poll_calls==3&&s_frame_count==103);
+    assert(fmv_calls==3&&display_calls==3&&history_calls==3&&s_digital_pad_injected_frame==0);
 #ifdef PSX_NO_DEBUG_TOOLS
     assert(record_calls==0&&watch_calls==0);
 #else
     assert(record_calls==3&&watch_calls==3&&checkpoint_calls==3&&checkpoint_frame==103);
 #endif
-    puts("debug input route: P2 timing, isolation, deferred start, clearing and legacy P1 pass");
+    /* Capture input owns both pads and leaves queued TCP input untouched;
+     * a capture with no P2 sample reads P2 as released. */
+    s_input_override=0xfffe;s_input_frames=1;capture_requested=1;capture_p1=0xefff;capture_p2=-1;
+    vblank_input_poll(&p1,&p2);assert(p1==0xefff&&p2==0xffff&&s_digital_pad_injected_frame==1);
+    assert(s_input_frames==1);capture_requested=0;
+    vblank_input_poll(&p1,&p2);assert(p1==0xfffe&&p2==-1);
+    vblank_input_poll(&p1,&p2);assert(p1==-1&&s_digital_pad_injected_frame==0);
+    assert(poll_calls==6&&s_frame_count==106);
+    /* PSX_INPUT_SCHEDULE ("0 0xdfff 2", set by the driver) counts from the
+     * first PSX_CYC_WATCH hit and takes P1 ahead of TCP input; P2 is not
+     * scheduled. Before the anchor it never fired above. */
+    {int steps;long long rel;unsigned applied;
+     input_schedule_status(&steps,&rel,&applied);assert(steps==1&&rel==-1&&applied==0);}
+    s_cyc_watch_hits=1;s_input_override=0xfffd;s_input_frames=3;s_input_override_p2=0x7fff;s_input_frames_p2=1;
+    vblank_input_poll(&p1,&p2);assert(p1==0xdfff&&p2==0x7fff);
+    vblank_input_poll(&p1,&p2);assert(p1==0xdfff&&p2==-1);
+    vblank_input_poll(&p1,&p2);assert(p1==0xfffd);
+    {int steps;long long rel;unsigned applied;
+     input_schedule_status(&steps,&rel,&applied);assert(steps==1&&rel==2&&applied==2);}
+    puts("debug input route: P2 timing, isolation, deferred start, clearing, legacy P1, capture and schedule precedence pass");
     return 0;
 }
 '''
     with tempfile.TemporaryDirectory(prefix='psx-input-route-') as directory:
         path = Path(directory) / 'route.c'
+        schedule = Path(directory) / 'schedule.txt'
+        schedule.write_text('# rel buttons hold\n0 0xdfff 2\n', encoding='utf-8')
         path.write_text(preamble + '\n#define INPUT_ROUTE_MAX_STEPS' + declarations +
                         'static uint64_t s_input_route_start_frame = 0;\n' + body +
                         '\nstatic void vblank_input_poll(int *p1,int *p2){\n' +
@@ -178,9 +215,11 @@ int main(void){
         executable = Path(directory) / 'route.exe'
         for lean in (False, True):
             subprocess.run([args.cc, '-std=c11', '-Wall', '-Wextra', '-Werror',
+                            '-I', str(runtime / 'include'),
                             *(['-DPSX_NO_DEBUG_TOOLS=1'] if lean else []), str(path),
                             '-o', str(executable)], check=True)
-            subprocess.run([str(executable)], check=True)
+            subprocess.run([str(executable)], check=True,
+                           env={**os.environ, 'PSX_INPUT_SCHEDULE': str(schedule)})
 
 
 if __name__ == '__main__':

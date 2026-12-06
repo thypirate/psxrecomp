@@ -27,8 +27,14 @@ def main():
     runtime = Path(__file__).resolve().parents[1]
     server = (runtime / 'src/debug_server.c').read_text(encoding='utf-8')
     gpu = (runtime / 'src/gpu.c').read_text(encoding='utf-8')
-    declarations = server[server.index('#define DISP_RING_CAP'):server.index('static void disp_ring_capture(void)')]
-    production = declarations + function(server, 'static void disp_ring_capture(void)')
+    # The ring itself lives in display_history.inc (included by debug_server.c);
+    # the RPC handler stays in debug_server.c. Without PSX_GPU_DISPLAY_HISTORY
+    # (the default build) the ring stores CPU/FBO VRAM; display_history_test
+    # covers the GPU-retained variant.
+    history = (runtime / 'src/display_history.inc').read_text(encoding='utf-8')
+    assert '#include "display_history.inc"' in server, 'debug_server.c no longer includes the ring'
+    declarations = history[history.index('#define DISP_RING_CAP'):history.index('static void disp_ring_capture(void)')]
+    production = declarations + function(history, 'static void disp_ring_capture(void)')
     production += function(server, 'static void handle_display_ring_get(int id,')
     decoder = function(gpu, 'static void gpu_rgb555_to_rgb888(')
     decoder += function(gpu, 'void gpu_display_pixel_rgb_in(')

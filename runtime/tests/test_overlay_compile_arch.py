@@ -139,7 +139,9 @@ def bios_module_command(gcc='gcc'):
     with mock.patch.object(bmb.subprocess, 'run', ran), \
          contextlib.redirect_stdout(io.StringIO()):
         bmb.compile_module(['/x/a.c'], '/x/m.so', ['/x/inc'],
-                           'SCPH1001', 0, 'gcc', gcc, 'tcc')
+                           'SCPH1001', 0, 0x1234abcd, 'gcc', gcc, 'tcc')
+    # The module is built against the codegen hash the caller names.
+    assert '-DPSX_OVERLAY_CODEGEN_HASH=0x1234abcdu' in ran.cmds[-1], ran.cmds[-1]
     return ran.cmds[-1]
 
 
