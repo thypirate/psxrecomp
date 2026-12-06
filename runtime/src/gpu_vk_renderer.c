@@ -3477,7 +3477,8 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
          * own precomputed lim and pre-bumped uvs). */
         int *mu = uv_buf, *mv = uv_buf + 3;
         for (int i = 0; i < 3; i++) { mu[i] = us[i]; mv[i] = vs[i]; }
-        psx_uv_tri_center_sample(xs, ys, mu, mv, s_pq_valid, lim_buf);
+        psx_uv_tri_center_sample(xs, ys, s_pc_valid ? s_pc_x : NULL, s_pc_valid ? s_pc_y : NULL,
+                                 mu, mv, s_pq_valid, lim_buf);
         us = mu; vs = mv;
         lim = lim_buf;
     }

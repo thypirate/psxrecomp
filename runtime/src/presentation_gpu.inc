@@ -532,8 +532,31 @@ static void pgpu_depth_begin(int tex,GLsizei n) {
 static void pgpu_depth_end(int tex) {
     p_glUniform1f(tex?s_pgpu_tex_zbias:s_pgpu_geo_zbias,0.0f);glDisable(GL_DEPTH_TEST);
 }
+/* The material's sampling bounds, with each axis' maximum dropped where it is
+ * the triangle's own authored maximum and the PS1 fill rule never samples it
+ * (gpu_uv.h psx_uv_max_sampled): the native frames bound their diagonal and
+ * world triangles so, and an in-between that let its filter reach the
+ * never-shown texel would draw the seam the game frames do not. Bounds a
+ * client already tightened (affine 2D back-off) no longer reach that maximum
+ * and stay as they are. */
+static void pgpu_tri_limits(const PsxPresentationTriangle *tri,const PsxPresentationMaterial *m,float lim[4]) {
+    float xs[3],ys[3];int t[2][3],hi[2]={0,0};
+    for(unsigned j=0;j<3;++j) {
+        const PsxPresentationDrawVertex *v=&tri->vertices[j];
+        xs[j]=(float)v->x;ys[j]=(float)v->y;
+        for(unsigned a=0;a<2;++a) {
+            t[a][j]=(int)lrintf(v->uv[a]);
+            if(j==0||t[a][j]>hi[a])hi[a]=t[a][j];
+        }
+    }
+    for(unsigned k=0;k<4;++k)lim[k]=(float)m->uv_limits[k];
+    for(unsigned a=0;a<2;++a)
+        if(m->uv_limits[a+2]==hi[a] && m->uv_limits[a+2]>m->uv_limits[a] && !psx_uv_max_sampled_f(xs,ys,t[a],hi[a]))
+            lim[a+2]-=1.0f;
+}
 static void pgpu_texture_vertices(float *vertices,const PsxPresentationTriangle *tri,const PsxPresentationMaterial *m) {
     memset(vertices,0,3*TEXV*sizeof(float));
+    float lim[4];pgpu_tri_limits(tri,m,lim);
     for(unsigned j=0;j<3;++j) {
         const PsxPresentationDrawVertex *v=&tri->vertices[j];float *out=vertices+j*TEXV;
         out[0]=(float)v->x;out[1]=(float)v->y;out[2]=v->uv[0];out[3]=v->uv[1];
@@ -542,7 +565,7 @@ static void pgpu_texture_vertices(float *vertices,const PsxPresentationTriangle 
         out[8]=(m->texpage&15)*64;out[9]=((m->texpage>>4)&1)*256;
         out[10]=m->clut_x;out[11]=m->clut_y;out[12]=(m->texpage>>7)&3;
         out[13]=(m->flags&PSX_PRESENTATION_RAW_TEXTURE)!=0;
-        for(unsigned k=0;k<4;++k)out[14+k]=m->uv_limits[k];
+        for(unsigned k=0;k<4;++k)out[14+k]=lim[k];
         out[18]=(m->semi<0?0:m->semi+1)+((m->flags&PSX_PRESENTATION_DITHER)?8:0);
         out[19]=(tri->flags&PSX_PRESENTATION_AFFINE_UV)?0:(float)v->reciprocal_z;
         out[20]=(float)m->texture_window;out[26]=m->filter;
