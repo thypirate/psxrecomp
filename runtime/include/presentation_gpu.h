@@ -51,7 +51,17 @@ void psx_presentation_gpu_release(uint64_t version);
 /* Draw into a private VRAM-space target at the current output resolution.
  * Resolution changes reject old output until freshly rendered. Commands keep their
  * input order. Resource indices select materials; no correspondence is inferred.
- * Failed validation leaves the previous completed output intact. */
+ * Failed validation leaves the previous completed output intact.
+ * Selective depth, triangle flags (beside presentation_scene.h's): an opaque
+ * PSX_PRESENTATION_DEPTH triangle is depth tested against the other DEPTH
+ * triangles exactly as the OpenGL renderer's selective depth mode draws
+ * title-marked triangles (psx_mod_set_selective_depth): its depth (vertex
+ * depth, SZ units) first, then colour LEQUAL within the same SZ bias
+ * (PSX_PGXP_DEPTH_SEL_BIAS), the same clear threshold. Other triangles keep
+ * command order and never touch depth. The depth buffer starts clear;
+ * PSX_PRESENTATION_DEPTH_CLEAR on a triangle clears it first if any DEPTH
+ * triangle was drawn since (the native rule for a fill). OpenGL only. */
+enum { PSX_PRESENTATION_DEPTH = 8, PSX_PRESENTATION_DEPTH_CLEAR = 16 };
 int psx_presentation_gpu_render(const PsxPresentationTriangle *triangles,
     uint32_t count, const PsxPresentationMaterial *materials, uint32_t material_count);
 uint64_t psx_presentation_gpu_output_version(void);
