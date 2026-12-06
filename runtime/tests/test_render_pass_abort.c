@@ -1,4 +1,4 @@
-/* Render-pass watchdog abort (render_pass.c psx_mod_render_pass).
+/* Render-pass watchdog abort (render_pass.c render_transaction).
  *
  * A pass that runs away is cut off by a longjmp from the frozen clock's
  * watchdog, deep inside nested guest frames. That longjmp skips every exit
@@ -9,7 +9,12 @@
  * the pass never happened, so this test aborts a pass from such frames and
  * checks each of those values, the clock and RAM afterwards. The GPU, VRAM,
  * device snapshots and presenter are mocks; render_pass.c and psx_cycles.c
- * are the real ones. Build/run: ctest -R render_pass_abort_test */
+ * are the real ones. Build/run: ctest -R render_pass_abort_test
+ *
+ * The temporal psx_mod_render_pass was retired with legacy frame generation
+ * (c7ebe109) and refuses without running guest code; the single-rect
+ * transaction it used lives on as the netplay local view
+ * (psx_mod_render_local_view), which these single-rect cases drive. */
 
 #include "render_pass.h"
 
@@ -108,7 +113,10 @@ uint32_t mdec_snapshot_bytes(void) { return 0; }
 void mdec_snapshot_write(uint8_t *p) { (void)p; }
 
 int  psx_get_in_exception(void) { return 0; }
-int  psx_netplay_active(void) { return 0; }
+/* A local view exists only inside a netplay session; stereo and local pairs
+ * run outside one. */
+static int s_netplay_on;
+int  psx_netplay_active(void) { return s_netplay_on; }
 void psx_kernel_bless_note_range(uint32_t phys, uint32_t len) { (void)phys; (void)len; }
 int  psx_netplay_is_resimulating(void) { return 0; }
 void psx_netplay_local_view_clear(void) {}
@@ -387,6 +395,22 @@ static int device_read_pass_fn(struct CPUState *cpu, void *user, uint32_t alpha_
     return 1;
 }
 
+static int local_view(CPUState *cpu, const PSXModRenderPass *rect,
+                      PSXModRenderPassFn fn, void *user) {
+    int ok;
+    s_netplay_on = 1;
+    ok = psx_mod_render_local_view(cpu, rect, fn, user);
+    s_netplay_on = 0;
+    return ok;
+}
+
+static int s_retired_calls;
+static int retired_fn(struct CPUState *cpu, void *user, uint32_t alpha_q16) {
+    (void)cpu; (void)user; (void)alpha_q16;
+    s_retired_calls++;
+    return 1;
+}
+
 static int pass_fn(struct CPUState *cpu, void *user, uint32_t alpha_q16) {
     (void)alpha_q16;
     guest_frame(cpu, (const Frames *)user, 0);
@@ -534,12 +558,16 @@ int main(void) {
     pass.w = 320; pass.h = 240;
     pass.alpha_q16 = 32768u;
 
+    /* 0. The retired temporal pass never runs guest drawing. */
+    CHECK(psx_mod_render_pass(&cpu, &pass, retired_fn, NULL) == 0 && !s_retired_calls,
+          "the retired temporal pass refuses without a guest callback");
+
     /* 1. A pass that runs away inside five nested frames. */
     snap(&live);
-    CHECK(psx_mod_render_pass(&cpu, &pass, pass_fn, &runaway) == 0,
+    CHECK(local_view(&cpu, &pass, pass_fn, &runaway) == 0,
           "a runaway pass is rolled back, not presented");
     render_pass_get_stats(&st);
-    CHECK(st.watchdog == 1 && st.aborted == 1 && st.passes == 0,
+    CHECK(st.watchdog == 1 && st.aborted == 1 && st.local_views == 0,
           "the watchdog cut it off once");
     CHECK(st.nesting_repairs == 1, "the landing found and undid skipped exits");
     CHECK(strstr(st.last_abort_detail, "mod entries +5") &&
@@ -547,6 +575,7 @@ int main(void) {
     CHECK(!st.disabled, "one fault does not disable passes");
     CHECK(s_open_passes == 0 && s_kept == 0, "the presenter closed the pass, no image");
     CHECK(!g_psx_render_pass_active, "time is live again");
+    CHECK(!s_local_scope, "the abort closed the own-view scope");
     check_live(&live, "after a watchdog abort");
     CHECK(s_shard_pending == 0,
           "the shard's unpublished pass cycles went into the frozen clock");
@@ -558,10 +587,10 @@ int main(void) {
 
     /* 2. The same frames, returning normally, present an image. */
     snap(&live);
-    CHECK(psx_mod_render_pass(&cpu, &pass, pass_fn, &clean) == 1,
+    CHECK(local_view(&cpu, &pass, pass_fn, &clean) == 1,
           "a pass that completes is presented");
     render_pass_get_stats(&st);
-    CHECK(st.passes == 1 && s_kept == 1, "one image kept");
+    CHECK(st.local_views == 1 && s_kept == 1, "one image kept");
     CHECK(st.nesting_repairs == 1, "a normal return needs no repair");
     check_live(&live, "after a normal pass");
     CHECK(st.verify_mismatch == 0, "a balanced pass verifies clean");
@@ -597,13 +626,13 @@ int main(void) {
     /* 3. Verify mode flags a pass that leaves the nesting unbalanced (the
      * restore would otherwise hide it), and still restores it. */
     snap(&live);
-    (void)psx_mod_render_pass(&cpu, &pass, leaky_pass_fn, NULL);
+    (void)local_view(&cpu, &pass, leaky_pass_fn, NULL);
     render_pass_get_stats(&st);
     CHECK(st.verify_mismatch == 1, "an unbalanced pass is reported in verify mode");
     check_live(&live, "after an unbalanced pass");
 
     snap(&live);
-    (void)psx_mod_render_pass(&cpu, &pass, mod_leaky_pass_fn, NULL);
+    (void)local_view(&cpu, &pass, mod_leaky_pass_fn, NULL);
     render_pass_get_stats(&st);
     CHECK(st.verify_mismatch == 2, "mod-only imbalance is reported");
     check_live(&live, "after a mod-only unbalanced pass");
@@ -616,7 +645,7 @@ int main(void) {
 
     /* 5. A span that completes inside a pass is counted and closed. */
     snap(&live);
-    CHECK(psx_mod_render_pass(&cpu, &pass, span_pass_fn, &clean) == 1,
+    CHECK(local_view(&cpu, &pass, span_pass_fn, &clean) == 1,
           "a pass that replays a span is presented");
     render_pass_get_stats(&st);
     CHECK(st.spans == 1, "the span reached its stop");
@@ -625,7 +654,7 @@ int main(void) {
     /* 6. A span that runs away: the watchdog's landing closes it, so later
      * dispatches of those PCs take their compiled bodies again. */
     snap(&live);
-    CHECK(psx_mod_render_pass(&cpu, &pass, span_pass_fn, &runaway) == 0,
+    CHECK(local_view(&cpu, &pass, span_pass_fn, &runaway) == 0,
           "a runaway span is rolled back");
     render_pass_get_stats(&st);
     /* Cumulative: the plain abort, the stereo right-eye abort, and this span. */
@@ -645,7 +674,7 @@ int main(void) {
             snap(&live);
             CHECK(render_pass_mmio_read_allowed(reads[i][0],reads[i][1]),
                   "live device reads remain allowed");
-            CHECK(psx_mod_render_pass(&cpu,&pass,device_read_pass_fn,(void *)reads[i])==0,
+            CHECK(local_view(&cpu,&pass,device_read_pass_fn,(void *)reads[i])==0,
                   "uncheckpointed read discards the entire render image");
             render_pass_get_stats(&st);
             CHECK(st.device_reads==i+1 && st.aborted==i+1 && st.watchdog==0,
@@ -660,7 +689,7 @@ int main(void) {
                   "CPU and RAM preceding rejected read are restored");
             check_live(&live,"after rejected device read");
         }
-        CHECK(psx_mod_render_pass(&cpu,&pass,pass_fn,&clean)==1,
+        CHECK(local_view(&cpu,&pass,pass_fn,&clean)==1,
               "normal drawing recovers after a rejected device read");
     }
 

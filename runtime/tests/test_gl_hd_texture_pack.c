@@ -145,7 +145,9 @@ static void native_scene(void) {
     gr_set_mask_bits(0,0);
     gr_fill_rect(1022,510,4,4,0x1234);
 }
-/* Smooth motion with an HD pack: presented images, read back before swap. */
+/* Presented images with an HD pack, read back before swap. Smooth motion
+ * (legacy frame generation) is retired (c7ebe109): its ABI ignores every
+ * request, so every present must be a real one. */
 static int fg_rec = 0;
 static uint64_t fg_real_seq, fg_n_real, fg_n_gen, fg_last_real;
 static int fg_gen_hud_hd, fg_gen_hud_bad, fg_real_hud_hd;
@@ -735,7 +737,8 @@ int main(int argc,char** argv) {
     check(gpu_hd_textures_configure(beetle_root,1,0,error,sizeof(error)),"HD opens while render thread is running");
     check(vram[96*1024+96]==0x1234,"HD activation retains the queued native draw");
     char fg_diag[4096]; gl_renderer_frame_gen_json(fg_diag,sizeof(fg_diag));
-    check(strstr(fg_diag,"\"active\":1")!=NULL,"Smooth motion stays active under HD authority");
+    check(strstr(fg_diag,"\"active\":0")!=NULL && strstr(fg_diag,"\"retired\":true")!=NULL &&
+          !gl_renderer_frame_generation(),"a retired Smooth motion request stays inactive under HD authority");
     gl_renderer_render_thread_frame_boundary();
     check(!rt_held(),"HD replacement mode runs on the render thread");
     state(); gr_fill_rect(128,96,4,1,0x2345);
@@ -867,9 +870,10 @@ int main(int argc,char** argv) {
         free(res);
     }
     adv_hd_cases(beetle_root);
-    /* Smooth motion with an HD pack: the same 30 Hz game (each frame shown
-     * twice) with generation off, then forced on. Real frames and native VRAM
-     * must be identical, and generated frames show the HD HUD. */
+    /* The same 30 Hz game (each frame shown twice) with Smooth motion off,
+     * then requested and forced on through the retired ABI. The request
+     * changes nothing: identical real frames and native VRAM, the HD HUD on
+     * every present, and no generated frame. */
     {
         uint64_t seq[3]={0,0,0}, nreal[3]={0,0,0}, vd=0;
         static uint16_t vsnap[1024*512];
@@ -891,14 +895,11 @@ int main(int argc,char** argv) {
                 state(); gr_set_draw_area(bx,0,bx+63,63);
                 gr_fill_rect(bx,0,64,64,0x1084);
                 gr_draw_flat_rect(bx+20+g,30,8,8,0x7fff);
-                /* GTE-projected scenery panning with the camera (projection
-                 * sources, as gpu.c records them): reprojection's input. */
+                /* Scenery panning with the camera. (Reprojection's projection
+                 * sources, gl_renderer_fg_source, retired with Smooth motion.) */
                 for(int i=0;i<12;++i) {
                     const int x=bx+2+(i%4)*15+g%4, y=14+(i/4)*16;
-                    uint32_t id[3]; int32_t pc[9], hh[3], xs[3]={x,x+10,x}, ys[3]={y,y,y+10};
-                    for(int k=0;k<3;++k){ id[k]=(uint32_t)(i*3+k+1); pc[3*k]=xs[k]-bx; pc[3*k+1]=ys[k]; pc[3*k+2]=1000; hh[k]=1000; }
-                    gl_renderer_fg_source(id,pc,hh,xs,ys);
-                    gr_draw_flat_triangle(xs[0],ys[0],xs[1],ys[1],xs[2],ys[2],(uint16_t)(0x0842*(i%3+1)));
+                    gr_draw_flat_triangle(x,y,x+10,y,x,y+10,(uint16_t)(0x0842*(i%3+1)));
                 }
                 gr_draw_textured_rect(bx+4,4,4,4,0,0,0,0,texture_page);
                 for(int k=0;k<2;++k) {
@@ -917,13 +918,10 @@ int main(int argc,char** argv) {
         fg_force_env(0);
         gl_renderer_set_frame_generation(0);
         gl_renderer_render_thread_stop();
-        check(nreal[1]>=8 && seq[1]==seq[2] && nreal[1]==nreal[2],"Smooth motion + HD: real frames identical");
-        check(vd==0,"Smooth motion + HD: generated frames write no native VRAM");
-        check(fg_real_hud_hd>0,"Smooth motion + HD: real HUD is the HD replacement");
-        if(!s_hiw) {
-            check(fg_n_gen>0,"Smooth motion + HD: in-between frames generated");
-            check(fg_gen_hud_hd>0 && fg_gen_hud_bad==0,"Smooth motion + HD: generated HUD is the HD replacement");
-        }
+        check(nreal[1]>=8 && seq[1]==seq[2] && nreal[1]==nreal[2],"retired Smooth motion + HD: real frames identical");
+        check(vd==0,"retired Smooth motion + HD: native VRAM identical");
+        check(fg_real_hud_hd>0,"retired Smooth motion + HD: real HUD is the HD replacement");
+        check(fg_n_gen==0 && fg_gen_hud_hd==0 && fg_gen_hud_bad==0,"retired Smooth motion + HD: no generated frame");
     }
     indexed_palette_scene(argv[1]);
     memcpy(reference,vram,sizeof(vram));
