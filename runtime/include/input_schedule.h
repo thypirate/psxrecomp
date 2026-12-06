@@ -17,7 +17,9 @@
  * hit yet; the frame on which it first reports a hit is relative frame 0.
  * input_schedule_next() must be called exactly once per guest frame, from the
  * pad-override hook. It returns the pad word to inject, or -1 to fall through
- * to the normal TCP/keyboard path. */
+ * to the normal TCP/keyboard path. A file that cannot be read, or whose frames
+ * stop ascending, is reported by input_schedule_error() (the debug server's
+ * input_schedule_status "error"); the steps before a bad line stay loaded. */
 #ifndef PSX_INPUT_SCHEDULE_H
 #define PSX_INPUT_SCHEDULE_H
 
@@ -38,6 +40,7 @@ static int      s_isched_count  = -1;  /* -1 = not loaded yet, 0 = disabled */
 static int      s_isched_next   = 0;   /* first step not yet finished */
 static int64_t  s_isched_rel    = -1;  /* frames since anchor; -1 = before */
 static uint32_t s_isched_applied = 0;  /* frames that injected input */
+static char     s_isched_error[96] = "";  /* why loading stopped early; "" = no error */
 
 static void input_schedule_load(void)
 {
@@ -45,7 +48,7 @@ static void input_schedule_load(void)
     const char *path = getenv("PSX_INPUT_SCHEDULE");
     if (!path || !*path) return;
     FILE *f = fopen(path, "r");
-    if (!f) { fprintf(stderr, "[input_schedule] cannot open %s\n", path); return; }
+    if (!f) { snprintf(s_isched_error, sizeof s_isched_error, "cannot open the file"); return; }
     char line[256];
     uint32_t last = 0;
     while (fgets(line, sizeof line, f) && s_isched_count < INPUT_SCHEDULE_MAX) {
@@ -60,8 +63,9 @@ static void input_schedule_load(void)
         unsigned long hd = strtoul(p, &e, 0);
         if (e == p || hd == 0) hd = 2;
         if (fr < last) {
-            fprintf(stderr, "[input_schedule] frames must be ascending (%lu after %u); stopping\n",
-                    fr, last);
+            snprintf(s_isched_error, sizeof s_isched_error,
+                     "frames must be ascending (%lu after %u); stopped after %d steps",
+                     fr, last, s_isched_count);
             break;
         }
         last = (uint32_t)fr;
@@ -71,8 +75,6 @@ static void input_schedule_load(void)
         s_isched_count++;
     }
     fclose(f);
-    fprintf(stderr, "[input_schedule] %d steps from %s (relative to first PSX_CYC_WATCH hit)\n",
-            s_isched_count, path);
 }
 
 static int input_schedule_next(int anchor_hit)
@@ -104,6 +106,15 @@ static void input_schedule_status(int *steps, long long *rel, unsigned *applied)
     *steps = s_isched_count;
     *rel = (long long)s_isched_rel;
     *applied = s_isched_applied;
+}
+
+/* For status replies: why the schedule file was refused or cut short ("" when
+ * it loaded whole or PSX_INPUT_SCHEDULE is unset). Inline so a unit that only
+ * reads the other status fields does not warn. */
+static inline const char *input_schedule_error(void)
+{
+    if (s_isched_count < 0) input_schedule_load();
+    return s_isched_error;
 }
 
 #endif /* PSX_INPUT_SCHEDULE_H */

@@ -303,8 +303,8 @@ static void h_input_schedule_status(int id, const char *json) {
     int steps; long long rel; unsigned applied;
     input_schedule_status(&steps, &rel, &applied);
     send_fmt("{\"id\":%d,\"ok\":true,\"steps\":%d,\"rel_frame\":%lld,\"applied\":%u,"
-             "\"frame\":%u}\n",
-             id, steps, rel, applied, beetle_get_frame_count());
+             "\"frame\":%u,\"error\":\"%s\"}\n",
+             id, steps, rel, applied, beetle_get_frame_count(), input_schedule_error());
 }
 
 static void h_ping(int id, const char *json) {

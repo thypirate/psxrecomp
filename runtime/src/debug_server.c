@@ -5086,8 +5086,9 @@ static void handle_input_schedule_status(int id, const char *json)
     int steps; long long rel; unsigned applied;
     input_schedule_status(&steps, &rel, &applied);
     send_fmt("{\"id\":%d,\"ok\":true,\"steps\":%d,\"rel_frame\":%lld,\"applied\":%u,"
-             "\"frame\":%llu}",
-             id, steps, rel, applied, (unsigned long long)s_frame_count);
+             "\"frame\":%llu,\"error\":\"%s\"}",
+             id, steps, rel, applied, (unsigned long long)s_frame_count,
+             input_schedule_error());
 }
 
 static void handle_ping(int id, const char *json)
