@@ -1176,6 +1176,14 @@ int psx_mod_selective_depth_enabled(void);
 /* Set the exact screen position (16.16 native px) of the packed SXY word just
  * stored at addr, e.g. its integer plus a per-model sub-pixel shift. */
 void psx_mod_pgxp_set_position(uint32_t addr, uint32_t word, int32_t x16, int32_t y16);
+/* Place a vertex the title built in screen space (a subdivision corner: the
+ * midpoint of two projected corners, with the midpoint of their texture
+ * coordinates) where its projection lies: x16/y16 its exact screen position
+ * (16.16 native px, packet space), z its view depth. The GPU draws it there and
+ * textures it with that depth even pixels away from the word's integers, so the
+ * pieces of a subdivided polygon tile it as one plane, perspective-correct.
+ * Render-only, dropped when the word changes. Inert while PGXP is off. */
+void psx_mod_pgxp_place_vertex(uint32_t addr, uint32_t word, int32_t x16, int32_t y16, float z);
 /* Snap the stored word at addr to its integer (PS1) position but keep its GTE
  * depth, so a model keeps its original shape with perspective-correct
  * textures. Forgets the word if it has no tracked depth. */

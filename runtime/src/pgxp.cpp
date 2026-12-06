@@ -112,12 +112,16 @@ static void source_set(PGXPValue *pv, uint64_t token) {
     const size_t i = source_index(pv);
     if (i < PGXP_SOURCE_WORDS) s_sources[i] = token;
 }
+/* A title-placed position (PGXP_F_PLACED) belongs to the word at its address only: a copy is held to the
+ * truncation agreement again. */
 static void pv_copy(PGXPValue *dst, const PGXPValue *src) {
     *dst = *src;
+    dst->flags &= (uint16_t)~PGXP_F_PLACED;
     if (s_sources) source_set(dst, source_get(src));
 }
 static void pv_copy(PGXPValue *dst, const PGXPTemp *src) {
     *dst = *src;
+    dst->flags &= (uint16_t)~PGXP_F_PLACED;
     if (s_sources) source_set(dst, src->source);
 }
 
@@ -726,7 +730,7 @@ static inline void pv_validate(PGXPValue *pv, uint32_t actual) {
     if (pv->gen != s_gen) return;
     uint32_t diff = pv->value ^ actual;
     if (diff) {
-        pv->flags &= (uint16_t)~(PGXP_F_PROJECTION | PGXP_F_UNCLAMPED);
+        pv->flags &= (uint16_t)~(PGXP_F_PROJECTION | PGXP_F_UNCLAMPED | PGXP_F_PLACED);
         source_set(pv, 0);
     }
     if ((pv->flags & PGXP_F_VX) && (diff & 0x0000FFFFu))
@@ -776,7 +780,7 @@ extern "C" void pgxp_write_owned(uint32_t addr, uint32_t value, uint32_t width) 
         const uint32_t shift=((addr+i)&3u)*8u;
         dst->value=(dst->value&~(0xffu<<shift))|(((value>>(8u*i))&0xffu)<<shift);
         const uint16_t half=((addr+i)&2u)?(PGXP_F_VY|PGXP_F_DY):(PGXP_F_VX|PGXP_F_DX);
-        dst->flags&=(uint16_t)~(half|PGXP_F_VZ|PGXP_F_PROJECTION|PGXP_F_UNCLAMPED);
+        dst->flags&=(uint16_t)~(half|PGXP_F_VZ|PGXP_F_PROJECTION|PGXP_F_UNCLAMPED|PGXP_F_PLACED);
         dst->z=0;source_set(dst,0);
     }
     return;
@@ -978,7 +982,7 @@ static void publish_half_shadow(PGXPValue *dst, uint32_t addr, uint32_t value,
     if (dst->flags & PGXP_F_FX) dst->flags &= (uint16_t)~(PGXP_F_FX | PGXP_F_DX);
     if (dst->flags & PGXP_F_FY) dst->flags &= (uint16_t)~(PGXP_F_FY | PGXP_F_DY);
     dst->flags &= (uint16_t)~((hi_half ? (PGXP_F_VY | PGXP_F_DY) : (PGXP_F_VX | PGXP_F_DX)) |
-                              PGXP_F_VZ | PGXP_F_PROJECTION | PGXP_F_UNCLAMPED);
+                              PGXP_F_VZ | PGXP_F_PROJECTION | PGXP_F_UNCLAMPED | PGXP_F_PLACED);
     dst->z = 0;
     source_set(dst, 0);
     int ok = 0, derived = 0;
@@ -1060,7 +1064,7 @@ extern "C" void psx_pgxp_store(struct CPUState *cpu, uint32_t instr,
         dst->value = (dst->value & ~(0xFFu << shift)) |
                      ((value & 0xFFu) << shift);
         dst->flags &= (uint16_t)~(((addr & 2u) ? (PGXP_F_VY | PGXP_F_DY) : (PGXP_F_VX | PGXP_F_DX)) |
-                                  PGXP_F_VZ | PGXP_F_PROJECTION | PGXP_F_UNCLAMPED);
+                                  PGXP_F_VZ | PGXP_F_PROJECTION | PGXP_F_UNCLAMPED | PGXP_F_PLACED);
         dst->z = 0;
         source_set(dst, 0);
         return;
@@ -1128,6 +1132,31 @@ extern "C" void psx_mod_pgxp_set_position(uint32_t addr, uint32_t word, int32_t 
     pv->flags = PGXP_F_VXY;
     if (keep_z) {
         pv->z = z;
+        pv->flags |= PGXP_F_VZ;
+    }
+}
+
+/* A title's screen-space subdivision builds a corner as the midpoint of two
+ * projected corners and gives it the midpoint of their texture coordinates.
+ * That texel lies at the projection of the 3D midpoint, not at the screen
+ * midpoint: drawn at the word, each piece maps its texture affinely to a
+ * different place and a straight line in the texture kinks at every piece
+ * border, in a pattern that changes as the pieces move (a painting on a hotel
+ * wall wobbled as the camera walked past it, perspective texturing or not).
+ * The title knows the projection (its source corners' records); placed there,
+ * with that depth, the pieces tile the source polygon as one plane. The
+ * position is not the word's integers by construction, so PGXP_F_PLACED
+ * exempts it from the truncation agreement (pgxp_accept). */
+extern "C" void psx_mod_pgxp_place_vertex(uint32_t addr, uint32_t word, int32_t x16, int32_t y16, float z) {
+    if (!g_pgxp_active || (addr & 3u)) return;
+    PGXPValue *pv = pgxp_ptr_w(addr);
+    if (!pv) return;
+    pv_reset(pv, word);
+    pv->x16 = x16;
+    pv->y16 = y16;
+    pv->flags = PGXP_F_VXY | PGXP_F_PLACED;
+    if (z >= 1.0f && z < 65535.0f) {
+        pv->z = (uint16_t)std::lround(z);
         pv->flags |= PGXP_F_VZ;
     }
 }
@@ -2655,6 +2684,9 @@ static inline float pgxp_moved(int32_t p16, int32_t native, int derived) {
  * same vertices. `flags` are the shadow's (derived halves). */
 static inline int pgxp_accept(int32_t px, int32_t py, int32_t int_x,
                               int32_t int_y, uint32_t word, uint16_t flags) {
+    /* A title-placed vertex is where its projection lies, away from the
+     * screen-space integers the title built by construction. */
+    if (flags & PGXP_F_PLACED) return 0;
     const int dx_derived = (flags & PGXP_F_DX) != 0;
     const int dy_derived = (flags & PGXP_F_DY) != 0;
     /* This tag can only ride an intact, value-validated GTE word. Arithmetic

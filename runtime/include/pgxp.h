@@ -394,7 +394,11 @@ enum {
     PGXP_F_EXPAND=1u<<9,
     /* Title-marked vertex (psx_mod_pgxp_mark_depth): a triangle whose three
      * vertices all carry it is depth tested under psx_mod_set_selective_depth. */
-    PGXP_F_DEPTH=1u<<10
+    PGXP_F_DEPTH=1u<<10,
+    /* Title-placed vertex (psx_mod_pgxp_place_vertex): x16 / y16 are where the
+     * title's projection puts a vertex its own code built in screen space (a
+     * subdivision corner); they need not agree with the word's integers. */
+    PGXP_F_PLACED=1u<<11
 };
 typedef struct PGXPWordShadow {
     uint32_t address, value, source_generation, valid;
