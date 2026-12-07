@@ -3597,7 +3597,7 @@ UserSettings load_user_settings(const fs::path& path) {
             const auto& raw=toml::find(section,spec.key);
             std::string value;
             if (spec.kind==PlayerSettingKind::Boolean) value=raw.as_boolean()?"true":"false";
-            else if (spec.kind==PlayerSettingKind::Text || spec.kind==PlayerSettingKind::Choice ||
+            else if (spec.kind==PlayerSettingKind::Text || spec.kind==PlayerSettingKind::File || spec.kind==PlayerSettingKind::Choice ||
                      (spec.kind==PlayerSettingKind::ResolutionFloor && raw.is_string())) value=raw.as_string().str;
             else {
                 std::ostringstream text;
@@ -3696,7 +3696,7 @@ bool save_user_settings(const fs::path& path, const UserSettings& s) {
             auto item=s.extra_player_settings.find(player_setting_id(spec));
             if (item==s.extra_player_settings.end() || !player_setting_valid(spec,item->second)) continue;
             f << spec.key << " = ";
-            if (spec.kind==PlayerSettingKind::Text || spec.kind==PlayerSettingKind::Choice ||
+            if (spec.kind==PlayerSettingKind::Text || spec.kind==PlayerSettingKind::File || spec.kind==PlayerSettingKind::Choice ||
                 spec.kind==PlayerSettingKind::ResolutionFloor) f << std::quoted(item->second);
             else if (spec.kind==PlayerSettingKind::Integer)
                 f << static_cast<long long>(std::strtod(item->second.c_str(),nullptr));

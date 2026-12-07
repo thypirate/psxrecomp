@@ -3,11 +3,22 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <fstream>
 #include <string>
+#include <system_error>
+#include <vector>
 #include "../../runtime/include/internal_resolution.h"
 
 namespace PSXRecompV4 {
-enum class PlayerSettingKind { Boolean, Integer, Number, Text, Choice, ResolutionFloor };
+/* File: a path, saved as text like Text (any value is accepted, "" = none).
+ * Its `choices` is a folder under the game root, a slash, a star and a file
+ * suffix (post_shader's below); the launcher offers "" and the matching files
+ * the title ships there (player_setting_files), so players pick from a list
+ * instead of typing. */
+enum class PlayerSettingKind { Boolean, Integer, Number, Text, Choice, ResolutionFloor, File };
 struct PlayerSettingSpec {
     const char *section, *key, *label, *page;
     PlayerSettingKind kind;
@@ -35,7 +46,7 @@ inline const PlayerSettingSpec kExtraPlayerSettings[] = {
     {"video","internal_resolution","Internal resolution","Display",PlayerSettingKind::Choice,0,0,kInternalResolutionChoices},
     {"video","antialiasing_mode","Post-process antialiasing","Display",PlayerSettingKind::Choice,0,0,"off,fxaa,fxaa_hq,smaa"},
     {"video","bloom","Bloom strength (0-2)","Display",PlayerSettingKind::Number,0,2,""},
-    {"video","post_shader","Post-effect chain (.pfx)","Display",PlayerSettingKind::Text,0,0,""},
+    {"video","post_shader","Post-effect preset","Display",PlayerSettingKind::File,0,0,"shaders/*.pfx"},
     {"video","pgxp_tolerance","PGXP tolerance (-1 disables clamp)","Display",PlayerSettingKind::Number,-1,1e12,""},
     {"video","pgxp_position_fallback","PGXP position fallback","Display",PlayerSettingKind::Boolean,0,1,""},
     {"video","pgxp_preserve_projection","Preserve PGXP projection","Display",PlayerSettingKind::Boolean,0,1,""},
@@ -85,7 +96,7 @@ inline std::string player_setting_id(const PlayerSettingSpec& spec) {
 inline bool player_setting_valid(const PlayerSettingSpec& spec, const std::string& value) {
     if (value.size()>=256 || value.find_first_of("\r\n")!=std::string::npos) return false;
     if (spec.kind==PlayerSettingKind::Boolean) return value=="true" || value=="false";
-    if (spec.kind==PlayerSettingKind::Text) return true;
+    if (spec.kind==PlayerSettingKind::Text || spec.kind==PlayerSettingKind::File) return true;
     if (spec.kind==PlayerSettingKind::Choice) {
         const std::string list=std::string(",")+spec.choices+",";
         return !value.empty() && list.find(","+value+",")!=std::string::npos;
@@ -104,5 +115,69 @@ inline bool player_setting_valid(const PlayerSettingSpec& spec, const std::strin
     if (!std::strcmp(spec.key,"rewind_depth") && number!=50 && number!=100 && number!=150 && number!=200) return false;
     if (!std::strcmp(spec.key,"rewind_interval") && number!=1 && number!=4 && number!=8 && number!=12 && number!=15) return false;
     return true;
+}
+/* A File setting's value as the game sees it: a relative path is relative to
+ * the game root (where game.toml's own paths resolve), never the working
+ * directory; absolute paths and "" are kept. */
+inline std::string player_setting_file_path(const std::filesystem::path& root, const std::string& value) {
+    if (value.empty() || root.empty()) return value;
+    const auto path=std::filesystem::u8path(value);
+    if (path.is_absolute()) return value;
+    const auto u8=(root/path).lexically_normal().u8string();
+    return std::string(u8.begin(),u8.end());
+}
+/* The stored form of a File value: a path inside the game root becomes
+ * relative to it with '/' separators (so the title's absolute baseline and a
+ * listed file compare equal); anything else is kept as written. */
+inline std::string player_setting_file_value(const std::filesystem::path& root, const std::string& value) {
+    if (value.empty() || root.empty()) return value;
+    const auto path=std::filesystem::u8path(value);
+    if (!path.is_absolute()) {
+        const auto u8=path.lexically_normal().generic_u8string();
+        return std::string(u8.begin(),u8.end());
+    }
+    const auto rel=path.lexically_normal().lexically_relative(root.lexically_normal());
+    if (rel.empty() || *rel.begin()=="..") return value;
+    const auto u8=rel.generic_u8string();
+    return std::string(u8.begin(),u8.end());
+}
+struct PlayerFileChoice { std::string value, label; };
+/* The files a File setting offers: every regular file matching its pattern
+ * (folder, slash, star, suffix) under root, sorted by label. A file names itself with
+ * a comment line "# name: <label>" among its first 64 lines; otherwise the
+ * label is the file name. */
+inline std::vector<PlayerFileChoice> player_setting_files(const PlayerSettingSpec& spec,
+                                                         const std::filesystem::path& root) {
+    std::vector<PlayerFileChoice> out;
+    if (spec.kind!=PlayerSettingKind::File || root.empty() || !spec.choices) return out;
+    const std::string pattern=spec.choices;
+    const auto star=pattern.find("/*");
+    if (star==std::string::npos) return out;
+    const std::string folder=pattern.substr(0,star), suffix=pattern.substr(star+2);
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(root/std::filesystem::u8path(folder),ec),end;
+         !ec && it!=end; it.increment(ec)) {
+        if (!it->is_regular_file(ec)) continue;
+        const auto u8=it->path().filename().u8string();
+        const std::string name(u8.begin(),u8.end());
+        if (name.size()<=suffix.size() || name.compare(name.size()-suffix.size(),suffix.size(),suffix)) continue;
+        PlayerFileChoice choice{folder+"/"+name,name};
+        std::ifstream in(it->path());
+        std::string line;
+        for (int n=0; n<64 && std::getline(in,line); ++n) {
+            if (!line.empty() && line.back()=='\r') line.pop_back();
+            if (line.rfind("# name:",0)!=0) continue;
+            auto label=line.substr(7);
+            label.erase(0,label.find_first_not_of(" \t"));
+            if (!label.empty() && label.size()<128) choice.label=label;
+            break;
+        }
+        out.push_back(choice);
+    }
+    auto lower=[](std::string s) { for (char& c:s) c=(char)std::tolower((unsigned char)c); return s; };
+    std::sort(out.begin(),out.end(),[&](const PlayerFileChoice& a,const PlayerFileChoice& b) {
+        return lower(a.label)<lower(b.label);
+    });
+    return out;
 }
 }

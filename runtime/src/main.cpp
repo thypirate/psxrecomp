@@ -19763,6 +19763,8 @@ int main(int argc, char** argv) {
     /* Record the resolved config path for the TCP fmv_state report (observability:
      * proves which game.toml actually loaded — CLI --game vs the baked default). */
     g_active_config_path = game_config_path;
+    g_player_files_root = game_config_path
+        ? PSXRecompV4::find_project_root(game_config_path) : exe_dir_from_argv(argv[0]);
 
     std::filesystem::path memcard_dir;
     std::filesystem::path memcard1_path;   /* explicit slot-1 .mcd (empty => dir/card1.mcd) */
@@ -21285,7 +21287,8 @@ int main(int argc, char** argv) {
         }
     }
     player_settings_configure(exe_dir_from_argv(argv[0])/"settings.toml",
-        player_settings_baseline(fast_boot,bios_hle,bios_hle_keep_intro,resolved_audio_buffer_ms,memcard_dir));
+        player_settings_baseline(fast_boot,bios_hle,bios_hle_keep_intro,resolved_audio_buffer_ms,memcard_dir),
+        g_player_files_root);
     const bool want_launcher =
         force_launcher ||
         (!std::getenv("PSX_NO_LAUNCHER") && !force_no_launcher && !skip_launcher_setting);

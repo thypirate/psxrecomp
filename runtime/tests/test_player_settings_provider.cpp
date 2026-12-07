@@ -216,6 +216,45 @@ int main() {
     assert(stable_baseline.at("video.texture_filtering")=="stable");
     player_settings_configure(path,stable_baseline); // real next-launch re-read
     assert(s_player_setting_values.at("video.texture_filtering")=="stable");
+    /* A File setting (post_shader) is a list of the title's .pfx files in shaders,
+     * named by their "# name:" line, with Off first; the title's absolute
+     * baseline shows as the listed file, and a saved relative value resolves
+     * against the game root, never the working folder. */
+    const auto root=std::filesystem::path(path.string()+".root");
+    struct RootCleanup { std::filesystem::path p; ~RootCleanup(){std::error_code ec;std::filesystem::remove_all(p,ec);} } root_cleanup{root};
+    std::filesystem::create_directories(root/"shaders");
+    { std::ofstream f(root/"shaders"/"warm.pfx",std::ios::binary); f<<"pfx 1\r\n# Warmer colours.\r\n# name: Zesty warm\r\npass a\r\n"; }
+    { std::ofstream f(root/"shaders"/"basic.pfx"); f<<"pfx 1\npass a\n"; }
+    { std::ofstream f(root/"shaders"/"notes.txt"); f<<"# name: not a preset\n"; }
+    auto file_baseline=stable_baseline;
+    file_baseline["video.post_shader"]=(root/"shaders"/"warm.pfx").string();
+    { std::ofstream f(path); f<<"[video]\n"; }
+    player_settings_configure(path,file_baseline,root);
+    RecompLauncherCModOption post{};
+    bool found_post=false;
+    for(int i=0;provider->feature_option_get(nullptr,kPlayerSettingsPackage,"display",i,&post);++i)
+        if(std::string(post.id)=="video.post_shader") { found_post=true;break; }
+    assert(found_post && post.type==RECOMP_MOD_OPTION_CHOICE && post.choice_count==3);
+    assert(std::string(post.value)=="shaders/warm.pfx");
+    const char* const want[][2]={{"","Off (original picture)"},{"shaders/basic.pfx","basic.pfx"},{"shaders/warm.pfx","Zesty warm"}};
+    for(int i=0;i<3;++i) {
+        RecompLauncherCModChoice choice{};
+        assert(provider->feature_choice_get(nullptr,kPlayerSettingsPackage,"display","video.post_shader",i,&choice));
+        assert(std::string(choice.value)==want[i][0] && std::string(choice.label)==want[i][1]);
+    }
+    assert(provider->feature_set_option(nullptr,kPlayerSettingsPackage,"display","video.post_shader","shaders/basic.pfx"));
+    g_player_files_root=root;
+    apply_extra_player_settings(PSXRecompV4::load_user_settings(path),intro,audio);
+    assert(std::filesystem::path(g_video_post_shader)==(root/"shaders"/"basic.pfx").lexically_normal());
+    // A hand-written path outside the list is kept and offered as Custom.
+    assert(provider->feature_set_option(nullptr,kPlayerSettingsPackage,"display","video.post_shader","mine/odd.pfx"));
+    RecompLauncherCModChoice custom{};
+    assert(provider->feature_choice_get(nullptr,kPlayerSettingsPackage,"display","video.post_shader",3,&custom));
+    assert(std::string(custom.value)=="mine/odd.pfx" && std::string(custom.label)=="Custom: odd.pfx");
+    assert(provider->feature_set_option(nullptr,kPlayerSettingsPackage,"display","video.post_shader",""));
+    apply_extra_player_settings(PSXRecompV4::load_user_settings(path),intro,audio);
+    assert(g_video_post_shader.empty());
+    g_player_files_root.clear();
     puts("PASS:36 actual provider edits -> TOML load -> startup owners; bounds/old snapshot/stub preservation");
     return 0;
 }

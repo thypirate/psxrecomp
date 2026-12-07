@@ -4,6 +4,9 @@ static int g_player_geometry_set=0, g_player_texture_set=0;
 static int g_player_texture_window_batching=1;
 /* PGXP page: CPU propagation (explicit only) and precise culling. */
 static int g_player_pgxp_cpu_set=0, g_player_pgxp_culling=0;
+/* The game root (where game.toml's own relative paths resolve): a relative
+ * File setting (post_shader) resolves against it, never the working folder. */
+static std::filesystem::path g_player_files_root;
 static void apply_extra_player_settings(const PSXRecompV4::UserSettings& prefs,
                                       bool& keep_intro,int& audio_buffer) {
     /* Internal resolution, CRT filter, image filtering, post-processing,
@@ -16,7 +19,8 @@ static void apply_extra_player_settings(const PSXRecompV4::UserSettings& prefs,
         const auto id=PSXRecompV4::player_setting_id(spec);
         auto found=prefs.extra_player_settings.find(id);
         if (found==prefs.extra_player_settings.end() || !PSXRecompV4::player_setting_valid(spec,found->second)) continue;
-        const auto& value=found->second;
+        const auto value=spec.kind==PSXRecompV4::PlayerSettingKind::File
+            ? PSXRecompV4::player_setting_file_path(g_player_files_root,found->second) : found->second;
         (void)psx_host_enh_player_set(id.c_str(),value.c_str());
         if (id=="video.antialiasing_mode") { g_video_post_aa=value=="off" ? 0 : value=="fxaa" ? 1 : value=="smaa" ? 3 : 2; }
         if (id=="video.bloom") { g_video_bloom=static_cast<decltype(g_video_bloom)>(std::strtod(value.c_str(),nullptr)); }

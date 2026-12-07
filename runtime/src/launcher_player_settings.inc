@@ -26,6 +26,10 @@ const PlayerSettingsPage kPlayerSettingsPages[] = {
 constexpr int kPlayerSettingsPageCount=int(sizeof kPlayerSettingsPages/sizeof kPlayerSettingsPages[0]);
 std::filesystem::path s_player_settings_path;
 std::map<std::string,std::string> s_player_setting_values;
+/* File settings: the game root their relative values resolve against, and the
+ * files each offers (listed once, when the launcher opens). */
+std::filesystem::path s_player_files_root;
+std::map<std::string,std::vector<PSXRecompV4::PlayerFileChoice>> s_player_file_choices;
 std::string s_player_settings_error;
 const RecompLauncherCModProvider* s_player_settings_original=nullptr;
 RecompLauncherCModProvider s_player_settings_provider{};
@@ -103,16 +107,39 @@ void player_settings_merge(PlayerPreferences& seed) {
     });
 }
 void player_settings_configure(const std::filesystem::path& path,
-                                std::map<std::string,std::string> baseline) {
+                                std::map<std::string,std::string> baseline,
+                                const std::filesystem::path& files_root={}) {
     s_player_settings_path=path;
     s_player_setting_values=std::move(baseline);
+    s_player_files_root=files_root;
+    s_player_file_choices.clear();
     const auto prefs=PSXRecompV4::load_user_settings(path);
     each_player_setting([&](const PlayerSpec& spec) {
         const std::string id=PSXRecompV4::player_setting_id(spec);
         std::string value;
         if (player_setting_typed_get(prefs,id,value)) s_player_setting_values[id]=value;
+        if (spec.kind!=PlayerKind::File) return;
+        /* The title's baseline arrives resolved (absolute); shown relative,
+         * it matches the listed file it names. */
+        auto& shown=s_player_setting_values[id];
+        shown=PSXRecompV4::player_setting_file_value(files_root,shown);
+        s_player_file_choices[id]=PSXRecompV4::player_setting_files(spec,files_root);
     });
     s_player_settings_error.clear();
+}
+/* A File setting's choices: "" (none), the listed files, then the current
+ * value when it names some other file (a hand-edited settings.toml). */
+std::vector<PSXRecompV4::PlayerFileChoice> player_file_choices(const PlayerSpec& spec) {
+    const std::string id=PSXRecompV4::player_setting_id(spec);
+    std::vector<PSXRecompV4::PlayerFileChoice> out{{"","Off (original picture)"}};
+    const auto listed=s_player_file_choices.find(id);
+    if (listed!=s_player_file_choices.end()) out.insert(out.end(),listed->second.begin(),listed->second.end());
+    const auto& current=s_player_setting_values[id];
+    if (std::none_of(out.begin(),out.end(),[&](const PSXRecompV4::PlayerFileChoice& c) { return c.value==current; })) {
+        const auto name=std::filesystem::u8path(current).filename().u8string();
+        out.push_back({current,"Custom: "+std::string(name.begin(),name.end())});
+    }
+    return out;
 }
 
 bool player_settings_own(const char* package) { return package && !std::strcmp(package,kPlayerSettingsPackage); }
@@ -161,6 +188,7 @@ int player_settings_option(void* context,const char* package,const char* feature
                   id=="audio.spu_hq"?" On or off replaces the game's own choice.":
                   id=="video.rewind"?" Needs a build with rewind; the Rewind hotkey steps back.":
                   id=="video.pgxp_culling"?" Needs PGXP vertex correction. Never used in netplay.":
+                  id=="video.post_shader"?" Recolours or sharpens the finished picture (OpenGL). Off shows the game's own picture. Lists the game's shaders/*.pfx; put your own .pfx there to add it.":
                   spec->kind==PlayerKind::ResolutionFloor?" Use native,720p,1080p,4k,display,1x-32x or a fixed height.":"");
     if (spec->kind==PlayerKind::Boolean) out->type=RECOMP_MOD_OPTION_BOOLEAN;
     else if (spec->kind==PlayerKind::Integer) {
@@ -170,6 +198,9 @@ int player_settings_option(void* context,const char* package,const char* feature
         out->type=RECOMP_MOD_OPTION_CHOICE;
         out->choice_count=1;
         for (const char* p=spec->choices;*p;++p) out->choice_count+=*p==',';
+    } else if (spec->kind==PlayerKind::File) {
+        out->type=RECOMP_MOD_OPTION_CHOICE;
+        out->choice_count=(int)player_file_choices(*spec).size();
     } else out->type=RECOMP_MOD_OPTION_TEXT;
     return 1;
 }
@@ -177,6 +208,14 @@ int player_settings_choice(void* context,const char* package,const char* feature
     if (!player_settings_own(package)) return s_player_settings_original->feature_choice_get
         ? s_player_settings_original->feature_choice_get(context,package,feature,option,index,out):0;
     const auto* spec=player_setting_named(option);
+    if (spec && spec->kind==PlayerKind::File && index>=0 && out) {
+        const auto choices=player_file_choices(*spec);
+        if (index>=(int)choices.size()) return 0;
+        *out={};
+        std::snprintf(out->value,sizeof out->value,"%s",choices[index].value.c_str());
+        std::snprintf(out->label,sizeof out->label,"%s",choices[index].label.c_str());
+        return 1;
+    }
     if (!spec || spec->kind!=PlayerKind::Choice || index<0 || !out) return 0;
     std::istringstream list(spec->choices);
     std::string value;

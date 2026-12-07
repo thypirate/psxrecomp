@@ -46,6 +46,10 @@ int main(void) {
           c.pass[1].scale == 1.0f && c.uses_mask && c.pass[0].reuse_generated &&
           !c.pass[1].reuse_generated, "custom chain fields (the window pass always runs)");
     pfx_chain_free(&c);
+    check(parse("pfx 1\npass a\n shader builtin:blur\n input t source\n input m mask3d\n", &c, err) &&
+          c.pass[0].in[1].from == PFX_IN_MASK3D && c.uses_mask3d && !c.uses_mask,
+          "mask3d input: its own source, not the bloom mask");
+    pfx_chain_free(&c);
 
     static const struct { const char *text, *want; } bad[] = {
         { "pass a\n", "line 1: expected 'pfx 1' first" },

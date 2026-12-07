@@ -16,7 +16,8 @@
  * thread included), and Smooth motion's generated frames run stages 1 and 2.
  *
  * Inputs a pass may read: `source` (the composed image, one shared copy),
- * `mask` (optional: the primitive-derived "may glow" mask, see below), and
+ * `mask` (optional: the primitive-derived "may glow" mask, see below),
+ * `mask3d` (optional: 1 where a 3D primitive is on top, see below), and
  * earlier passes' targets. The executor owns target allocation and lifetime,
  * program build/cache, uniform binding (u_rcp, u_size, u_org and the preset's
  * uniforms) and GL state: everything the pass touches is put back.
@@ -28,7 +29,17 @@
  * centre copies, Smooth motion surfaces). At the present they are blitted
  * from the presented surface into a window-sized stencil and turned into an
  * R8 texture (1 = lit). A temporal-blending in-between present reuses the last
- * mask. A chain that does not read `mask` costs none of this. */
+ * mask. A chain that does not read `mask` costs none of this.
+ *
+ * `mask3d` is the same machinery on stencil bit 2, with a stricter rule: set
+ * by 3D (PGXP-proven) fragments, cleared by every 2D fragment, opaque,
+ * see-through or additive. 1 therefore means "the game drew a 3D surface
+ * here and nothing 2D over it", so a look that writes only where it is 1
+ * leaves HUD, menus, text, overlays and movies exactly as the game drew
+ * them, even when they are additive (which `mask` keeps lit for bloom).
+ * A see-through 2D wash (one covering 1/32 of the drawing area or more, or a
+ * textured polygon: fades, fog, light pools) keeps the mark instead
+ * (bcls_wash in gpu_gl_renderer.c). */
 /* The GL-free preset parser is compiled into this translation unit (every
  * build and GL fixture that compiles the renderer gets it with no extra
  * source); runtime/tests/test_postfx_chain.c builds it alone. */
@@ -91,6 +102,10 @@ static GLint  s_mmap_uUv = -1, s_mmap_uS = -1, s_mmap_uSrc = -1, s_mmap_uDst = -
  * depth-stencil blit is needed (one costs the CPU milliseconds on macOS). */
 typedef struct { GLuint rb, tex, fbo; int w, h; } PfxSurfMask;
 static PfxSurfMask s_smask[2];
+/* `mask3d` (stencil bit 2, "3D on top"): the same, in its own textures. */
+static PfxSurfMask s_smask3d[2];
+static GLuint s_mask3d_tex = 0, s_mask3d_fbo = 0;
+static int    s_mask3d_w = 0, s_mask3d_h = 0, s_mask3d_ok = 0;
 /* `depth`: each surface's depth-stencil renderbuffer is blitted into a depth
  * texture of its size (dtex/dfbo), then mapped to the window as view depth sz
  * (GTE screen z; PGXP writes zn = 1 - 512/(sz + 256)) in an R32F texture. */
@@ -179,12 +194,16 @@ static void pfx_stage_unload(PfxStage *st) {
 /* Which stages read the mask decides whether draws keep it. */
 static void pfx_mask_wanted_update(void) {
     gte_postfx_projection_enable(postfx_active());
-    int want = 0;
+    int want = 0, want3d = 0;
     for (int i = 0; i < PFX_NSTAGES; i++) {
         if (!pfx_stage_on(i)) continue;
         if (i == PFX_STAGE_BLOOM) want = 1;          /* the bloom preset reads it */
         else if (s_pfx[i].loaded && s_pfx[i].chain.uses_mask) want = 1;
+        if (s_pfx[i].loaded && s_pfx[i].chain.uses_mask3d) want3d = 1;
     }
+    s_bcls_glow = want;
+    s_bcls_m3d = want3d;
+    want = want || want3d;
     s_pfx_depth_on = 0;
     for (int i = 0; i < PFX_NSTAGES; i++)
         if (pfx_stage_on(i) && s_pfx[i].loaded && s_pfx[i].chain.uses_depth) s_pfx_depth_on = 1;
@@ -215,8 +234,8 @@ static int pfx_stage_load(int i) {
         for (int k = 0; k < st->chain.pass[p].ninputs; k++)
             if (st->chain.pass[p].in[k].from == PFX_IN_HISTORY) st->hist[p] = 1;
     if (i == PFX_STAGE_USER) {
-        fprintf(stdout, "psxrecomp: post shader '%s' (%d passes%s)\n", s_pfx_user_path,
-                st->chain.npasses, st->chain.uses_mask ? ", mask" : "");
+        fprintf(stdout, "psxrecomp: post shader '%s' (%d passes%s%s)\n", s_pfx_user_path,
+                st->chain.npasses, st->chain.uses_mask ? ", mask" : "", st->chain.uses_mask3d ? ", mask3d" : "");
         snprintf(s_pfx_user_status, sizeof s_pfx_user_status, "parsed: %d passes", st->chain.npasses);
     }
     return 1;
@@ -344,10 +363,9 @@ static GLuint pfx_lut_tex(int from) {
 }
 
 /* Window-sized mask from the presented surface's marks (fresh) or the last. */
-/* The marks of rect r (surface px) of surface rb (tw x th px) into slot k's
- * R8 texture: 0 over the rect, then 1 where stencil bit 1 is set. */
-static int pfx_surf_mask(int k, GLuint rb, int tw, int th, const int r[4]) {
-    PfxSurfMask *m = &s_smask[k];
+/* The marks of rect r (surface px) of surface rb (tw x th px) into m's
+ * R8 texture: 0 over the rect, then 1 where stencil `bit` is set. */
+static int pfx_surf_mask(PfxSurfMask *m, GLuint bit, GLuint rb, int tw, int th, const int r[4]) {
     if (m->rb != rb || m->w != tw || m->h != th) {
         pfx_tex_alloc(&m->tex, tw, th, -1, 1);
         pfx_fbo_attach(&m->fbo, m->tex);
@@ -361,29 +379,30 @@ static int pfx_surf_mask(int k, GLuint rb, int tw, int th, const int r[4]) {
     p_glUniform1f(s_mask_uV, 0.0f);
     post_fullscreen(s_mask_prog, s_mask_uUv);
     glEnable(GL_STENCIL_TEST);
-    glStencilFunc(GL_EQUAL, 0x02, 0x02);
+    glStencilFunc(GL_EQUAL, (GLint)bit, bit);
     glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
     p_glUniform1f(s_mask_uV, 1.0f);
     post_fullscreen(s_mask_prog, s_mask_uUv);
     glDisable(GL_STENCIL_TEST);
     return 1;
 }
-/* Slot k's rect r into window columns [x0, x1) of the lw x lh mask, the way
+/* m's rect r into window columns [x0, x1) of the lw x lh mask fbo, the way
  * a NEAREST blit (row 0 = the rect's bottom) would map it. */
-static void pfx_mask_map(int k, const int r[4], int x0, int x1, int lh) {
-    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_mask_fbo);
+static void pfx_mask_map(const PfxSurfMask *m, GLuint fbo, const int r[4], int x0, int x1, int lh) {
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, fbo);
     glViewport(x0, 0, x1 - x0, lh);
     p_glUseProgram(s_mask_map_prog);
     p_glActiveTexture(PSXGL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, s_smask[k].tex);
+    glBindTexture(GL_TEXTURE_2D, m->tex);
     p_glUniform1i(s_mmap_uS, 0);
     p_glUniform4i(s_mmap_uSrc, r[0], r[1], r[2], r[3]);
     p_glUniform4f(s_mmap_uDst, (float)x0, (float)(x1 - x0), (float)lh, 0.0f);
     post_fullscreen(s_mask_map_prog, s_mmap_uUv);
 }
 
-/* Window-sized mask from the presented surface's marks (fresh) or the last. */
-static int pfx_mask_build(int fresh, int lw, int lh) {
+/* Window-sized mask (m3d: mask3d) from the presented surface's marks (fresh)
+ * or the last. */
+static int pfx_mask_build(int m3d, int fresh, int lw, int lh) {
     if (!s_mask_prog) {
         s_mask_prog = build_program(PRESENT_VS,
             "#version 330\nin vec2 v_uv; out vec4 o; uniform float u_v;\nvoid main(){ o = vec4(u_v); }\n");
@@ -404,23 +423,28 @@ static int pfx_mask_build(int fresh, int lw, int lh) {
         s_mmap_uSrc = p_glGetUniformLocation(s_mask_map_prog, "u_src");
         s_mmap_uDst = p_glGetUniformLocation(s_mask_map_prog, "u_dst");
     }
-    if (s_mask_w != lw || s_mask_h != lh) {
-        pfx_tex_alloc(&s_mask_tex, lw, lh, -1, 1);
-        pfx_fbo_attach(&s_mask_fbo, s_mask_tex);
-        s_mask_w = lw; s_mask_h = lh; s_mask_ok = 0;
+    GLuint *tex = m3d ? &s_mask3d_tex : &s_mask_tex, *fbo = m3d ? &s_mask3d_fbo : &s_mask_fbo;
+    int *w = m3d ? &s_mask3d_w : &s_mask_w, *h = m3d ? &s_mask3d_h : &s_mask_h;
+    int *ok = m3d ? &s_mask3d_ok : &s_mask_ok;
+    PfxSurfMask *sm = m3d ? s_smask3d : s_smask;
+    const GLuint bit = m3d ? 0x04 : 0x02;
+    if (*w != lw || *h != lh) {
+        pfx_tex_alloc(tex, lw, lh, -1, 1);
+        pfx_fbo_attach(fbo, *tex);
+        *w = lw; *h = lh; *ok = 0;
     }
     if (fresh && s_mask_src_valid) {
-        pfx_surf_mask(0, s_mask_src_rb, s_mask_src_tw, s_mask_src_th, s_mask_src);
+        pfx_surf_mask(&sm[0], bit, s_mask_src_rb, s_mask_src_tw, s_mask_src_th, s_mask_src);
         if (s_mask_ctr_valid)
-            pfx_surf_mask(1, s_mask_ctr_rb, s_mask_ctr_tw, s_mask_ctr_th, s_mask_ctr);
-        pfx_mask_map(0, s_mask_src, 0, lw, lh);
+            pfx_surf_mask(&sm[1], bit, s_mask_ctr_rb, s_mask_ctr_tw, s_mask_ctr_th, s_mask_ctr);
+        pfx_mask_map(&sm[0], *fbo, s_mask_src, 0, lw, lh);
         if (s_mask_ctr_valid) {
             const int c0 = (int)lrintf(s_mask_ctr_x0 * (float)lw), c1 = (int)lrintf(s_mask_ctr_x1 * (float)lw);
-            if (c1 > c0) pfx_mask_map(1, s_mask_ctr, c0, c1, lh);
+            if (c1 > c0) pfx_mask_map(&sm[1], *fbo, s_mask_ctr, c0, c1, lh);
         }
-        s_mask_ok = 1;
+        *ok = 1;
     }
-    return s_mask_ok;
+    return *ok;
 }
 
 /* Slot k: surface rb (tw x th) blitted into its depth texture. */
@@ -599,6 +623,7 @@ static int pfx_stage_run(PfxStage *st, int generated, int lx, int ly, int lw, in
             const GLuint t = from == PFX_IN_SOURCE ? s_post_copy_tex
                            : from == PFX_IN_SOURCE_DOWN ? st->dtex[i]
                            : from == PFX_IN_MASK ? s_mask_tex
+                           : from == PFX_IN_MASK3D ? s_mask3d_tex
                            : from == PFX_IN_DEPTH ? s_depth_tex
                            : from == PFX_IN_HISTORY ? st->htex[i]
                            : (from == PFX_IN_SMAA_AREA || from == PFX_IN_SMAA_SEARCH) ? pfx_lut_tex(from)
@@ -697,15 +722,19 @@ static void postfx_present(int fresh, int with_aa, int lx, int ly, int lw, int l
     PfxGlState saved;
     pfx_state_save(&saved);
     glDisable(GL_BLEND); glDisable(GL_DEPTH_TEST); glDisable(GL_SCISSOR_TEST); glDisable(GL_STENCIL_TEST);
-    int mask_done = 0, mask_ok = 0, depth_done = 0, depth_ok = 0;
+    int mask_done = 0, mask_ok = 0, m3d_done = 0, m3d_ok = 0, depth_done = 0, depth_ok = 0;
     for (int i = 0; i < PFX_NSTAGES; i++) {
         if (!pfx_stage_on(i)) continue;
         if (pfx_stage_is_aa(i) && !with_aa) continue;
         if (!pfx_stage_load(i)) continue;
         PfxStage *st = &s_pfx[i];
         if (st->chain.uses_mask) {
-            if (!mask_done) { mask_ok = pfx_mask_build(src_fresh, lw, lh); mask_done = 1; }
+            if (!mask_done) { mask_ok = pfx_mask_build(0, src_fresh, lw, lh); mask_done = 1; }
             if (!mask_ok) continue;                  /* no marks yet */
+        }
+        if (st->chain.uses_mask3d) {
+            if (!m3d_done) { m3d_ok = pfx_mask_build(1, src_fresh, lw, lh); m3d_done = 1; }
+            if (!m3d_ok) continue;                   /* no marks yet */
         }
         if (st->chain.uses_depth) {
             if (!depth_done) { depth_ok = pfx_depth_build(src_fresh, lw, lh); depth_done = 1; }
@@ -765,6 +794,8 @@ static void postfx_release(void) {
     s_mask_tex = s_mask_fbo = s_mask_prog = s_mask_map_prog = 0;
     s_smaa_area_tex = s_smaa_search_tex = 0;
     memset(s_smask, 0, sizeof s_smask);
+    memset(s_smask3d, 0, sizeof s_smask3d);
+    s_mask3d_tex = s_mask3d_fbo = 0; s_mask3d_w = s_mask3d_h = 0; s_mask3d_ok = 0;
     s_depth_tex = s_depth_fbo = s_depth_map_prog = 0; s_depth_w = s_depth_h = 0; s_depth_ok = 0;
     memset(s_sdepth, 0, sizeof s_sdepth);
     for (int i = 0; i < PFX_NSTAGES; i++)

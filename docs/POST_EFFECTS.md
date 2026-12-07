@@ -34,7 +34,7 @@ touches.
 pfx 1                              # required first line
 pass <name>                        # the last pass writes the window
   shader <file.glsl|builtin:name>  # file paths resolve next to the preset
-  input <sampler> <source|source_down|mask|depth|history|smaa_area|smaa_search|previous|<earlier pass>>
+  input <sampler> <source|source_down|mask|mask3d|depth|history|smaa_area|smaa_search|previous|<earlier pass>>
   scale <f>                        # target size as a fraction of the game rect (default 1)
   format rgba8|rgba16f             # default rgba8
   filter linear|nearest            # how later passes sample this target
@@ -46,6 +46,24 @@ pass <name>                        # the last pass writes the window
   generated reuse|run              # Smooth motion generated frames: keep this pass's
                                    # target from the last real frame (default: run)
 ```
+
+## Picking a preset in the launcher
+
+The launcher's Display page lists every `.pfx` in the title's `shaders/`
+folder (under the game root, where `game.toml`'s own paths resolve) as
+"Post-effect preset", with "Off (original picture)" first; a hand-written path elsewhere shows as
+"Custom: <file>". A preset names itself with a comment line among its first 64
+lines; without one the file name is shown:
+
+```
+pfx 1
+# name: Cinematic
+```
+
+The choice is saved as `[video] post_shader` in `settings.toml`, relative to
+the game root (`"shaders/cinematic.pfx"`), and a relative value there resolves
+against the game root too, never the working folder. Players add their own
+look by dropping a `.pfx` (and its shaders) into `shaders/`.
 
 A shader file is a GLSL 330 fragment body. It is appended to this header:
 
@@ -96,8 +114,31 @@ hr surface directly. Generated frames reuse the newer real frame's mask. A chain
 does not read `mask` costs none of this.
 
 Bloom uses the mask at both ends: only lit pixels feed its bright pass, and
-only lit pixels take the glow back. HUD pixels are therefore never changed,
-even next to a lamp.
+only lit pixels take the glow back. Opaque HUD pixels are therefore never
+changed, even next to a lamp; additive HUD and menu text is lit, so it can
+glow and take glow (a game that draws its HUD additively shows this).
+
+## The mask3d input
+
+`mask3d` is the same mechanism on stencil bit 2 with a stricter rule: 1 where
+a 3D primitive drew and nothing 2D was drawn over it since; every 2D fragment
+clears it, opaque, see-through or additive. A look that only writes where
+`mask3d` is 1 (`o = mix(original, graded, mask3d)`) therefore leaves the HUD,
+menus, text, overlays and movies exactly as the game drew them, including
+additive text, which `mask` keeps lit for bloom. So that looks do not switch
+off under the game's own lighting and screen effects, a see-through 2D
+primitive the 3D still shows through is a wash and leaves the mark as it was:
+any see-through 2D primitive whose bounds cover at least 1/32 of the drawing
+area (a fade, a tint, a darkness or fog layer, a night-vision filter), and
+any see-through textured polygon (light pools, light maps, smoke and glows,
+often drawn as small tiles). Text, icons and HUD art are sprites (rectangle
+commands) and HUD boxes and bars small flat shapes, so they still clear it.
+This is a heuristic: a game that draws its HUD text with see-through
+textured polygons over 3D would see those pixels graded. A large see-through
+2D panel over 3D (a pause menu backing) also keeps the 3D under it marked,
+while its text still clears. It costs one
+or two extra stencil-only draws per batch, only while a loaded chain reads it,
+and is resolved and reused exactly like `mask`.
 
 ## Depth, history, time and live uniforms
 

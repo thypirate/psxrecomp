@@ -1447,7 +1447,9 @@ static GlPresEvent s_pres_ring[GL_PRES_RING_CAP];
 static uint64_t    s_pres_seq = 0;
 
 static float s_bloom = 0.0f;           /* [video] bloom strength (gl_postfx.inc) */
-static int   s_bcls_on = 0;            /* draws keep the "may glow" mask (a chain reads it) */
+static int   s_bcls_on = 0;            /* draws keep marks for a chain (mask and/or mask3d) */
+static int   s_bcls_glow = 0;          /* ...the "may glow" mark, stencil bit 1 (`mask`) */
+static int   s_bcls_m3d = 0;           /* ...the "3D on top" mark, stencil bit 2 (`mask3d`) */
 static int  postfx_active(void);
 static void postfx_present(int fresh, int with_aa, int lx, int ly, int lw, int lh);
 static void local_pair_present_shared(int *lx, int *ly, int *lw, int *lh);
@@ -1870,12 +1872,15 @@ static const char *GEO_FS =
     "#version 330\n"
     "noperspective in vec4 v_col; smooth in vec3 v_col_p; flat in int v_cp; out vec4 frag;\n"
     "noperspective in float v_b3d;\n"
-    "uniform int u_bcls;   /* bloom source pass (gl_postfx.inc): 0 off, 2 clear, 1 mark */\n"
+    "uniform int u_bcls;   /* mark pass (gl_postfx.inc): 0 off, 2 clear, 1 mark, 3 2D, 4 3D */\n"
     "uniform int u_badd;   /* this batch blends additively */\n"
     "noperspective in vec2 v_npos; flat in int v_dith;\n"
     PSX_DITHER_GLSL
     "void main(){\n"
-    "  if (u_bcls != 0) { if (u_bcls == 1 && !(v_b3d > 0.999 || u_badd != 0)) discard; frag = vec4(0.0); return; }\n"
+    "  if (u_bcls != 0) {\n"
+    "    if (u_bcls == 1 && !(v_b3d > 0.999 || u_badd != 0)) discard;\n"
+    "    if (u_bcls >= 3 && (u_bcls == 3) == (v_b3d > 0.999)) discard;   /* 3: 2D, 4: 3D */\n"
+    "    frag = vec4(0.0); return; }\n"
     "  frag = v_cp != 0 ? vec4(v_col_p, v_col.a) : v_col;\n"
     "  frag.rgb = psx_dither(frag.rgb, v_npos, v_dith); }\n";
 
@@ -2249,6 +2254,7 @@ static const char *TEX_FS =
     "  if (u_bcls != 0) {   /* 3D, or additive (modes 1 and 3) semi texels */\n"
     "    if (u_bcls == 1 && !(v_b3d > 0.999 || ((v_semi == 2 || v_semi == 4) && stp == 1))) discard;\n"
     "    if (u_bcls == 2 && v_semi != 0 && stp == 1) discard;   /* see-through: keeps what is under */\n"
+    "    if (u_bcls >= 3 && (u_bcls == 3) == (v_b3d > 0.999)) discard;   /* 3: 2D texels, 4: 3D */\n"
     "    frag = vec4(0.0); blend_factor = vec4(0.0); return;\n"
     "  }\n"
     "  if (u_semipass == 1 && stp == 1) discard;\n"
@@ -4038,13 +4044,17 @@ static void bcls_begin(int tex, int additive) {
     glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
     glDisable(GL_BLEND);
     glEnable(GL_STENCIL_TEST);
-    glStencilMask(0x02);
     glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
     if (!tex) p_glUniform1i(s_geo_uBadd, additive);
 }
-/* pass 2: clear bit 1 under every covered pixel; pass 1: set it on sources. */
+/* Bit 1 ("may glow", `mask`): pass 2 clears it under every covered pixel,
+ * pass 1 sets it on sources. Bit 2 ("3D on top", `mask3d`): pass 3 clears it
+ * under every 2D fragment, see-through and additive ones included (HUD text,
+ * menus, overlays), pass 4 sets it under every 3D fragment. */
 static void bcls_pass(int tex, int pass) {
-    glStencilFunc(GL_ALWAYS, pass == 1 ? 0x02 : 0x00, 0xFF);
+    const GLuint bit = pass >= 3 ? 0x04 : 0x02;
+    glStencilMask(bit);
+    glStencilFunc(GL_ALWAYS, (pass == 1 || pass == 4) ? (GLint)bit : 0x00, 0xFF);
     p_glUniform1i(tex ? s_tex_uBcls : s_geo_uBcls, pass);
 }
 /* Back to an untextured draw's state: its blend and mask-bit stencil. */
@@ -4063,10 +4073,54 @@ static void bcls_end_geo(int semi, int mask, int check) {
  * both, clear then set. Each pass is a full draw of the batch. */
 enum { BCLS_CLEAR = 1, BCLS_SET = 2 };
 static int bcls_passes(int semi, int b3d) {
+    if (!s_bcls_glow) return 0;
     if (semi >= 0) return BCLS_SET;
     if (b3d == 1) return BCLS_SET;
     if (b3d == 0) return BCLS_CLEAR;
     return BCLS_CLEAR | BCLS_SET;
+}
+/* The `mask3d` passes: every primitive takes part, opaque or not, so a 2D
+ * draw clears bit 2 and a 3D one sets it. b3d 2 is a 2D wash (bcls_wash):
+ * the 3D under it still shows through, so it keeps the mark as it was. */
+static int bcls_passes_3d(int b3d) {
+    if (!s_bcls_m3d || b3d == 2) return 0;
+    if (b3d == 1) return BCLS_SET;
+    if (b3d == 0) return BCLS_CLEAR;
+    return BCLS_CLEAR | BCLS_SET;
+}
+/* A wash: a 2D semi-transparent primitive the 3D still shows through, which
+ * keeps `mask3d` as it was instead of clearing it. Two kinds:
+ *  - any such primitive whose bounds cover at least 1/32 of the drawing
+ *    area: a fade, a tint, a darkness or fog layer, a night-vision filter.
+ *    HUD pieces and glyphs are far smaller (a glyph is about 1/1000 of the
+ *    screen, a HUD box about 1/80), so they still clear it;
+ *  - a textured polygon (bcls_tex_poly_wash): games draw light pools, light
+ *    maps, smoke and glows as see-through textured polygons, often in small
+ *    tiles, while text, icons and HUD art are sprites (rectangle commands)
+ *    and HUD boxes and bars flat shapes, which still clear it.
+ * Only asked while a chain reads `mask3d`. */
+static int bcls_wash(int semi, int x0, int y0, int x1, int y1) {
+    if (!s_bcls_m3d || semi < 0) return 0;
+    if (x0 < s_area_x1) x0 = s_area_x1;
+    if (y0 < s_area_y1) y0 = s_area_y1;
+    if (x1 > s_area_x2 + 1) x1 = s_area_x2 + 1;
+    if (y1 > s_area_y2 + 1) y1 = s_area_y2 + 1;
+    const long area = (long)(s_area_x2 + 1 - s_area_x1) * (long)(s_area_y2 + 1 - s_area_y1);
+    return x1 > x0 && y1 > y0 && area > 0 && 32L * (long)(x1 - x0) * (long)(y1 - y0) >= area;
+}
+static int bcls_tex_poly_wash(int semi) {
+    return s_bcls_m3d && semi >= 0 && (!s_prim_rect || s_poly_rect);
+}
+static int bcls_prim_wash(int semi, const int *xs, const int *ys, int n) {
+    if (!s_bcls_m3d || semi < 0 || n <= 0) return 0;
+    int x0 = xs[0], x1 = xs[0], y0 = ys[0], y1 = ys[0];
+    for (int i = 1; i < n; i++) {
+        if (xs[i] < x0) x0 = xs[i];
+        if (xs[i] > x1) x1 = xs[i];
+        if (ys[i] < y0) y0 = ys[i];
+        if (ys[i] > y1) y1 = ys[i];
+    }
+    return bcls_wash(semi, x0, y0, x1, y1);
 }
 /* Mode 2 is the full draw-area depth rectangle emitted by depth_clear_now.
  * Its queued surface scissor already clips it to the same pixels. A hardware
@@ -4088,6 +4142,9 @@ static int bcls_passes(int semi, int b3d) {
             bcls_begin(0, (semi) == 1 || (semi) == 3);                        \
             if (bcls_p_ & BCLS_CLEAR) { bcls_pass(0, 2); DRAW; }              \
             if (bcls_p_ & BCLS_SET)   { bcls_pass(0, 1); DRAW; }              \
+            const int bcls_q_ = bcls_passes_3d((b3d));                         \
+            if (bcls_q_ & BCLS_CLEAR) { bcls_pass(0, 3); DRAW; }              \
+            if (bcls_q_ & BCLS_SET)   { bcls_pass(0, 4); DRAW; }              \
             bcls_end_geo((semi), (mask), (check));                            \
         }                                                                     \
     } while (0)
@@ -4143,6 +4200,9 @@ static void tex_draw_passes_ex(int nverts, int semi, int tb_mask, int check,
         bcls_begin(1, 0);
         if (bp & BCLS_CLEAR) { bcls_pass(1, 2); glDrawArrays(GL_TRIANGLES, 0, nverts); }
         if (bp & BCLS_SET)   { bcls_pass(1, 1); glDrawArrays(GL_TRIANGLES, 0, nverts); }
+        const int bq = bcls_passes_3d(b3d);
+        if (bq & BCLS_CLEAR) { bcls_pass(1, 3); glDrawArrays(GL_TRIANGLES, 0, nverts); }
+        if (bq & BCLS_SET)   { bcls_pass(1, 4); glDrawArrays(GL_TRIANGLES, 0, nverts); }
         /* Back to the state the branch above ended in. */
         p_glUniform1i(s_tex_uBcls, 0);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -5116,7 +5176,8 @@ static void gpu_geometry(GLenum mode, const int *xs, const int *ys,
     const int dmode = n == 3 ? pgxp_tri_depth_mode(semi) : 0;
     if (dmode) depth_before_tri();
     /* Bloom on: 3D sources and the rest never share a batch (BCLS_DRAW). */
-    const int b3d = s_bcls_on && n == 3 && pgxp_tri_is_3d();
+    const int b3d = !s_bcls_on ? 0 : (n == 3 && pgxp_tri_is_3d()) ? 1
+                  : bcls_prim_wash(semi, xs, ys, n) ? 2 : 0;
     if (s_fb_n > 0 && (s_fb_mode != GL_TRIANGLES || s_fb_semi != semi ||
                        s_fb_mask != (int)s_mask_set || s_fb_gate != gate ||
                        s_fb_depth != dmode || s_fb_b3d != b3d))
@@ -5268,6 +5329,8 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
         const int isolate = batch_class.isolate;
         const int tdmode = pgxp_tri_depth_mode(semi);
         if (tdmode) depth_before_tri();
+        const int tb3d = !s_bcls_on ? 0 : pgxp_tri_is_3d() ? 1
+                       : (bcls_prim_wash(semi, xs, ys, 3) || bcls_tex_poly_wash(semi)) ? 2 : 0;
         int reason = -1;
         if (s_tb_n > 0) {
             if (s_tb_bank_tex != s_selected_bank_tex || s_tb_bank_live_clut != s_selected_bank_live_clut || s_tb_hd_tex != hd_tex) reason = 0;
@@ -5285,7 +5348,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
             else if (tdmode != s_tb_depth) reason = 7;
             /* Bloom marks a batch in two passes (clear, then sources), so
              * one batch holds either 3D sources or not: painter order. */
-            else if (s_bcls_on && pgxp_tri_is_3d() != s_tb_b3d) reason = 7;
+            else if (tb3d != s_tb_b3d) reason = 7;
         }
         if (reason >= 0) {
             s_batch_reason[reason]++;
@@ -5295,7 +5358,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
         if (s_tb_n == 0) {            /* opening a batch: capture its keyed state */
             s_tb_semi = batch_semi; s_tb_mask = s_mask_set; s_tb_filter = filter; s_tb_gate = gate;
             s_tb_depth = tdmode;
-            s_tb_b3d = s_bcls_on && pgxp_tri_is_3d();
+            s_tb_b3d = tb3d;
             s_tb_bank_tex = s_selected_bank_tex;
             s_tb_bank_live_clut = s_selected_bank_live_clut;
             s_tb_hd_tex = hd_tex;
@@ -5389,7 +5452,9 @@ static void wide_flat_rect_direct(int wx, int y, int ww, int h, uint16_t c, int 
     p_glBindVertexArray(s_geo_vao);
     p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_geo_vbo);
     p_glBufferData(PSXGL_ARRAY_BUFFER, sizeof verts, verts, PSXGL_STREAM_DRAW);
-    BCLS_DRAW(semi, 0, (int)s_mask_set, s_mask_check, 0, glDrawArrays(GL_TRIANGLES, 0, 6));
+    BCLS_DRAW(semi, 0, (int)s_mask_set, s_mask_check,
+              bcls_wash(semi, s_area_x1, y, s_area_x1 + ww, y + h) ? 2 : 0,
+              glDrawArrays(GL_TRIANGLES, 0, 6));
     if (s_hiw) p_glUniform1f(s_geo_uShift, s_shift_hr);
     p_glUniform1f(s_geo_uXoff, 0.0f);
     p_glUniform1f(s_geo_uXhalf, 512.0f);
