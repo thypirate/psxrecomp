@@ -516,7 +516,7 @@ enum {
     RTH_WIDE_RECOVERY, RTH_INTERP_SUSPENDED, RTH_PRESENT_VRAM,
     RTH_PRESENT_WIDE, RTH_STATE, RTH_PEEK, RTH_RING_CAPTURE, RTH_DYN_STEP,
     RTH_FRAME, RTH_FG_SRC, RTH_DEPTH, RTH_HD_NOTE, RTH_DITHER, RTH_WIDE_FEEDBACK,
-    RTH_PRESENTATION_CAPTURE, RTH_VRAM_SYNC_COPY, RTH_POLY_RECT
+    RTH_PRESENTATION_CAPTURE, RTH_VRAM_SYNC_COPY, RTH_POLY_RECT, RTH_UPLOAD_SRC
 };
 /* GP0(A0) whose payload gpu.c is still streaming into its array (the
  * facade's vram_upload_open, emulation thread), tracked whatever the HD
@@ -2304,6 +2304,46 @@ static const char *BLIT_FS =
     "  frag = vec4(c.rgb, (stp || u_maskset != 0) ? 1.0 : 0.0);\n"
     "}\n";
 
+/* Filtered redraw of a 15-bit movie upload (mv_filter_rects): hr pixel P of
+ * block n = P / S takes texel n at fraction 0 and moves towards texel n+1, so
+ * the pack's top-left sample of every block is texel n exactly. Taps are
+ * integer fetches clamped to u_bounds (the movie's rect), never the VRAM
+ * around it. u_mode: 0 bilinear, 1 sharp-bilinear (ramp one hr pixel wide at
+ * the texel boundary), 2 Catmull-Rom (as the present shader's bicubic). */
+static const char *MVF_FS =
+    "#version 330\n"
+    "out vec4 frag;\n"
+    "uniform sampler2D u_src;\n"
+    "uniform int u_scale;\n"
+    "uniform ivec4 u_bounds;\n"
+    "uniform int u_mode;\n"
+    "vec3 tx(ivec2 p){ return texelFetch(u_src, clamp(p, u_bounds.xy, u_bounds.zw), 0).rgb; }\n"
+    "void main(){\n"
+    "  ivec2 P = ivec2(gl_FragCoord.xy);\n"
+    "  ivec2 n = P / u_scale;\n"
+    "  vec2 f = vec2(P - n * u_scale) / float(u_scale);\n"
+    "  vec3 c;\n"
+    "  if (u_mode == 2) {\n"
+    "    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));\n"
+    "    vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);\n"
+    "    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));\n"
+    "    vec2 w3 = f * f * (-0.5 + 0.5 * f);\n"
+    "    c = vec3(0.0);\n"
+    "    for (int j = 0; j < 4; j++) {\n"
+    "      float wy = j == 0 ? w0.y : j == 1 ? w1.y : j == 2 ? w2.y : w3.y;\n"
+    "      ivec2 q = n + ivec2(0, j - 1);\n"
+    "      c += (tx(q + ivec2(-1, 0)) * w0.x + tx(q) * w1.x +\n"
+    "            tx(q + ivec2(1, 0)) * w2.x + tx(q + ivec2(2, 0)) * w3.x) * wy;\n"
+    "    }\n"
+    "  } else {\n"
+    "    vec2 g = f;\n"
+    "    if (u_mode == 1) g = clamp((f - 0.5) * float(u_scale) + 0.5, 0.0, 1.0);\n"
+    "    c = mix(mix(tx(n), tx(n + ivec2(1, 0)), g.x),\n"
+    "            mix(tx(n + ivec2(0, 1)), tx(n + ivec2(1, 1)), g.x), g.y);\n"
+    "  }\n"
+    "  frag = vec4(clamp(c, 0.0, 1.0), 0.0);\n"
+    "}\n";
+
 /* Pack: re-encode the hr FBO into the native R16UI raw mirror. Runs over a
  * native-res viewport with scissor = dirty rect; each native pixel takes the
  * top-left sample of its S*S block (the sample at the exact native coord). */
@@ -2565,6 +2605,150 @@ static void depth_restore_ex(int mode, int tex, int n) {
     if (mode == 2) glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 }
 
+/* ---- 15-bit movie pictures: filtered upscale on upload -------------------
+ * A 24-bit movie is presented from the CPU mirror and reconstructed there by
+ * [video] fmv_filter (gl_renderer_present). A 15-bit movie is not: the game
+ * uploads each decoded picture into a framebuffer with GP0(A0) and often draws
+ * on top of it (SF3's title menu), and that framebuffer is presented from the
+ * hr FBO, where an upload lands as SxS replicated texels: hard stair-steps at
+ * 1440p while the cutscenes are smooth.
+ *
+ * gpu.c marks an upload whose payload came from 15-bit MDEC output
+ * (gr_vram_upload_source). Such rects are blitted as usual, then their hr
+ * pixels are redrawn from the same native texels (s_up_tex) with the
+ * fmv_filter reconstruction. Whatever the game draws afterwards lands on top
+ * and keeps its own sharpness.
+ *
+ * Guest VRAM stays exact. The pack (hr -> raw mirror -> CPU VRAM) reads the
+ * top-left sample of each SxS block, so the reconstruction grid puts texel
+ * n's centre on that sample: block n interpolates from texel n (fraction 0,
+ * where bilinear, sharp-bilinear and Catmull-Rom all return the texel exactly)
+ * towards texel n+1. The picture sits (S-1)/(2S) of a texel up-left of the
+ * nearest blit (0.42 texel at 6x): invisible, and the price of a pack that
+ * never sees a filtered value. Only RGB is written; alpha (the mask bit) and
+ * the stencil mirror keep what the blit wrote.
+ *
+ * Neighbours: taps clamp to the movie's own rect, never to the VRAM around it.
+ * A picture may arrive over several flushes (SF3 sends 20 16x240 strips over
+ * two frames); s_mv_done remembers the filtered region, and a later rect that
+ * extends it into a larger rectangle is redrawn 2 texels into it, so the seam
+ * that was clamped at the earlier flush is reconstructed with real
+ * neighbours. Any other write into s_mv_done (draw, fill, copy, plain upload)
+ * ends it, so that redraw never covers what the game drew. */
+static int s_mv_filter = 0;               /* VIDEO_FMV_FILTER_* for 15-bit movie uploads */
+static int s_mv_src_next = GR_UPLOAD_SRC_DATA;  /* source of the next transfer_in */
+static DirtyRect s_mv_rects[UP_RECTS_MAX];      /* pending movie rects (also in s_up_rects) */
+static int s_mv_nrects = 0;
+static DirtyRect s_mv_done;               /* filtered hr region nothing has written since */
+static GLuint s_mvf_prog = 0;
+static GLint s_mvf_uSrc = -1, s_mvf_uScale = -1, s_mvf_uBounds = -1, s_mvf_uMode = -1;
+static uint64_t s_mv_stats[3];            /* uploads tagged, rects filtered, native texels */
+
+static int mv_active(void) { return s_mv_filter > 0 && s_hr_scale > 1 && s_mvf_prog; }
+static int mv_rect_hit(const DirtyRect *r, int x0, int y0, int x1, int y1) {
+    return r->set && x0 <= r->x1 && x1 >= r->x0 && y0 <= r->y1 && y1 >= r->y0;
+}
+static void mv_reset(void) {
+    s_mv_nrects = 0;
+    rect_clear(&s_mv_done);
+    s_mv_src_next = GR_UPLOAD_SRC_DATA;
+}
+/* A GPU write (draw bbox, fill, copy destination) into the hr surface. */
+static void mv_note_gpu_write(int x0, int y0, int x1, int y1) {
+    if (mv_rect_hit(&s_mv_done, x0, y0, x1, y1)) rect_clear(&s_mv_done);
+}
+static void flush_cpu_upload(void);
+/* A plain (non-movie) CPU upload of [x0..x1]x[y0..y1], before it is queued.
+ * Over a pending movie rect it must not be filtered over at the next flush:
+ * land the movie first, keeping PS1 order. */
+static void mv_note_plain_upload(int x0, int y0, int x1, int y1) {
+    for (int i = 0; i < s_mv_nrects; i++)
+        if (mv_rect_hit(&s_mv_rects[i], x0, y0, x1, y1)) { flush_cpu_upload(); break; }
+    mv_note_gpu_write(x0, y0, x1, y1);
+}
+/* Queue a movie rect (already in s_up_rects). Same no-new-pixels merge rule
+ * as up_add: containment or a same-band extension. */
+static void mv_add(int x0, int y0, int x1, int y1) {
+    for (int i = 0; i < s_mv_nrects; i++) {
+        DirtyRect *r = &s_mv_rects[i];
+        if (x0 >= r->x0 && x1 <= r->x1 && y0 >= r->y0 && y1 <= r->y1) return;
+        if (x0 <= r->x0 && x1 >= r->x1 && y0 <= r->y0 && y1 >= r->y1) {
+            r->x0 = x0; r->y0 = y0; r->x1 = x1; r->y1 = y1; return;
+        }
+        if (y0 == r->y0 && y1 == r->y1 && x0 <= r->x1 + 1 && x1 >= r->x0 - 1) {
+            if (x0 < r->x0) r->x0 = x0;
+            if (x1 > r->x1) r->x1 = x1;
+            return;
+        }
+        if (x0 == r->x0 && x1 == r->x1 && y0 <= r->y1 + 1 && y1 >= r->y0 - 1) {
+            if (y0 < r->y0) r->y0 = y0;
+            if (y1 > r->y1) r->y1 = y1;
+            return;
+        }
+    }
+    if (s_mv_nrects >= UP_RECTS_MAX) flush_cpu_upload();   /* filters the queued ones */
+    DirtyRect *r = &s_mv_rects[s_mv_nrects++];
+    r->x0 = x0; r->y0 = y0; r->x1 = x1; r->y1 = y1; r->set = 1;
+}
+/* The bounds a new filtered rect r shares with s_mv_done: their union when it
+ * is a rectangle (one contains the other, or they extend the same row or
+ * column band), else r alone (and s_mv_done restarts at r). */
+static DirtyRect mv_bounds(const DirtyRect *r) {
+    const DirtyRect *m = &s_mv_done;
+    DirtyRect b = *r;
+    if (!m->set) return b;
+    int rect_union =
+        (r->x0 >= m->x0 && r->x1 <= m->x1 && r->y0 >= m->y0 && r->y1 <= m->y1) ||
+        (m->x0 >= r->x0 && m->x1 <= r->x1 && m->y0 >= r->y0 && m->y1 <= r->y1) ||
+        (r->y0 == m->y0 && r->y1 == m->y1 && r->x0 <= m->x1 + 1 && r->x1 >= m->x0 - 1) ||
+        (r->x0 == m->x0 && r->x1 == m->x1 && r->y0 <= m->y1 + 1 && r->y1 >= m->y0 - 1);
+    if (!rect_union) return b;
+    if (m->x0 < b.x0) b.x0 = m->x0;
+    if (m->y0 < b.y0) b.y0 = m->y0;
+    if (m->x1 > b.x1) b.x1 = m->x1;
+    if (m->y1 > b.y1) b.y1 = m->y1;
+    return b;
+}
+/* Redraw the snapshot's movie rects from s_up_tex (already holding their
+ * texels: flush_cpu_upload staged them) with the filter. Runs after the blit,
+ * so stencil and alpha are final; RGB only. */
+static void mv_filter_rects(const DirtyRect *mv, int n) {
+    const int S = s_hr_scale;
+    hr_begin(0);
+    glDisable(GL_BLEND);
+    glDisable(GL_STENCIL_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+    p_glUseProgram(s_mvf_prog);
+    p_glActiveTexture(PSXGL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, s_up_tex);
+    p_glUniform1i(s_mvf_uSrc, 0);
+    p_glUniform1i(s_mvf_uScale, S);
+    p_glUniform1i(s_mvf_uMode, s_mv_filter - 1);   /* 0 bilinear, 1 sharp, 2 bicubic */
+    p_glBindVertexArray(s_blit_vao);
+    p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_blit_vbo);
+    for (int i = 0; i < n; i++) {
+        const DirtyRect b = mv_bounds(&mv[i]);
+        /* Catmull-Rom block n reads texels n-1..n+2: redraw 2 texels into the
+         * part of the bounds filtered earlier (clamped there at the time). */
+        int x0 = mv[i].x0 - 2, y0 = mv[i].y0 - 2, x1 = mv[i].x1 + 2, y1 = mv[i].y1 + 2;
+        if (x0 < b.x0) x0 = b.x0;
+        if (y0 < b.y0) y0 = b.y0;
+        if (x1 > b.x1) x1 = b.x1;
+        if (y1 > b.y1) y1 = b.y1;
+        p_glUniform4i(s_mvf_uBounds, b.x0, b.y0, b.x1, b.y1);
+        glScissor(x0 * S, y0 * S, (x1 - x0 + 1) * S, (y1 - y0 + 1) * S);
+        float fx0 = (float)x0, fy0 = (float)y0, fx1 = (float)(x1 + 1), fy1 = (float)(y1 + 1);
+        float verts[6 * 2] = { fx0, fy0, fx1, fy0, fx0, fy1, fx1, fy0, fx0, fy1, fx1, fy1 };
+        p_glBufferData(PSXGL_ARRAY_BUFFER, sizeof verts, verts, PSXGL_STREAM_DRAW);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+        s_mv_done = b;
+        s_mv_stats[1]++;
+        s_mv_stats[2] += (uint64_t)(mv[i].x1 - mv[i].x0 + 1) * (uint64_t)(mv[i].y1 - mv[i].y0 + 1);
+    }
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    hr_end();
+}
+
 /* ---- coherency: CPU -> GPU upload flush --------------------------------- */
 /* CPU-side VRAM writes (GP0 A0 transfers, DMA, single pixel pokes) land in
  * the CPU array immediately and accumulate s_up_rects. Flushing before the
@@ -2581,6 +2765,10 @@ static void flush_cpu_upload(void) {
     int nrects = s_up_nrects;
     memcpy(rects, s_up_rects, (size_t)nrects * sizeof(DirtyRect));
     s_up_nrects = 0;
+    DirtyRect mv[UP_RECTS_MAX];
+    int nmv = s_mv_nrects;
+    memcpy(mv, s_mv_rects, (size_t)nmv * sizeof(DirtyRect));
+    s_mv_nrects = 0;
 
     /* Stage every rect's CPU data first (texture uploads outside the FBO
      * bracket), then draw all the quads in one bracket. Only the exact
@@ -2647,6 +2835,7 @@ static void flush_cpu_upload(void) {
         plain_stencil(1); p_glUniform1i(s_uBlitPass, 2); glDrawArrays(GL_TRIANGLES, 0, 6);
     }
     hr_end();
+    if (nmv > 0 && mv_active()) mv_filter_rects(mv, nmv);
     hiw_mirror_uploads(rects, nrects);
     if (diag) s_rt_up_diag[5] += SDL_GetPerformanceCounter() - draw_t0;
 }
@@ -3369,6 +3558,7 @@ static void mark_prim_dirty(const int *xs, const int *ys, int n, int textured) {
     if (x1 > s_area_x2) x1 = s_area_x2;
     if (y1 > s_area_y2) y1 = s_area_y2;
     rect_add(&s_pack_dirty, x0, y0, x1, y1);
+    mv_note_gpu_write(x0, y0, x1, y1);
     if (s_out_scale > 1) rect_add(&s_stencil_stale, x0, y0, x1, y1);
     if (!cpu_vram_authoritative()) rect_add(&s_cpu_dirty, x0, y0, x1, y1);
     /* Dual-raster keeps CPU current via SW writes — do not mark GPU-ahead. */
@@ -5286,6 +5476,7 @@ static void fill_segment(int x, int y, int w, int h, float r, float g, float b) 
     glStencilMask(0xFF);
     glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
     rect_add(&s_pack_dirty, x, y, x + w - 1, y + h - 1);
+    mv_note_gpu_write(x, y, x + w - 1, y + h - 1);
     if (!cpu_vram_authoritative()) rect_add(&s_cpu_dirty, x, y, x + w - 1, y + h - 1);
 }
 
@@ -5384,6 +5575,7 @@ static void gpu_copy_rect(int sx,int sy,int dx,int dy,int w,int h) {
     hiw_mirror_copy(sx, sy, dx, dy, w, h);   /* scratch still holds the 1x source */
 
     rect_add(&s_pack_dirty, dx, dy, dx + w - 1, dy + h - 1);
+    mv_note_gpu_write(dx, dy, dx + w - 1, dy + h - 1);
     if (!cpu_vram_authoritative()) rect_add(&s_cpu_dirty, dx, dy, dx + w - 1, dy + h - 1);
     if (!cpu_vram_authoritative())
         s_gpu_dirty = 1;
@@ -5861,6 +6053,7 @@ static void depth24_clear_skipped_fb(void) {
     glDisable(GL_SCISSOR_TEST);
     p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
     rect_add(&s_pack_dirty, x0, y0, x1, y1);
+    mv_note_gpu_write(x0, y0, x1, y1);
     if (!cpu_vram_authoritative()) {
         rect_add(&s_cpu_dirty, x0, y0, x1, y1);
         s_gpu_dirty = 1; /* The clear must reach an immediate CPU read too. */
@@ -5886,6 +6079,7 @@ static void depth24_upload_policy(void) {
          * ensure_cpu is a no-op when the FBO is already clean. */
         ensure_cpu();
         s_up_nrects = 0;
+        mv_reset();
         rect_clear(&s_d24_skip_fb);
     } else if (!d24 && s_depth24_skip_up) {
         /* GPU writes own the 15-bit image again, including the clear below. */
@@ -5910,10 +6104,16 @@ static void glb_vram_write(int x,int y,uint16_t px){
     depth24_upload_policy();
     sw_vram_write(x,y,px);
     /* Point pokes are never MDEC frames — always stage to FBO. */
+    if (s_mv_nrects || s_mv_done.set)
+        mv_note_plain_upload(x & (VRAM_W-1), y & (VRAM_H-1), x & (VRAM_W-1), y & (VRAM_H-1));
     up_add(x & (VRAM_W-1), y & (VRAM_H-1), x & (VRAM_W-1), y & (VRAM_H-1));
 }
 static uint16_t glb_vram_read(int x,int y){ depth24_upload_policy(); ensure_cpu(); return sw_vram_read(x,y); }
+static void glb_vram_upload_source(int source) { s_mv_src_next = source; }
 static void glb_vram_transfer_in(int x,int y,int w,int h,const uint16_t *d){
+    /* The source note applies to this transfer only. */
+    const int src = s_mv_src_next;
+    s_mv_src_next = GR_UPLOAD_SRC_DATA;
     if (pass_refuse_write("upload", x, y, w, h)) return;
     depth24_upload_policy();
     sw_vram_transfer_in(x,y,w,h,d);
@@ -5924,6 +6124,7 @@ static void glb_vram_transfer_in(int x,int y,int w,int h,const uint16_t *d){
          * union every skipped rect (misclassified texture pages would be
          * wiped from the FBO when leaving depth24). */
         if (w >= VRAM_W && h >= VRAM_H) {
+            mv_reset();
             up_add_transfer(x, y, w, h);
             rect_clear(&s_d24_skip_fb);
             depth24_mark_scanout_band();
@@ -5934,7 +6135,24 @@ static void glb_vram_transfer_in(int x,int y,int w,int h,const uint16_t *d){
         coh_record(GL_COH_UPLOAD, x, y, x+w-1, y+h-1);
         return;
     }
+    /* A 15-bit movie picture (not wrapping VRAM) gets the fmv_filter upscale
+     * at its flush; anything else lands over pending/filtered movie pixels
+     * as plain data. */
+    const int movie = src == GR_UPLOAD_SRC_MDEC15 && w > 0 && h > 0 &&
+                      (x & (VRAM_W - 1)) + w <= VRAM_W && (y & (VRAM_H - 1)) + h <= VRAM_H &&
+                      mv_active();
+    if (movie) s_mv_stats[0]++;
+    else if (s_mv_nrects || s_mv_done.set) {
+        int px = x & (VRAM_W - 1), py = y & (VRAM_H - 1);
+        int px1 = px + w - 1, py1 = py + h - 1;
+        if (px1 > VRAM_W - 1 || py1 > VRAM_H - 1) { px = py = 0; px1 = VRAM_W - 1; py1 = VRAM_H - 1; }
+        mv_note_plain_upload(px, py, px1, py1);
+    }
     up_add_transfer(x, y, w, h);   /* exact touched rects, incl. per-pixel wrap */
+    if (movie) {
+        const int mx = x & (VRAM_W - 1), my = y & (VRAM_H - 1);
+        mv_add(mx, my, mx + w - 1, my + h - 1);
+    }
     coh_record(GL_COH_UPLOAD, x, y, x+w-1, y+h-1);
 }
 static void glb_vram_transfer_out(int x,int y,int w,int h,uint16_t *d){ depth24_upload_policy(); ensure_cpu(); sw_vram_transfer_out(x,y,w,h,d); }
@@ -5977,6 +6195,17 @@ void gl_renderer_set_fmv_filter(int cfg_value) {
 
 static int fmv_filter_mode(void) {
     return s_fmv_filter_cfg - 1;
+}
+
+void gl_renderer_set_fmv_upload_filter(int cfg_value) {
+    GL_RT_SYNC("set_fmv_upload_filter");
+    if (cfg_value >= 0 && cfg_value <= 3) s_mv_filter = cfg_value;
+}
+int gl_renderer_fmv_upload_filter_stats(uint64_t out[3], int *scale) {
+    GL_RT_SYNC("fmv_upload_filter_stats");
+    for (int i = 0; i < 3; i++) out[i] = s_mv_stats[i];
+    if (scale) *scale = s_hr_scale;
+    return mv_active() ? s_mv_filter : 0;
 }
 
 /* Select the present-program sampling mode. s_present_prog is shared by the CPU
@@ -6284,6 +6513,15 @@ static int init_gpu_raster(void) {
     s_stencil_prog = build_program(PACK_VS, STENCIL_FS);
     if (!s_geo_prog || !s_tex_prog || !s_blit_prog || !s_pack_prog || !s_stencil_prog ||
         !s_blit_hi_prog) return 0;
+    /* Optional: without it 15-bit movie uploads stay nearest (mv_active). */
+    s_mvf_prog = build_program(BLIT_VS, MVF_FS);
+    if (s_mvf_prog) {
+        s_mvf_uSrc    = p_glGetUniformLocation(s_mvf_prog, "u_src");
+        s_mvf_uScale  = p_glGetUniformLocation(s_mvf_prog, "u_scale");
+        s_mvf_uBounds = p_glGetUniformLocation(s_mvf_prog, "u_bounds");
+        s_mvf_uMode   = p_glGetUniformLocation(s_mvf_prog, "u_mode");
+    }
+    mv_reset();
 
     s_conv = (uint32_t *)malloc((size_t)VRAM_W * VRAM_H * sizeof(uint32_t));
     if (!s_conv) return 0;
@@ -6479,6 +6717,7 @@ static int init_gpu_raster(void) {
     rect_clear(&s_pack_dirty);
     rect_clear(&s_stencil_stale);
     s_up_nrects = 0;
+    mv_reset();
     up_add(0, 0, VRAM_W - 1, VRAM_H - 1);
     s_gpu_dirty = 0;
     rect_clear(&s_cpu_dirty);
@@ -7078,6 +7317,7 @@ void gl_renderer_restage_vram_after_savestate(void) {
      * even if a depth24 skip swallowed the restore, then re-arm scanout-band
      * clear so leaving FMV does not keep RGB888-as-1555 junk. */
     s_up_nrects = 0;
+    mv_reset();
     rect_clear(&s_d24_skip_fb);
     s_depth24_skip_up = 0;
     up_add_transfer(0, 0, VRAM_W, VRAM_H);
@@ -10996,6 +11236,7 @@ static const GpuRenderBackend GL_BACKEND = {
     .render_display = glb_render_display, .render_display_hires = glb_render_display_hires,
     .vram_write = glb_vram_write, .vram_read = glb_vram_read,
     .vram_transfer_in = glb_vram_transfer_in, .vram_transfer_out = glb_vram_transfer_out,
+    .vram_upload_source = glb_vram_upload_source,
     .set_draw_area = glb_set_draw_area, .get_draw_area = glb_get_draw_area,
     .set_draw_offset = glb_set_draw_offset,
     .wide_configure = glb_wide_configure,
@@ -11453,6 +11694,9 @@ static void rtb_set_dither(int on) {
     RTH_DIRECT_OR(RTH_REC(RTH_DITHER, 0, on ? 1 : 0)); glb_set_dither(on); }
 static void rtb_set_polygon_rect(int on) {
     RTH_DIRECT_OR(RTH_REC(RTH_POLY_RECT, 0, on ? 1 : 0)); glb_set_polygon_rect(on); }
+/* Precedes its RTH_XFER_IN in the queue, so the replay pairs them in order. */
+static void rtb_vram_upload_source(int source) {
+    RTH_DIRECT_OR(RTH_REC(RTH_UPLOAD_SRC, 0, source)); glb_vram_upload_source(source); }
 static void rtb_set_semi_transparency(int e, int m) {
     RTH_DIRECT_OR(RTH_REC(RTH_SEMI, 0, e, m)); glb_set_semi_transparency(e, m); }
 static void rtb_set_mask_bits(int sb, int cb) {
@@ -11709,6 +11953,7 @@ static const GpuRenderBackend GL_RT_BACKEND = {
     .render_display = rtb_render_display, .render_display_hires = rtb_render_display_hires,
     .vram_write = rtb_vram_write, .vram_read = rtb_vram_read,
     .vram_transfer_in = rtb_vram_transfer_in, .vram_transfer_out = rtb_vram_transfer_out,
+    .vram_upload_source = rtb_vram_upload_source,
     .set_draw_area = rtb_set_draw_area, .get_draw_area = rtb_get_draw_area,
     .set_draw_offset = rtb_set_draw_offset,
     .wide_configure = rtb_wide_configure,
@@ -11741,6 +11986,7 @@ static void gl_rth_exec(void *user, const RtCmd *c, const void *payload) {
     case RTH_SEMI:      glb_set_semi_transparency(v[0], v[1]); break;
     case RTH_DITHER:    glb_set_dither(v[0]); break;
     case RTH_POLY_RECT: glb_set_polygon_rect(v[0]); break;
+    case RTH_UPLOAD_SRC: glb_vram_upload_source(v[0]); break;
     case RTH_MASK:      glb_set_mask_bits(v[0], v[1]); break;
     case RTH_TWIN:      glb_set_texture_window((uint32_t)v[0]); break;
     case RTH_MOD:       glb_set_color_modulation(v[0], v[1], v[2], v[3]); break;

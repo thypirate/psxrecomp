@@ -276,6 +276,16 @@ void gl_renderer_set_cpu_auth_dual(int on);
  * config enum VIDEO_FMV_FILTER_* (0 nearest, 1 bilinear, 2 sharp, 3 bicubic).
  * Only consulted while video antialiasing is on; AA off is always nearest. */
 void gl_renderer_set_fmv_filter(int cfg_value);
+/* The same reconstruction for 15-bit movie pictures: GP0(A0) uploads whose
+ * payload came from 15-bit MDEC output (gr_vram_upload_source) are upscaled
+ * into the hr surface with it instead of replicated texels, so anything the
+ * game draws over them stays sharp. Presentation only (the pack reads exact
+ * texels). main.cpp passes [video] fmv_filter while AA is on, else nearest
+ * (0 = off). */
+void gl_renderer_set_fmv_upload_filter(int cfg_value);
+/* Returns the filter in effect (0 when off or at 1x); out: uploads tagged,
+ * rects filtered, native texels filtered; *scale: the hr surface scale. */
+int  gl_renderer_fmv_upload_filter_stats(uint64_t out[3], int *scale);
 /* [video] fmv_chroma_smoothing: on 24-bit (MDEC) presents, keep each sample's
  * luma and smooth its chroma over the 3x3 source pixels around it, hiding the
  * 2x2 colour blocks of 4:2:0 video. Off by default. main.cpp notes whether

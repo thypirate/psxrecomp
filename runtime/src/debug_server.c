@@ -9136,6 +9136,22 @@ static void handle_fmv_chroma(int id, const char *json)
              (unsigned long long)gl_renderer_fmv_chroma_frames());
 }
 
+/* fmv_upload_filter: {"cmd":"fmv_upload_filter"} reads the 15-bit movie
+ * upload filter (gl_renderer_set_fmv_upload_filter) and its counters;
+ * "mode":0..3 sets it live (applies from the next movie upload). */
+static void handle_fmv_upload_filter(int id, const char *json)
+{
+    int mode = json_get_int(json, "mode", -1);
+    if (mode >= 0) gl_renderer_set_fmv_upload_filter(mode);
+    uint64_t st[3] = {0, 0, 0};
+    int scale = 0;
+    int active = gl_renderer_fmv_upload_filter_stats(st, &scale);
+    send_fmt("{\"id\":%d,\"ok\":true,\"active\":%d,\"scale\":%d,\"uploads\":%llu,"
+             "\"rects\":%llu,\"texels\":%llu}", id, active, scale,
+             (unsigned long long)st[0], (unsigned long long)st[1],
+             (unsigned long long)st[2]);
+}
+
 /* texture_lod: {"cmd":"texture_lod"} reads, {"cmd":"texture_lod","mode":0|1,
  * "aniso":1..16} sets [video] texture_lod / anisotropic_filtering live. */
 static void handle_texture_lod(int id, const char *json)
@@ -16943,6 +16959,7 @@ static const CmdEntry s_commands[] = {
     { "post_aa",           handle_post_aa },
     { "post_shader",       handle_post_shader },
     { "fmv_chroma",        handle_fmv_chroma },
+    { "fmv_upload_filter", handle_fmv_upload_filter },
     { "texture_lod",       handle_texture_lod },
     { "accurate_blending", handle_accurate_blending },
 

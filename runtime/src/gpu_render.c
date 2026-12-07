@@ -272,6 +272,9 @@ void gr_vram_upload_begin(int x, int y, int w, int h) {
     if (g_b->vram_upload_open) g_b->vram_upload_open(1);
     hd_note(GR_HD_NOTE_BEGIN_UPLOAD, x, y, w, h, NULL);
 }
+void gr_vram_upload_source(int source) {
+    if (g_b->vram_upload_source) g_b->vram_upload_source(source);
+}
 void gr_vram_upload_commit(int x, int y, int w, int h, const uint16_t *d) {
     gr_vram_transfer_in(x, y, w, h, d);
     if (g_b->vram_upload_open) g_b->vram_upload_open(0);

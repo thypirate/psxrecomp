@@ -126,6 +126,9 @@ void gr_vram_upload_begin(int x, int y, int w, int h);
 /* The A0 payload is complete: hand the staged words to the renderer and end
  * the open upload. */
 void gr_vram_upload_commit(int x, int y, int w, int h, const uint16_t *data);
+/* Where the payload of the gr_vram_upload_commit that follows came from
+ * (GR_UPLOAD_SRC_*); not called for plain data. */
+void gr_vram_upload_source(int source);
 /* gpu.c's GP0 state says whether an A0 payload is still streaming into its
  * array: GP1(01h) aborts one, a savestate load can restore one. */
 void gr_vram_upload_set_open(int open);
@@ -260,7 +263,17 @@ typedef struct GpuRenderBackend {
     void (*display_mode_changed)(void);
     /* Appended: gr_set_polygon_rect. NULL = no dithering state to keep. */
     void (*set_polygon_rect)(int on);
+    /* Appended: what the next vram_transfer_in carries (GR_UPLOAD_SRC_*), in
+     * command order, called only for a source other than plain data. A
+     * presentation hint: the guest-visible VRAM is the same either way.
+     * NULL = the backend treats every upload alike. */
+    void (*vram_upload_source)(int source);
 } GpuRenderBackend;
+
+/* gr_vram_upload_source values. MDEC15: the payload came from RAM that
+ * DMA1 filled with 15-bit MDEC output (mdec_frame_out15_contains), i.e. a
+ * movie picture rather than texture or UI data. */
+enum { GR_UPLOAD_SRC_DATA = 0, GR_UPLOAD_SRC_MDEC15 = 1 };
 
 enum { GR_HD_NOTE_INVALIDATE = 0, GR_HD_NOTE_TRACK_UPLOAD = 1,
        GR_HD_NOTE_BEGIN_UPLOAD = 2 /* GP0(A0) header: invalidate; payload streams */,

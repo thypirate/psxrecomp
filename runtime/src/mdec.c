@@ -798,6 +798,50 @@ int mdec_recently_active(uint32_t within_frames) {
     return (psx_cycle_count - mdec_last_color_decode_cycle) <= window;
 }
 
+/* ---- 15-bit picture output ranges (presentation hint) --------------------
+ * A movie decoder DMAs MDEC output into RAM buffers and then uploads them with
+ * GP0(A0) (SF3's title: 16x240 strips, MDEC->0x16CF78 while the previous strip
+ * at 0x16B178 goes to the GPU). Contiguous or overlapping transfers merge into
+ * one range, so a full-frame buffer filled in many DMAs is one entry. Ranges
+ * expire after MDEC_OUT15_MAX_AGE guest cycles: RAM reused for other data
+ * after a movie stops counting. Host-side only: not snapshotted, never read by
+ * the guest; a stale or missing entry only changes how an upload is scaled. */
+#define MDEC_OUT15_SLOTS 16
+#define MDEC_OUT15_MAX_AGE (8ull * 338688ull)   /* 8 NTSC frames */
+typedef struct { uint32_t lo, hi; uint64_t cycle; } MdecOut15Range;
+static MdecOut15Range s_out15[MDEC_OUT15_SLOTS];
+
+void mdec_note_out_dma(uint32_t addr, uint32_t words) {
+    if (mdec.output_depth != 3 || words == 0) return;
+    uint32_t lo = addr, hi = addr + words * 4u;
+    int victim = 0;
+    for (int i = 0; i < MDEC_OUT15_SLOTS; i++) {
+        MdecOut15Range *r = &s_out15[i];
+        if (r->hi > r->lo && lo <= r->hi && hi >= r->lo &&
+            psx_cycle_count >= r->cycle &&
+            psx_cycle_count - r->cycle <= MDEC_OUT15_MAX_AGE) {
+            if (lo < r->lo) r->lo = lo;
+            if (hi > r->hi) r->hi = hi;
+            r->cycle = psx_cycle_count;
+            return;
+        }
+        if (r->cycle < s_out15[victim].cycle || r->hi <= r->lo) victim = i;
+    }
+    s_out15[victim].lo = lo;
+    s_out15[victim].hi = hi;
+    s_out15[victim].cycle = psx_cycle_count;
+}
+
+int mdec_frame_out15_contains(uint32_t addr) {
+    for (int i = 0; i < MDEC_OUT15_SLOTS; i++) {
+        const MdecOut15Range *r = &s_out15[i];
+        if (addr >= r->lo && addr < r->hi && psx_cycle_count >= r->cycle &&
+            psx_cycle_count - r->cycle <= MDEC_OUT15_MAX_AGE)
+            return 1;
+    }
+    return 0;
+}
+
 uint64_t mdec_color_age_cycles(void) {
     if (mdec_last_color_decode_cycle == MDEC_NEVER_DECODED)
         return (uint64_t)0 - 1u;
@@ -814,6 +858,7 @@ void mdec_init(void) {
     /* A rematch resets the guest clock; a stale stamp would make
      * mdec_recently_active lie for the whole next session. */
     mdec_last_color_decode_cycle = MDEC_NEVER_DECODED;
+    memset(s_out15, 0, sizeof(s_out15));
     for (int i = 0; i < 64; i++) {
         mdec.y_quant[i] = 1;
         mdec.uv_quant[i] = 1;

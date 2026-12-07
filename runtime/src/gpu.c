@@ -90,6 +90,11 @@ static int      gp0_words_needed;
 static uint32_t gp0_next_source_addr = 0xFFFFFFFFu;
 static uint32_t gp0_cmd_source_addr  = 0xFFFFFFFFu;
 static uint16_t gp0_ot_rank = 0xFFFFu;
+/* Source addresses of the current GP0(A0) payload's first and last data word
+ * (0xFFFFFFFF before the first). A payload whose ends both lie in RAM that
+ * MDEC filled with 15-bit output is a movie picture (gr_vram_upload_source).
+ * Presentation hint only: not snapshotted, never changes VRAM. */
+static uint32_t a0_src_first = 0xFFFFFFFFu, a0_src_last = 0xFFFFFFFFu;
 
 /* ---- Widescreen proportion correction --------------------------------------
  * Active only when [video] aspect_ratio != 4:3 AND the game's [widescreen]
@@ -258,6 +263,7 @@ static uint32_t ws_last_tag_stamp = (uint32_t)-1000; /* frame of newest tag */
 static uint32_t ws_last_3d_stamp  = (uint32_t)-1000; /* frame of newest shaded prim (diagnostic) */
 extern uint64_t s_frame_count;               /* defined in debug_server.c */
 extern int      mdec_recently_active(uint32_t within_frames);  /* mdec.c */
+extern int      mdec_frame_out15_contains(uint32_t addr);      /* mdec.c */
 
 static int ws_configured(void) { return ws_xnum != ws_xden; }
 
@@ -3856,6 +3862,12 @@ static void gp0_commit_cpu_to_vram(void) {
             vram_write_pixels[row * vram_write_w + col] =
                 vram[((vram_write_y + row) & 511u) * 1024u +
                      ((vram_write_x + col) & 1023u)];
+    /* CPU stores to GP0 carry the port address, never a RAM one, so only a
+     * DMA (or linked-list) payload read from MDEC's output can qualify. */
+    if (a0_src_first != 0xFFFFFFFFu && mdec_frame_out15_contains(a0_src_first) &&
+        mdec_frame_out15_contains(a0_src_last))
+        gr_vram_upload_source(GR_UPLOAD_SRC_MDEC15);
+    a0_src_first = a0_src_last = 0xFFFFFFFFu;
     gr_vram_upload_commit(vram_write_x, vram_write_y,
                           vram_write_w, vram_write_h, vram_write_pixels);
     /* Check the activity edge before marking, so the first upload of a
@@ -6927,6 +6939,7 @@ static void gp0_exec_cpu_to_vram(void) {
     vram_write_w = (w == 0) ? 0x400 : (uint16_t)w;
     vram_write_h = (h == 0) ? 0x200 : (uint16_t)h;
     gr_vram_upload_begin(vram_write_x, vram_write_y, vram_write_w, vram_write_h);
+    a0_src_first = a0_src_last = 0xFFFFFFFFu;
 
     /* A full history retains old uploads; later transfers must not append
      * to the last slot and overflow its diagnostic word counter. */
@@ -8336,6 +8349,8 @@ static void gpu_write_gp0_body(uint32_t val) {
 
     /* State: consuming pixel data for CPU→VRAM transfer */
     if (gp0_state == GP0_VRAM_WRITE) {
+        if (a0_src_first == 0xFFFFFFFFu) a0_src_first = gp0_next_source_addr;
+        a0_src_last = gp0_next_source_addr;
         /* Capture first few data words for debug */
         if (a0_capture_slot >= 0 && a0_capture_slot < A0_HISTORY_CAP) {
             int wc = a0_history[a0_capture_slot].word_count++;

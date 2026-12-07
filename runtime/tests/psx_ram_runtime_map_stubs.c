@@ -119,6 +119,7 @@ uint32_t spu_dma_read(void) { return 0; }
 void spu_dma_write(uint32_t w) { (void)w; }
 void mdec_debug_dma_in_start(uint32_t a, uint32_t w) { (void)a; (void)w; }
 void mdec_debug_dma_out_start(uint32_t a, uint32_t w) { (void)a; (void)w; }
+void mdec_note_out_dma(uint32_t a, uint32_t w) { (void)a; (void)w; }
 void cdrom_debug_snapshot(void *out) { (void)out; }
 uint32_t cdrom_dma_sector_word_count(void) { return 0; }
 void dma_gpu_ll_start(void *s, uint32_t a, uint32_t m) { (void)s; (void)a; (void)m; }

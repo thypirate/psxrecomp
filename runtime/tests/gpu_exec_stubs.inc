@@ -169,6 +169,11 @@ int mdec_recently_active(uint32_t within_frames) {
     return 0;
 }
 
+int mdec_frame_out15_contains(uint32_t addr) {
+    (void)addr;
+    return 0;
+}
+
 void psx_fatal_halt(const char *reason) {
     (void)reason;
     assert(!"psx_fatal_halt called");
@@ -432,6 +437,7 @@ void gr_vram_transfer_in(int x, int y, int w, int h, const uint16_t *data) {
 }
 void gr_vram_upload_commit(int x,int y,int w,int h,const uint16_t *d) { gr_vram_transfer_in(x,y,w,h,d); }
 void gr_vram_upload_set_open(int open) { (void)open; }
+void gr_vram_upload_source(int source) { (void)source; }
 void gr_vram_transfer_out(int x, int y, int w, int h, uint16_t *data) {
     (void)x; (void)y; (void)w; (void)h; (void)data;
 }

@@ -81,6 +81,15 @@ void mdec_debug_dma_in_end(uint32_t addr, uint32_t words);
 void mdec_debug_dma_out_start(uint32_t addr, uint32_t words);
 void mdec_debug_dma_out_end(uint32_t addr, uint32_t words);
 
+/* Where 15-bit picture output went (presentation hint, not guest state).
+ * The DMA1 (MDEC->RAM) paths note each transfer's RAM range when the decode
+ * outputs 15-bit pixels; mdec_frame_out15_contains() then says whether a RAM
+ * address (DMA_RAM_ADDR form) lies in such a range written within the last
+ * few frames, so a GP0(A0) upload fed from it is known to carry a movie
+ * picture. 4- and 8-bit (CLUT index) and 24-bit outputs are not noted. */
+void mdec_note_out_dma(uint32_t addr, uint32_t words);
+int  mdec_frame_out15_contains(uint32_t addr);
+
 /* boot_state / savestate: full MDEC FIFO + tables (required for FMV resume). */
 uint32_t mdec_snapshot_bytes(void);
 void     mdec_snapshot_write(uint8_t *p);

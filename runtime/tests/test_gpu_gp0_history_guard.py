@@ -360,6 +360,7 @@ void mod_runtime_on_vblank(void) {}
 void sio_ape_card_unstick_pump(void) {}
 void psx_write_half(uint32_t addr, uint16_t val) { (void)addr; (void)val; }
 int mdec_recently_active(uint32_t within_frames) { (void)within_frames; return 0; }
+int mdec_frame_out15_contains(uint32_t addr) { (void)addr; return 0; }
 uint32_t psx_ws_widen_angle_q12(uint32_t vanilla, int extent_pixels)
 { (void)extent_pixels; return vanilla; }
 int psx_ws_aspect_cone_contains(int32_t x, int32_t z, int32_t y,
@@ -401,6 +402,7 @@ void gr_vram_transfer_in(int x, int y, int w, int h, const uint16_t *pixels)
 }
 void gr_vram_upload_commit(int x,int y,int w,int h,const uint16_t *d) { gr_vram_transfer_in(x,y,w,h,d); }
 void gr_vram_upload_set_open(int open) { (void)open; }
+void gr_vram_upload_source(int source) { (void)source; }
 void gr_fill_rect(int x, int y, int w, int h, uint16_t color)
 {
     for (int yy = 0; yy < h; yy++)

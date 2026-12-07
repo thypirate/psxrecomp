@@ -508,6 +508,13 @@ static void advance_delayed_complete(int ch, uint32_t cycles) {
     complete_transfer(ch);
 }
 
+/* The RAM a DMA1 (MDEC->RAM) transfer will write, for the 15-bit picture
+ * hint (mdec_note_out_dma). A decrementing MADR covers the words below it. */
+static void note_mdec_out_range(uint32_t addr, uint32_t words, uint32_t step_back) {
+    if (words == 0) return;
+    mdec_note_out_dma(step_back ? DMA_RAM_ADDR(addr - (words - 1u) * 4u) : addr, words);
+}
+
 static void start_async_mdec_transfer(int ch) {
     DMAAsyncChannel *a = &mdec_async[ch];
     if (a->active) return;
@@ -522,6 +529,8 @@ static void start_async_mdec_transfer(int ch) {
         mdec_debug_dma_in_start(DMA_RAM_ADDR(channels[0].madr), a->remaining_words);
     } else {
         mdec_debug_dma_out_start(DMA_RAM_ADDR(channels[1].madr), a->remaining_words);
+        note_mdec_out_range(DMA_RAM_ADDR(channels[1].madr), a->remaining_words,
+                            (channels[1].chcr >> 1) & 1u);
     }
     a->debug_started = 1;
 }
@@ -764,6 +773,7 @@ static void execute_ch1_mdec_out(void) {
 
     if (direction == 0) {
         mdec_debug_dma_out_start(addr, total_words);
+        note_mdec_out_range(addr, total_words, step);
         for (uint32_t i = 0; i < total_words; i++) {
             psx_write_word(addr, mdec_dma_read_word());
             addr = DMA_RAM_ADDR((addr + addr_step));
