@@ -34,8 +34,8 @@ typedef struct HostKeyAction {
 
 static HostKeyAction s_actions[HOST_KEYMAP_ACTION_COUNT];
 
-static int want_default(HostKeymapAction action) {
-    return s_actions[action].count == 0 && !s_actions[action].explicit_unbound;
+static int want_default(const HostKeyAction *action) {
+    return action->count == 0 && !action->explicit_unbound;
 }
 
 static int ieq(const char *a, const char *b) {
@@ -71,15 +71,8 @@ static void trim_inplace(char *s) {
         *--e = 0;
 }
 
-static void clear_all(void) {
-    memset(s_actions, 0, sizeof(s_actions));
-}
-
-static void add_bind(HostKeymapAction action, int keycode, int scancode, int mods) {
-    HostKeyAction *a;
-    if (action < 0 || action >= HOST_KEYMAP_ACTION_COUNT) return;
+static void add_bind(HostKeyAction *a, int keycode, int scancode, int mods) {
     if (keycode == 0 || keycode == SDLK_UNKNOWN) return;
-    a = &s_actions[action];
     if (a->count >= HOST_KEYMAP_MAX_BINDS) return;
     a->binds[a->count].keycode = keycode;
     a->binds[a->count].scancode = scancode;
@@ -87,51 +80,51 @@ static void add_bind(HostKeymapAction action, int keycode, int scancode, int mod
     a->count++;
 }
 
-static void apply_defaults(void) {
-    if (want_default(HOST_KEYMAP_ANALOG_MODE))
-        add_bind(HOST_KEYMAP_ANALOG_MODE, (int)SDLK_F3, (int)SDL_SCANCODE_F3, 0);
-    if (want_default(HOST_KEYMAP_FULLSCREEN)) {
-        add_bind(HOST_KEYMAP_FULLSCREEN, (int)SDLK_RETURN, (int)SDL_SCANCODE_RETURN, KMOD_ALT);
-        add_bind(HOST_KEYMAP_FULLSCREEN, (int)SDLK_f, (int)SDL_SCANCODE_F, KMOD_CTRL);
+static void apply_defaults(HostKeyAction *actions) {
+    if (want_default(&actions[HOST_KEYMAP_ANALOG_MODE]))
+        add_bind(&actions[HOST_KEYMAP_ANALOG_MODE], (int)SDLK_F3, (int)SDL_SCANCODE_F3, 0);
+    if (want_default(&actions[HOST_KEYMAP_FULLSCREEN])) {
+        add_bind(&actions[HOST_KEYMAP_FULLSCREEN], (int)SDLK_RETURN, (int)SDL_SCANCODE_RETURN, KMOD_ALT);
+        add_bind(&actions[HOST_KEYMAP_FULLSCREEN], (int)SDLK_f, (int)SDL_SCANCODE_F, KMOD_CTRL);
     }
-    if (want_default(HOST_KEYMAP_TURBO))
-        add_bind(HOST_KEYMAP_TURBO, (int)SDLK_TAB, (int)SDL_SCANCODE_TAB, 0);
-    if (want_default(HOST_KEYMAP_VOLUME_UP))
-        add_bind(HOST_KEYMAP_VOLUME_UP, (int)SDLK_KP_PLUS, (int)SDL_SCANCODE_KP_PLUS, 0);
-    if (want_default(HOST_KEYMAP_VOLUME_DOWN))
-        add_bind(HOST_KEYMAP_VOLUME_DOWN, (int)SDLK_KP_MINUS, (int)SDL_SCANCODE_KP_MINUS, 0);
-    if (want_default(HOST_KEYMAP_DISPLAY_PERF))
-        add_bind(HOST_KEYMAP_DISPLAY_PERF, (int)SDLK_f, (int)SDL_SCANCODE_F, 0);
+    if (want_default(&actions[HOST_KEYMAP_TURBO]))
+        add_bind(&actions[HOST_KEYMAP_TURBO], (int)SDLK_TAB, (int)SDL_SCANCODE_TAB, 0);
+    if (want_default(&actions[HOST_KEYMAP_VOLUME_UP]))
+        add_bind(&actions[HOST_KEYMAP_VOLUME_UP], (int)SDLK_KP_PLUS, (int)SDL_SCANCODE_KP_PLUS, 0);
+    if (want_default(&actions[HOST_KEYMAP_VOLUME_DOWN]))
+        add_bind(&actions[HOST_KEYMAP_VOLUME_DOWN], (int)SDLK_KP_MINUS, (int)SDL_SCANCODE_KP_MINUS, 0);
+    if (want_default(&actions[HOST_KEYMAP_DISPLAY_PERF]))
+        add_bind(&actions[HOST_KEYMAP_DISPLAY_PERF], (int)SDLK_f, (int)SDL_SCANCODE_F, 0);
 #if defined(PSX_HAS_RBENGINE_SNAP)
-    if (want_default(HOST_KEYMAP_REWIND))
-        add_bind(HOST_KEYMAP_REWIND, (int)SDLK_F8, (int)SDL_SCANCODE_F8, 0);
+    if (want_default(&actions[HOST_KEYMAP_REWIND]))
+        add_bind(&actions[HOST_KEYMAP_REWIND], (int)SDLK_F8, (int)SDL_SCANCODE_F8, 0);
 #endif
-    if (want_default(HOST_KEYMAP_SAVE_STATE_MENU))
-        add_bind(HOST_KEYMAP_SAVE_STATE_MENU, (int)SDLK_F7, (int)SDL_SCANCODE_F7, 0);
-    if (want_default(HOST_KEYMAP_QUICK_SAVE))
-        add_bind(HOST_KEYMAP_QUICK_SAVE, (int)SDLK_F5, (int)SDL_SCANCODE_F5, 0);
-    if (want_default(HOST_KEYMAP_QUICK_LOAD))
-        add_bind(HOST_KEYMAP_QUICK_LOAD, (int)SDLK_F5, (int)SDL_SCANCODE_F5, KMOD_SHIFT);
-    if (want_default(HOST_KEYMAP_SCANLINES))
-        add_bind(HOST_KEYMAP_SCANLINES, (int)SDLK_F6, (int)SDL_SCANCODE_F6, 0);
-    if (want_default(HOST_KEYMAP_TURBO_TOGGLE))
-        add_bind(HOST_KEYMAP_TURBO_TOGGLE, (int)SDLK_F9, (int)SDL_SCANCODE_F9, 0);
-    if (want_default(HOST_KEYMAP_MOUSE_CAPTURE))
-        add_bind(HOST_KEYMAP_MOUSE_CAPTURE, (int)SDLK_F10, (int)SDL_SCANCODE_F10, KMOD_CTRL);
-    if (want_default(HOST_KEYMAP_OPEN_LAUNCHER)) {
+    if (want_default(&actions[HOST_KEYMAP_SAVE_STATE_MENU]))
+        add_bind(&actions[HOST_KEYMAP_SAVE_STATE_MENU], (int)SDLK_F7, (int)SDL_SCANCODE_F7, 0);
+    if (want_default(&actions[HOST_KEYMAP_QUICK_SAVE]))
+        add_bind(&actions[HOST_KEYMAP_QUICK_SAVE], (int)SDLK_F5, (int)SDL_SCANCODE_F5, 0);
+    if (want_default(&actions[HOST_KEYMAP_QUICK_LOAD]))
+        add_bind(&actions[HOST_KEYMAP_QUICK_LOAD], (int)SDLK_F5, (int)SDL_SCANCODE_F5, KMOD_SHIFT);
+    if (want_default(&actions[HOST_KEYMAP_SCANLINES]))
+        add_bind(&actions[HOST_KEYMAP_SCANLINES], (int)SDLK_F6, (int)SDL_SCANCODE_F6, 0);
+    if (want_default(&actions[HOST_KEYMAP_TURBO_TOGGLE]))
+        add_bind(&actions[HOST_KEYMAP_TURBO_TOGGLE], (int)SDLK_F9, (int)SDL_SCANCODE_F9, 0);
+    if (want_default(&actions[HOST_KEYMAP_MOUSE_CAPTURE]))
+        add_bind(&actions[HOST_KEYMAP_MOUSE_CAPTURE], (int)SDLK_F10, (int)SDL_SCANCODE_F10, KMOD_CTRL);
+    if (want_default(&actions[HOST_KEYMAP_OPEN_LAUNCHER])) {
         /* Primary matches recomp-ui's Hotkeys page; F10 is a convenience bind. */
-        add_bind(HOST_KEYMAP_OPEN_LAUNCHER, (int)SDLK_l, (int)SDL_SCANCODE_L, KMOD_CTRL);
-        add_bind(HOST_KEYMAP_OPEN_LAUNCHER, (int)SDLK_F10, (int)SDL_SCANCODE_F10, 0);
+        add_bind(&actions[HOST_KEYMAP_OPEN_LAUNCHER], (int)SDLK_l, (int)SDL_SCANCODE_L, KMOD_CTRL);
+        add_bind(&actions[HOST_KEYMAP_OPEN_LAUNCHER], (int)SDLK_F10, (int)SDL_SCANCODE_F10, 0);
     }
-    if (want_default(HOST_KEYMAP_CAPTURE_MARK))
-        add_bind(HOST_KEYMAP_CAPTURE_MARK, (int)SDLK_m, (int)SDL_SCANCODE_M, KMOD_CTRL);
-    if (want_default(HOST_KEYMAP_SWAP_CONTROLLER_PORTS))
-        add_bind(HOST_KEYMAP_SWAP_CONTROLLER_PORTS, (int)SDLK_F6,
+    if (want_default(&actions[HOST_KEYMAP_CAPTURE_MARK]))
+        add_bind(&actions[HOST_KEYMAP_CAPTURE_MARK], (int)SDLK_m, (int)SDL_SCANCODE_M, KMOD_CTRL);
+    if (want_default(&actions[HOST_KEYMAP_SWAP_CONTROLLER_PORTS]))
+        add_bind(&actions[HOST_KEYMAP_SWAP_CONTROLLER_PORTS], (int)SDLK_F6,
                  (int)SDL_SCANCODE_F6, KMOD_CTRL);
 }
 
 /* Parse one "Ctrl+Alt+PageUp" token into key+mods. */
-static void parse_one_token(HostKeymapAction action, char *tok) {
+static void parse_one_token(HostKeyAction *action, char *tok) {
     int mods = 0;
     SDL_Keycode key;
     SDL_Scancode sc;
@@ -162,7 +155,7 @@ static void parse_one_token(HostKeymapAction action, char *tok) {
     add_bind(action, (int)key, (int)sc, mods);
 }
 
-static void parse_value(HostKeymapAction action, const char *value) {
+static void parse_value(HostKeyAction *action, const char *value) {
     char buf[256];
     char *p;
     char *comma;
@@ -198,19 +191,19 @@ static HostKeymapAction action_for_key(const char *name) {
     return HOST_KEYMAP_ACTION_COUNT;
 }
 
-void host_keymap_load(const char *config_ini_path) {
+static void load_actions(HostKeyAction *actions, const char *config_ini_path) {
     FILE *f;
     char line[512];
     int in_keymap = 0;
 
-    clear_all();
+    memset(actions, 0, HOST_KEYMAP_ACTION_COUNT * sizeof *actions);
     if (!config_ini_path || !config_ini_path[0]) {
-        apply_defaults();
+        apply_defaults(actions);
         return;
     }
     f = fopen(config_ini_path, "rb");
     if (!f) {
-        apply_defaults();
+        apply_defaults(actions);
         return;
     }
     while (fgets(line, sizeof(line), f)) {
@@ -239,14 +232,16 @@ void host_keymap_load(const char *config_ini_path) {
         if (act == HOST_KEYMAP_ACTION_COUNT) continue;
         /* Explicit empty / "None" unbinds: the user cleared it, so no
          * default fallback for that action (explicit_unbound). */
-        s_actions[act].count = 0;
-        s_actions[act].explicit_unbound = 0;
-        parse_value(act, val);
-        if (s_actions[act].count == 0)
-            s_actions[act].explicit_unbound = 1;
+        actions[act].count = 0;
+        parse_value(&actions[act], val);
+        actions[act].explicit_unbound = actions[act].count == 0;
     }
     fclose(f);
-    apply_defaults();
+    apply_defaults(actions);
+}
+
+void host_keymap_load(const char *config_ini_path) {
+    load_actions(s_actions, config_ini_path);
 }
 
 /* A physical key event reports which side's modifier is down (KMOD_LCTRL or
@@ -274,6 +269,47 @@ int host_keymap_match_event(HostKeymapAction action, int keycode,
         if (canonical_mods(mod & relevant) == canonical_mods(a->binds[i].mods)) return 1;
     }
     return 0;
+}
+
+void host_keymap_shortcut_names(const char *config_ini_path,
+                                const char **names, size_t count) {
+    static const char *const labels[HOST_KEYMAP_ACTION_COUNT] = {
+        [HOST_KEYMAP_FULLSCREEN] = "Fullscreen",
+        [HOST_KEYMAP_TURBO] = "Fast-forward",
+        [HOST_KEYMAP_VOLUME_UP] = "Volume up",
+        [HOST_KEYMAP_VOLUME_DOWN] = "Volume down",
+        [HOST_KEYMAP_DISPLAY_PERF] = "Performance display",
+        [HOST_KEYMAP_REWIND] = "Rewind",
+        [HOST_KEYMAP_SAVE_STATE_MENU] = "Save-state menu",
+        [HOST_KEYMAP_SCANLINES] = "Scanlines",
+        [HOST_KEYMAP_TURBO_TOGGLE] = "Toggle fast-forward",
+        [HOST_KEYMAP_CAPTURE_MARK] = "Capture mark",
+        [HOST_KEYMAP_OPEN_LAUNCHER] = "Open launcher",
+        [HOST_KEYMAP_QUICK_SAVE] = "Quick save",
+        [HOST_KEYMAP_QUICK_LOAD] = "Quick load",
+        [HOST_KEYMAP_ANALOG_MODE] = "Analog mode",
+        [HOST_KEYMAP_MOUSE_CAPTURE] = "Mouse capture",
+        [HOST_KEYMAP_SWAP_CONTROLLER_PORTS] = "Swap controller ports",
+    };
+    HostKeyAction actions[HOST_KEYMAP_ACTION_COUNT];
+    load_actions(actions, config_ini_path);
+    memset(names, 0, count * sizeof *names);
+    for (int action = 0; action < HOST_KEYMAP_ACTION_COUNT; ++action) {
+        for (int i = 0; i < actions[action].count; ++i) {
+            const HostKeyBind *bind = &actions[action].binds[i];
+            if (bind->mods) continue;
+            int sc = bind->scancode;
+            if (sc <= 0) {
+#if defined(PSX_SDL3)
+                sc = SDL_GetScancodeFromKey((SDL_Keycode)bind->keycode, NULL);
+#else
+                sc = SDL_GetScancodeFromKey((SDL_Keycode)bind->keycode);
+#endif
+            }
+            if (sc > 0 && (size_t)sc < count && !names[sc])
+                names[sc] = labels[action];
+        }
+    }
 }
 
 int host_keymap_match(HostKeymapAction action, int keycode, int mod) {

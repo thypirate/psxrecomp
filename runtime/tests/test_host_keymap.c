@@ -19,6 +19,7 @@ static int mod_alt(void) { return (int)KMOD_ALT; }
 int main(int argc, char **argv) {
     uint8_t keys[SDL_NUM_SCANCODES];
     char label[32];
+    const char *shortcuts[SDL_NUM_SCANCODES];
     const char *cfg = "host_keymap_test.ini";
     FILE *f;
     (void)argc;
@@ -26,6 +27,12 @@ int main(int argc, char **argv) {
 
     memset(keys, 0, sizeof(keys));
     host_keymap_load(NULL);
+    host_keymap_shortcut_names(NULL, shortcuts, SDL_NUM_SCANCODES);
+    check(shortcuts[SDL_SCANCODE_F10] &&
+          !strcmp(shortcuts[SDL_SCANCODE_F10], "Open launcher"),
+          "launcher warning includes the default F10 alias");
+    check(!shortcuts[SDL_SCANCODE_RETURN],
+          "Alt+Enter does not warn on plain Enter");
     check(host_keymap_match(HOST_KEYMAP_QUICK_SAVE, (int)SDLK_F5, 0),
           "F5 quick saves by default");
     check(!host_keymap_match(HOST_KEYMAP_QUICK_SAVE, (int)SDLK_F5, KMOD_LSHIFT),
@@ -96,6 +103,14 @@ int main(int argc, char **argv) {
           f);
     fclose(f);
 
+    host_keymap_shortcut_names(cfg, shortcuts, SDL_NUM_SCANCODES);
+    check(shortcuts[SDL_SCANCODE_Q] && !strcmp(shortcuts[SDL_SCANCODE_Q], "Fast-forward") &&
+          !shortcuts[SDL_SCANCODE_TAB] && !shortcuts[SDL_SCANCODE_RETURN] &&
+          !shortcuts[SDL_SCANCODE_O] && !shortcuts[SDL_SCANCODE_M],
+          "launcher warning follows configured standalone shortcuts");
+    check(host_keymap_match(HOST_KEYMAP_TURBO, SDLK_TAB, 0) &&
+          !host_keymap_match(HOST_KEYMAP_TURBO, SDLK_q, 0),
+          "reading launcher warnings leaves the live hotkeys intact");
     host_keymap_load(cfg);
     check(host_keymap_match_event(HOST_KEYMAP_QUICK_SAVE, SDLK_UNKNOWN,
                                   SDL_SCANCODE_F3, KMOD_RCTRL),
@@ -139,7 +154,6 @@ int main(int argc, char **argv) {
     check(host_keymap_match(HOST_KEYMAP_MOUSE_CAPTURE, (int)SDLK_m, mod_ctrl()) &&
           !host_keymap_match(HOST_KEYMAP_MOUSE_CAPTURE, (int)SDLK_F10, 0),
           "mouse capture rebind uses Ctrl+M and drops F10");
-
     f = fopen(cfg, "wb");
     check(f != NULL, "create temporary explicit-unbind config.ini");
     if (!f) return 1;
@@ -162,6 +176,9 @@ int main(int argc, char **argv) {
     check(host_keymap_label(HOST_KEYMAP_SAVE_STATE_MENU, label,
                             sizeof(label))[0] == 0,
           "explicit save-state-menu unbind has no fallback label");
+    host_keymap_shortcut_names(cfg, shortcuts, SDL_NUM_SCANCODES);
+    check(!shortcuts[SDL_SCANCODE_F7] && !shortcuts[SDL_SCANCODE_F5],
+          "launcher warning omits cleared shortcut keys");
     check(!host_keymap_match(HOST_KEYMAP_OPEN_LAUNCHER, (int)SDLK_l, mod_ctrl()) &&
           !host_keymap_match(HOST_KEYMAP_OPEN_LAUNCHER, (int)SDLK_F10, 0),
           "explicit menu unbind removes both defaults");

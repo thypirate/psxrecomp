@@ -2926,16 +2926,19 @@ static std::filesystem::path exe_dir_from_argv(const char* argv0) {
     return exe_dir;
 }
 
-static void load_host_keymap(const char *argv0) {
+static std::string resolve_host_keymap_config(const std::filesystem::path& preferred) {
     namespace fs = std::filesystem;
-    const fs::path config = exe_dir_from_argv(argv0) / "config.ini";
     std::error_code ec;
-    if (fs::is_regular_file(config, ec))
-        host_keymap_load(config.string().c_str());
-    else if (fs::is_regular_file(fs::path("config.ini"), ec))
-        host_keymap_load("config.ini");
-    else
-        host_keymap_load(nullptr);
+    if (fs::is_regular_file(preferred, ec))
+        return preferred.string();
+    if (fs::is_regular_file("config.ini", ec))
+        return "config.ini";
+    return {};
+}
+
+static void load_host_keymap(const char *argv0) {
+    const auto config = resolve_host_keymap_config(exe_dir_from_argv(argv0) / "config.ini");
+    host_keymap_load(config.c_str());
 }
 
 /* "<exe name>.game.toml" beside the executable, when that file exists; empty
@@ -18289,6 +18292,12 @@ namespace {
             g_rui_keybinds_path.empty() ? nullptr : g_rui_keybinds_path.c_str();
         gi->config_path =
             g_rui_config_ini_path.empty() ? nullptr : g_rui_config_ini_path.c_str();
+#if defined(RECOMP_LAUNCHER_HAS_KEYBOARD_SHORTCUT_NAMES)
+        gi->keyboard_shortcuts = [](const char* path, const char** names, size_t count) {
+            const auto config = resolve_host_keymap_config(path ? path : "");
+            host_keymap_shortcut_names(config.c_str(), names, count);
+        };
+#endif
         gi->has_expected_crc = 0;
         gi->num_known_sha256 = 0;
         /* PSX display-view controls are owned by trusted mods. Do not expose

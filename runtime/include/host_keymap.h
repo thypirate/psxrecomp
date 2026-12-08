@@ -36,6 +36,10 @@ typedef enum HostKeymapAction {
 /* Load [KeyMap] from path (NULL => no file, apply defaults only). */
 void host_keymap_load(const char *config_ini_path);
 
+/* Read standalone shortcuts for launcher warnings without changing live binds. */
+void host_keymap_shortcut_names(const char *config_ini_path,
+                                const char **names, size_t count);
+
 /* 1 if (keycode, mod) matches a binding for `action`. */
 int host_keymap_match(HostKeymapAction action, int keycode, int mod);
 
