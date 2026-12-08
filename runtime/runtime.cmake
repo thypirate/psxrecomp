@@ -774,7 +774,10 @@ else()
 endif()
 
 # Generated overlay_codegen_hash.h lives in this build tree, never in the
-# source tree, and comes first so a stale source-tree copy cannot shadow it.
+# source tree. Each runtime target adds this directory with BEFORE (see the
+# codegen hash block below): helpers such as psxrecomp_sha256_file() add
+# runtime/include to the target earlier, and list order alone let a stale
+# source-tree copy shadow the build's header.
 set(PSXRECOMP_CODEGEN_HASH_INCLUDE_DIR
     "${CMAKE_CURRENT_BINARY_DIR}/psxrecomp_codegen_include")
 set(PSXRECOMP_RUNTIME_INCLUDE_DIRS
@@ -2047,6 +2050,12 @@ function(psxrecomp_add_runtime_target target)
         add_custom_target(psxrecomp_codegen_hash DEPENDS ${_codegen_hash_hdr})
     endif()
     add_dependencies(${target} psxrecomp_codegen_hash)
+    # Ahead of every other include directory, whatever order the helpers added
+    # theirs in. A stale runtime/include/overlay_codegen_hash.h (left by an old
+    # tool run) otherwise won: the host kept the old hash, rejected the BIOS
+    # module it had just built and booted OpenBIOS without an error.
+    target_include_directories(${target} BEFORE PRIVATE
+        ${PSXRECOMP_CODEGEN_HASH_INCLUDE_DIR})
 
     # ---- require-generated guard -------------------------------------------
     # The game's recompiled C (generated/<serial>_{full,dispatch}.c) is produced
@@ -2115,9 +2124,14 @@ function(psxrecomp_add_runtime_target target)
     # unconditional, so the runtime's cg tag can never drift from the headers /
     # autocompile again. (add_dependencies above only orders header generation; it
     # does not force object recompiles on content change.)
+    # The other files that bake PSX_OVERLAY_CODEGEN_HASH: capture jobs (via
+    # boot_state.h), the BIOS module key and the overlay autocompiler.
     set_source_files_properties(
         ${PSXRECOMP_ROOT}/runtime/src/overlay_loader.c
         ${PSXRECOMP_ROOT}/runtime/src/boot_state.c
+        ${PSXRECOMP_ROOT}/runtime/src/boot_state_capture_jobs.c
+        ${PSXRECOMP_ROOT}/runtime/src/psx_bios_module.c
+        ${PSXRECOMP_ROOT}/runtime/src/autocompile.c
         PROPERTIES OBJECT_DEPENDS ${_codegen_hash_hdr})
 
     target_include_directories(${target} PRIVATE

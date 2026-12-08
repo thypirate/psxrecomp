@@ -2,6 +2,8 @@
 """Keep generated codegen-hash headers out of framework source trees."""
 
 import importlib.util
+import shutil
+import sys
 import tempfile
 from pathlib import Path
 
@@ -19,6 +21,30 @@ def load_compile_overlays():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def check_pipeline_writer() -> None:
+    """The static pipeline writes the header beside the emitter, never into
+    runtime/include, where it shadowed the build's header once it went stale."""
+    pipeline_text = read("tools/aot_overlay_pipeline.py")
+    assert "write_codegen_hash_header(args.cmake, recompiler=recompiler)" in pipeline_text
+    cmake = shutil.which("cmake")
+    if not cmake:
+        print("codegen hash build-tree test: cmake not found, pipeline writer run skipped")
+        return
+    sys.path.insert(0, str(ROOT / "tools"))
+    import aot_overlay_pipeline as pipeline
+    module = load_compile_overlays()
+    source_header = ROOT / "runtime" / "include" / "overlay_codegen_hash.h"
+    with tempfile.TemporaryDirectory() as td:
+        recompiler_exe = Path(td) / "build" / "psxrecomp-game.exe"
+        recompiler_exe.parent.mkdir(parents=True)
+        recompiler_exe.touch()
+        header = pipeline.write_codegen_hash_header(cmake, recompiler=recompiler_exe)
+        assert header == (recompiler_exe.parent / "runtime" / "include" /
+                          "overlay_codegen_hash.h").resolve()
+        assert module.codegen_hash(str(header.parent)) != 0
+        assert not source_header.exists(), source_header
 
 
 def write_hash(path: Path, value: int) -> None:
@@ -42,6 +68,15 @@ def main() -> None:
     assert "${CMAKE_CURRENT_BINARY_DIR}/psxrecomp_codegen_include" in runtime
     assert "${PSXRECOMP_CODEGEN_HASH_INCLUDE_DIR}/overlay_codegen_hash.h" in runtime
     assert runtime.index("${PSXRECOMP_CODEGEN_HASH_INCLUDE_DIR}") < runtime.index("${PSXRECOMP_ROOT}/runtime/include")
+    # List order is not enough: helpers add runtime/include to the target first.
+    assert ("target_include_directories(${target} BEFORE PRIVATE\n"
+            "        ${PSXRECOMP_CODEGEN_HASH_INCLUDE_DIR})") in runtime
+    block = runtime[runtime.index("set_source_files_properties(\n"
+                                  "        ${PSXRECOMP_ROOT}/runtime/src/overlay_loader.c"):]
+    block = block[:block.index("OBJECT_DEPENDS")]
+    for source in ("overlay_loader.c", "boot_state.c", "boot_state_capture_jobs.c",
+                   "psx_bios_module.c", "autocompile.c"):
+        assert f"${{PSXRECOMP_ROOT}}/runtime/src/{source}" in block, source
     assert "__has_include(<overlay_codegen_hash.h>)" in api
     assert "#    include <overlay_codegen_hash.h>" in api
     assert '${GAME_BIN%/*}' in stage
@@ -83,6 +118,7 @@ def main() -> None:
         (runtime_include / "overlay_codegen_hash.h").unlink()
         assert module.codegen_hash(str(runtime_include), str(recompiler_exe)) == 0
 
+    check_pipeline_writer()
     print("codegen hash build-tree test: PASS")
 
 
