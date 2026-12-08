@@ -2042,3 +2042,46 @@ Guest-frame lookup merged multiple extra presentations and could not verify
 HUD stability. Added duplicate-frame/freeze/eviction regression coverage and
 retained legacy frame lookup. Six focused framework checks and all 21 title
 checks pass on Windows and Linux, and both runtime builds link successfully.
+
+### 2026-12-08: native-span DLL loads charged no cycles (overlay ABI v41, BIOS module ABI v4)
+
+Found through a title's A/B write gate: the same build diverged between a cold
+run (kernel-RAM code interpreted until its runtime-compiled unit was ready) and
+a warm run (compiled). The fingerprint's first difference was one saved EPC in
+the BIOS exception handler: the interrupt arrived at the same scheduled cycle,
+but the CPU was at a different point of a ROM wait loop. Bisecting the
+per-access cycle stamps found the drift in the kernel SIO driver: the
+SIO_STAT poll loop at 0xA000DFC0 (lw, nop, andi, bne, nop; all uncached
+fetches) took 30 cycles per pass interpreted and 24 compiled. 30 is the Beetle
+model (lw 4 + 1 + fudge 2 + region 1 + completion 2; each later fetch misses,
+clears the give-back, 4 + 1). 24 is the same with the load free.
+
+Cause: with native spans on, the DLL preamble's psx_cyc_load_* return
+psx_native_span_* values, which ignore rt/deps and charge nothing, while a
+DLL's psx_native_span_charge is a no-op ("DLL retains its existing
+instruction-charge shim"). Fetches and non-load steps were still charged per
+instruction, so loads fell through both models. This applied to every
+runtime-compiled overlay/kernel unit and to the loadable BIOS module, which
+includes the same preamble.
+
+Fix: one shared cost function. memory.c splits ReadMemory timing into
+psx_cyc_readmem_cost (state + returned cycles) used by psx_cyc_readmem, and
+exports psx_cyc_load_cost / psx_cyc_lwc2_cost (the full interlock +
+ReadMemory sequence, returning the cycles). OverlayCallbacks appends
+cyc_load_cost / cyc_lwc2_cost (ABI v41). The preamble's native path adds the
+returned cycles to the DLL's pending charge and still reads the value directly:
+a RAM load stays quiet, an MMIO load publishes the charge at the callback
+barrier before the device read. BIOS module ABI 3 -> 4 so stale modules are
+rebuilt. With PSX_LOAD_DELAY=0 the two paths agreed before the fix, which
+isolated the load timing.
+
+Verified on SCUS-94640 with the real SCPH-1001 BIOS (LLE): compiled vs
+all-interpreted (PSX_OVERLAY_AUTOCOMPILE_OFF=1, game cache hidden) identical in
+write order from power-on, cold (2316 frames) and warm (2310). Game entry
+moved from frame 922 to 1047: the BIOS module now pays its load costs.
+test_overlay_store_pc_forwarding covers the new charge (quiet, 3 loads + LWC2).
+Trap met on the way: psxrecomp_cli's own recompiler build left a stale
+gitignored runtime/include/overlay_codegen_hash.h that shadows the build's
+header, so the host kept the old codegen hash and rejected the freshly built
+BIOS module (it fell back to OpenBIOS). Deleting it fixed the build; the
+shadowing itself is still open.

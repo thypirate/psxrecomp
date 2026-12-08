@@ -2719,9 +2719,12 @@ static inline uint32_t psx_mmio_read_wait(uint32_t phys, uint32_t size) {
 
 /* Beetle ReadMemory data-access timing (cpu.cpp:369-448), after §1/deps/DO_LDS.
  * compl_cost = 2 (CPU load) / 1 (LWC2); arm_rt = GPR to arm as pending load, or
- * 0x20 = none (LWC2, dest is a GTE reg). size = access width in bytes (1/2/4). */
-static inline void psx_cyc_readmem(CPUState* cpu, uint32_t phys, uint32_t size,
-                                   uint32_t compl_cost, uint32_t arm_rt) {
+ * 0x20 = none (LWC2, dest is a GTE reg). size = access width in bytes (1/2/4).
+ * Updates the give-back state and RETURNS the cycles the access costs; the
+ * caller charges them (psx_cyc_readmem here, an overlay DLL through
+ * psx_cyc_load_cost), so both backends share this one cost function. */
+static inline uint32_t psx_cyc_readmem_cost(CPUState* cpu, uint32_t phys, uint32_t size,
+                                            uint32_t compl_cost, uint32_t arm_rt) {
     /* ReadMemory start (369-370): clear the current give-back slot. */
     cpu->read_absorb[cpu->read_absorb_which] = 0u;
     cpu->read_absorb_which = 0u;
@@ -2729,7 +2732,7 @@ static inline void psx_cyc_readmem(CPUState* cpu, uint32_t phys, uint32_t size,
     if (phys >= 0x1F800000u && phys <= 0x1F8003FFu) {
         cpu->ld_absorb = 0u;
         cpu->ld_which_t = (uint8_t)arm_rt;
-        return;
+        return 0u;
     }
     /* fudge (424): +2 iff the predecessor committed no load (read_fudge==0x20).
      * Combined with region+completion into one advance — deadline catch-up
@@ -2738,21 +2741,31 @@ static inline void psx_cyc_readmem(CPUState* cpu, uint32_t phys, uint32_t size,
     uint32_t cost = region + compl_cost;               /* LDAbsorb = region + completion */
     uint32_t fudge = (uint32_t)((cpu->read_fudge >> 4) & 2u);
     cpu->ld_absorb = cost;
-    psx_cpu_charge(fudge + cost);   /* CPU charge: [timing] guest_cycle_scale */
     cpu->ld_which_t = (uint8_t)arm_rt;
-    /* PROOF GATE (PSX_POLL_PROOF=N, default 0/off): a FLAT, non-absorbed extra N
-     * cycles per main-RAM data read — replicates the historical "+6 cyc/main-RAM
-     * read" fix (mmx6_memcard_invalid_rootcause) that lengthened MMX6's card
-     * busy-poll so it outlasts the VBlank-paced async card op. Unlike the
-     * region+completion above (which arms ld_absorb and gets given back in a
-     * tight loop), this is pure added cost. If setting this makes the MMX6 save
-     * load, the card regression is confirmed as poll-vs-op timing. TEMPORARY —
-     * the faithful fix models the uncached data-read cost properly. */
-    if (phys < 0x00800000u) {
-        static int s_pp = -1;
-        if (s_pp < 0) { const char* e = getenv("PSX_POLL_PROOF"); s_pp = (e && e[0]) ? atoi(e) : 0; }
-        if (s_pp > 0) psx_load_charge_cycles((uint32_t)s_pp);
-    }
+    return fudge + cost;
+}
+
+/* PROOF GATE (PSX_POLL_PROOF=N, default 0/off): a FLAT, non-absorbed extra N
+ * cycles per main-RAM data read — replicates the historical "+6 cyc/main-RAM
+ * read" fix (mmx6_memcard_invalid_rootcause) that lengthened MMX6's card
+ * busy-poll so it outlasts the VBlank-paced async card op. Unlike the
+ * region+completion above (which arms ld_absorb and gets given back in a
+ * tight loop), this is pure added cost. If setting this makes the MMX6 save
+ * load, the card regression is confirmed as poll-vs-op timing. TEMPORARY —
+ * the faithful fix models the uncached data-read cost properly. */
+static inline uint32_t psx_poll_proof_cycles(uint32_t phys) {
+    if (phys >= 0x00800000u) return 0u;
+    static int s_pp = -1;
+    if (s_pp < 0) { const char* e = getenv("PSX_POLL_PROOF"); s_pp = (e && e[0]) ? atoi(e) : 0; }
+    return s_pp > 0 ? (uint32_t)s_pp : 0u;
+}
+
+static inline void psx_cyc_readmem(CPUState* cpu, uint32_t phys, uint32_t size,
+                                   uint32_t compl_cost, uint32_t arm_rt) {
+    uint32_t cycles = psx_cyc_readmem_cost(cpu, phys, size, compl_cost, arm_rt);
+    if (cycles) psx_cpu_charge(cycles);   /* CPU charge: [timing] guest_cycle_scale */
+    uint32_t proof = psx_poll_proof_cycles(phys);
+    if (proof) psx_load_charge_cycles(proof);
 }
 
 /* Resolve PSX_LOAD_DELAY once (shared with inlined psx_cyc.h helpers). */
@@ -2840,6 +2853,40 @@ uint8_t psx_cyc_load_byte(CPUState* cpu, uint32_t addr, uint32_t rt, uint32_t re
     }
 #endif
     return psx_read_byte(addr);
+}
+
+/* Timing without the access, for overlay DLLs that read RAM/scratchpad values
+ * directly (native spans; overlay_api.h cyc_load_cost, ABI v41). The same
+ * interlock + ReadMemory sequence as psx_cyc_load_timing / psx_cyc_lwc2_read,
+ * but the cycles are RETURNED for the DLL's pending charge instead of charged
+ * here, so the load stays quiet (nothing is published to the devices). */
+uint32_t psx_cyc_load_cost(CPUState* cpu, uint32_t addr, uint32_t size,
+                           uint32_t rt, uint32_t reg_mask) {
+#ifdef PSX_ENABLE_BLOCK_CYCLES
+    if (!psx_load_delay_enabled()) return 0u;
+    uint32_t cycles = 0u;
+    uint8_t w = cpu->read_absorb_which;            /* §1 base, as psx_cyc_base */
+    if (cpu->read_absorb[w]) cpu->read_absorb[w]--;
+    else                     cycles = 1u;
+    psx_cyc_deps(cpu, reg_mask);
+    if (cpu->ld_which_t == rt) cpu->ld_which_t = 0u;   /* cancel pending load to same dest */
+    psx_cyc_lds(cpu);
+    uint32_t phys = addr & 0x1FFFFFFFu;
+    cycles += psx_cyc_readmem_cost(cpu, phys, size, 2u, rt);
+    return cycles + psx_poll_proof_cycles(phys);
+#else
+    (void)cpu; (void)addr; (void)size; (void)rt; (void)reg_mask;
+    return 0u;
+#endif
+}
+uint32_t psx_cyc_lwc2_cost(CPUState* cpu, uint32_t addr) {
+#ifdef PSX_ENABLE_BLOCK_CYCLES
+    uint32_t phys = addr & 0x1FFFFFFFu;
+    return psx_cyc_readmem_cost(cpu, phys, 4u, 1u, 0x20u) + psx_poll_proof_cycles(phys);
+#else
+    (void)cpu; (void)addr;
+    return 0u;
+#endif
 }
 
 /* LWC2 (GTE load): §1/DO_LDS done by psx_cyc_step(cpu,0); the GTE deadline stall by

@@ -108,6 +108,12 @@ static uint32_t foreign_custom_read(uint32_t a){
     assert(foreign_published==11 && direct_published==foreign_expected_current);
     ++custom_reads;return 0xFEDCBA98u;
 }
+/* ABI v41: a native inline load still pays its timing. The host's shared cost
+ * function returns the cycles; the DLL adds them to its pending charge. */
+static unsigned fake_cost_calls,fake_cost_sizes;
+static uint32_t fake_load_cost(CPUState *c,uint32_t a,uint32_t size,uint32_t rt,uint32_t m){
+    (void)c;(void)a;(void)rt;(void)m;++fake_cost_calls;fake_cost_sizes=fake_cost_sizes*10u+size;return 5u;}
+static uint32_t fake_lwc2_cost(CPUState *c,uint32_t a){(void)c;(void)a;++fake_cost_calls;return 7u;}
 static void check_direct_memory(CPUState *cpu,OverlayCallbacks *callbacks){
     PSXDirectMemoryView view={0};view.bytes=sizeof view;
     view.native_spans=view.direct_memory=view.direct_stores=1;
@@ -129,7 +135,7 @@ static void check_direct_memory(CPUState *cpu,OverlayCallbacks *callbacks){
     cpu->read_word=direct_word;cpu->read_half=direct_half;cpu->read_byte=direct_byte;
     cpu->write_word=direct_store_word;cpu->write_half=direct_store_half;cpu->write_byte=direct_store_byte;
     direct_flush_owner=overlay_flush_cycles;overlay_init(callbacks);
-    assert(PSX_OVERLAY_ABI_VERSION==40 && g_psx_overlay_memory_view==&view);
+    assert(PSX_OVERLAY_ABI_VERSION==41 && g_psx_overlay_memory_view==&view);
     const uint32_t aliases[]={0x00120000u,0x80120000u,0xA0320000u,0x1F800100u,0x9F800100u,0xBF800100u};
     for(unsigned i=0;i<6;++i){
         uint8_t *p=direct_byte_ptr(aliases[i]);p[0]=0x44;p[1]=0x33;p[2]=0x22;p[3]=0x11;
@@ -207,6 +213,15 @@ static void check_direct_memory(CPUState *cpu,OverlayCallbacks *callbacks){
     psx_cpu_charge(9);assert(timed_word(cpu,aliases[0],2,0)==0x11223344u);psx_store_cycle_barrier();PSX_STORE_WORD(cpu,aliases[0],0x11223344u);
     const PSXMemoryWidthStats zero={0};assert(!memcmp(&zero,&direct_widths,sizeof zero));
     view.native_spans=0;before=direct_reads;assert(timed_word(cpu,aliases[0],2,0)==0x11223344u && direct_reads==before+1);view.native_spans=1;
+    /* ABI v41: native loads are timed through cyc_load_cost / cyc_lwc2_cost and stay quiet. */
+    callbacks->cyc_load_cost=fake_load_cost;callbacks->cyc_lwc2_cost=fake_lwc2_cost;overlay_init(callbacks);
+    cpu->read_half=direct_half;cpu->read_byte=direct_byte;
+    psx_store_cycle_barrier();before=direct_reads;{unsigned charges=direct_charges;uint32_t p0=s_pending_cycles;
+    assert(timed_word(cpu,aliases[0],2,0)==0x11223344u && timed_half(cpu,aliases[0],2,0)==0x3344u);
+    assert(timed_byte(cpu,aliases[0],2,0)==0x44u && psx_cyc_lwc2_read(cpu,aliases[0])==0x11223344u);
+    assert(s_pending_cycles==p0+3u*5u+7u && fake_cost_calls==4 && fake_cost_sizes==421);
+    assert(direct_reads==before && direct_charges==charges);}
+    callbacks->cyc_load_cost=NULL;callbacks->cyc_lwc2_cost=NULL;overlay_init(callbacks);psx_store_cycle_barrier();
     --view.bytes;overlay_init(callbacks);assert(!g_psx_overlay_memory_view);++view.bytes;
     callbacks->direct_memory=NULL;overlay_init(callbacks);
     puts("PASS real DLL preamble:18 charged inline loads+18 stores,zero value helpers;6 original store-charge publications;live guards/custom buses/widths/mirrors/edges/counterOFF");

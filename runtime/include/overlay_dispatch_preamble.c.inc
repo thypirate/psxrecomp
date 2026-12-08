@@ -149,29 +149,43 @@ int psx_game_text_native_ok(uint32_t addr) {
  * emits these; forward to the runtime's real impls so native overlays charge cycles on
  * the SAME timeline as the interp/BIOS (a local copy would diverge). NULL-guarded so a
  * v9 DLL stays safe on a host that predates a given callback. */
+/* Native spans (ABI v41): the value comes straight from the live view, but the
+ * load is still timed. A DLL's span charge is a no-op (psx_native_span.h), so
+ * the host's shared cost function (memory.c psx_cyc_load_cost, the same one the
+ * interpreter and psx_cyc_load_* charge) runs here; its cycles join this DLL's
+ * pending charge, so a RAM load stays quiet and an MMIO load publishes them at
+ * the callback barrier before the device read, in the host's order. */
+static inline void psx_native_load_charge(CPUState *cpu, uint32_t addr, uint32_t size,
+                                          uint32_t rt, uint32_t reg_mask) {
+    if (g_cbs.cyc_load_cost) psx_cpu_charge(g_cbs.cyc_load_cost(cpu, addr, size, rt, reg_mask));
+}
 uint32_t psx_cyc_load_word(CPUState *cpu, uint32_t addr, uint32_t rt, uint32_t reg_mask) {
-    if(psx_direct_native_enabled())return psx_native_span_word(cpu,addr,rt,reg_mask);
+    if(psx_direct_native_enabled()){psx_native_load_charge(cpu,addr,4u,rt,reg_mask);
+        return psx_native_span_word(cpu,addr,rt,reg_mask);}
     overlay_flush_cycles();
     if(g_cbs.cyc_load_word)return g_cbs.cyc_load_word(cpu,addr,rt,reg_mask);
     PSX_HR_CUSTOM_BUS_CALLBACK(cpu->read_word,psx_read_word,0u,4u);
     return cpu->read_word(addr);
 }
 uint16_t psx_cyc_load_half(CPUState *cpu, uint32_t addr, uint32_t rt, uint32_t reg_mask) {
-    if(psx_direct_native_enabled())return psx_native_span_half(cpu,addr,rt,reg_mask);
+    if(psx_direct_native_enabled()){psx_native_load_charge(cpu,addr,2u,rt,reg_mask);
+        return psx_native_span_half(cpu,addr,rt,reg_mask);}
     overlay_flush_cycles();
     if(g_cbs.cyc_load_half)return g_cbs.cyc_load_half(cpu,addr,rt,reg_mask);
     PSX_HR_CUSTOM_BUS_CALLBACK(cpu->read_half,psx_read_half,0u,2u);
     return cpu->read_half(addr);
 }
 uint8_t psx_cyc_load_byte(CPUState *cpu, uint32_t addr, uint32_t rt, uint32_t reg_mask) {
-    if(psx_direct_native_enabled())return psx_native_span_byte(cpu,addr,rt,reg_mask);
+    if(psx_direct_native_enabled()){psx_native_load_charge(cpu,addr,1u,rt,reg_mask);
+        return psx_native_span_byte(cpu,addr,rt,reg_mask);}
     overlay_flush_cycles();
     if(g_cbs.cyc_load_byte)return g_cbs.cyc_load_byte(cpu,addr,rt,reg_mask);
     PSX_HR_CUSTOM_BUS_CALLBACK(cpu->read_byte,psx_read_byte,0u,1u);
     return cpu->read_byte(addr);
 }
 uint32_t psx_cyc_lwc2_read(CPUState *cpu, uint32_t addr) {
-    if(psx_direct_native_enabled())return psx_native_span_lwc2(cpu,addr);
+    if(psx_direct_native_enabled()){if(g_cbs.cyc_lwc2_cost)psx_cpu_charge(g_cbs.cyc_lwc2_cost(cpu,addr));
+        return psx_native_span_lwc2(cpu,addr);}
     overlay_flush_cycles();
     if(g_cbs.cyc_lwc2_read)return g_cbs.cyc_lwc2_read(cpu,addr);
     PSX_HR_CUSTOM_BUS_CALLBACK(cpu->read_word,psx_read_word,0u,4u);

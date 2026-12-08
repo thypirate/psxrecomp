@@ -137,7 +137,9 @@
  * callback. Reject old DLLs before init so inline stores cannot omit history. */
 /* v40: shared checkpointed load-delay window; DLLs must publish a staged
  * branch-delay load before any interrupt/thread handoff can leave the shard. */
-#define PSX_OVERLAY_ABI_VERSION 40
+/* v41: native-span DLL loads charge the load's timing (cyc_load_cost,
+ * cyc_lwc2_cost); before, a direct load in a DLL charged no cycles at all. */
+#define PSX_OVERLAY_ABI_VERSION 41
 
 /* Process-lifetime overlay candidate capacity.  Every accepted manifest F
  * record consumes one slot, even when another DLL carries an identical
@@ -424,6 +426,16 @@ typedef struct OverlayCallbacks {
     void (*ld_delay_stage)(CPUState *, uint32_t, uint32_t, uint32_t);
     uint64_t (*ld_delay_begin)(CPUState *, uint32_t, uint32_t);
     void (*ld_delay_end)(CPUState *, uint64_t, uint32_t);
+    /* Load timing without the access (ABI v41). A DLL with native spans reads
+     * RAM/scratchpad values directly (psx_native_span_*), and its span charge
+     * is a no-op (psx_native_span.h), so the load itself must still be timed:
+     * these run the same interlock + ReadMemory timing as psx_cyc_load_* /
+     * psx_cyc_lwc2_read (memory.c), update the CPUState give-back fields, and
+     * RETURN the cycles instead of charging them, so the DLL adds them to its
+     * pending charge and the load stays quiet (no host publication). */
+    uint32_t (*cyc_load_cost)(CPUState *cpu, uint32_t addr, uint32_t size,
+                              uint32_t rt, uint32_t reg_mask);
+    uint32_t (*cyc_lwc2_cost)(CPUState *cpu, uint32_t addr);
 } OverlayCallbacks;
 
 #ifdef __cplusplus
