@@ -5086,9 +5086,9 @@ static void handle_input_schedule_status(int id, const char *json)
     int steps; long long rel; unsigned applied;
     input_schedule_status(&steps, &rel, &applied);
     send_fmt("{\"id\":%d,\"ok\":true,\"steps\":%d,\"rel_frame\":%lld,\"applied\":%u,"
-             "\"frame\":%llu,\"error\":\"%s\"}",
+             "\"frame\":%llu,\"analog_applied\":%u,\"error\":\"%s\"}",
              id, steps, rel, applied, (unsigned long long)s_frame_count,
-             input_schedule_error());
+             (unsigned)s_isched_analog_applied, input_schedule_error());
 }
 
 static void handle_ping(int id, const char *json)
@@ -18237,6 +18237,7 @@ int debug_server_get_input_override_port2(void)
 
 int debug_server_get_axis_override(unsigned char st[4])
 {
+    if (input_schedule_axes(st)) return DEBUG_AXIS_OVERRIDE_SCHEDULE;
     if (!s_axis_override) return 0;
     st[0] = s_axis_st[0]; st[1] = s_axis_st[1];
     st[2] = s_axis_st[2]; st[3] = s_axis_st[3];

@@ -155,6 +155,7 @@ extern int beetle_spu_get_global_state(
 #include "audio_trace.h"
 #include "parity_trace.h"
 #include "device_trace.h"
+#define INPUT_SCHEDULE_DIGITAL_ONLY
 #include "input_schedule.h"
 #include "png_write.h"   /* png_write_rgb — shared PNG encoder (matches runtime) */
 extern void beetle_history_get_bounds(uint64_t *out_count,

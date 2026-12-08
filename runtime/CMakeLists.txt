@@ -3169,6 +3169,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     target_include_directories(frame_fingerprint_test PRIVATE include)
     add_test(NAME frame_fingerprint_test COMMAND frame_fingerprint_test)
 
+    add_executable(input_schedule_test tests/test_input_schedule.c)
+    target_include_directories(input_schedule_test PRIVATE include)
+    add_test(NAME input_schedule_test COMMAND input_schedule_test)
+
     add_executable(psx_cycle_event_boundaries_test
         tests/test_psx_cycle_event_boundaries.c
         src/psx_cycles.c)

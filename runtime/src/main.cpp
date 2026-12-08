@@ -7005,8 +7005,8 @@ static void apply_input_override_to_sio(int override_word) {
      * no other way to steer such a game; the equivalent fold for physical
      * controllers was removed (see pad_sticks_for) after it was measured
      * double-stepping Legend of Mana's land-placement cursor. */
-    if (eff_analog &&
-        effective_mode == (int)PSXRecompV4::PAD_MODE_ANALOG && !stick_live) {
+    if (eff_analog && effective_mode == (int)PSXRecompV4::PAD_MODE_ANALOG &&
+        !stick_live && axes != DEBUG_AXIS_OVERRIDE_SCHEDULE) {
         if ((uint16_t)(~w & 0x0010u)) st[1] = 0x00; /* Up */
         if ((uint16_t)(~w & 0x0040u)) st[1] = 0xFF; /* Down */
         if ((uint16_t)(~w & 0x0080u)) st[0] = 0x00; /* Left */

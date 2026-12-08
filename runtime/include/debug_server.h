@@ -223,9 +223,10 @@ int debug_server_input_override_active(void);
 /* Port-2 override word (set_input/press "port":2), or -1. */
 int debug_server_get_input_override_port2(void);
 
-/* Optional analog-stick override set alongside set_input (lx/ly/rx/ry,
- * 0..255, 0x80 = centre). Returns 1 and fills st[lx,ly,rx,ry] when armed,
- * 0 when the injection is buttons-only. */
+/* Fill st[lx,ly,rx,ry] (0..255, 0x80 = centre). Returns 0 for no axes,
+ * 1 for a set_input override, or DEBUG_AXIS_OVERRIDE_SCHEDULE for bytes
+ * supplied by the file schedule, including an explicit centered stick. */
+#define DEBUG_AXIS_OVERRIDE_SCHEDULE 2
 int debug_server_get_axis_override(unsigned char st[4]);
 
 /* Optional debug-only emulated controller identity set by set_input/press:
