@@ -85,7 +85,9 @@ struct CPUState;
 struct OverlayCallbacks;
 struct PsxBiosBackend;
 
-#define PSX_BIOS_MODULE_ABI_VERSION 3
+/* v4: the shared overlay preamble times native-span loads (overlay ABI v41),
+ * so a v3 module's BIOS code charged no cycles for its RAM/MMIO loads. */
+#define PSX_BIOS_MODULE_ABI_VERSION 4
 
 /* Combined tag: ABI version (low 16) | codegen flavor (high 16), like
  * PSX_OVERLAY_ABI_TAG. The flavor comes from the same -DPSX_OVERLAY_FLAVOR

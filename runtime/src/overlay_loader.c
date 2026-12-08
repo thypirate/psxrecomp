@@ -2726,6 +2726,8 @@ static void init_callbacks(void) {
         extern uint16_t psx_cyc_load_half_slow(CPUState*, uint32_t, uint32_t, uint32_t);
         extern uint8_t  psx_cyc_load_byte(CPUState*, uint32_t, uint32_t, uint32_t);
         extern uint32_t psx_cyc_lwc2_read(CPUState*, uint32_t);
+        extern uint32_t psx_cyc_load_cost(CPUState*, uint32_t, uint32_t, uint32_t, uint32_t);
+        extern uint32_t psx_cyc_lwc2_cost(CPUState*, uint32_t);
         extern void     psx_icache_fetch_fn(CPUState*, uint32_t);
         extern void     psx_muldiv_set(CPUState*, uint32_t);
         extern void     psx_muldiv_stall(CPUState*);
@@ -2738,6 +2740,8 @@ static void init_callbacks(void) {
         s_callbacks.cyc_load_half  = psx_cyc_load_half_slow;
         s_callbacks.cyc_load_byte  = psx_cyc_load_byte;
         s_callbacks.cyc_lwc2_read  = psx_cyc_lwc2_read;
+        s_callbacks.cyc_load_cost  = psx_cyc_load_cost;   /* ABI v41 */
+        s_callbacks.cyc_lwc2_cost  = psx_cyc_lwc2_cost;
         s_callbacks.icache_fetch   = psx_icache_fetch_fn;
         s_callbacks.muldiv_set     = psx_muldiv_set;
         s_callbacks.muldiv_stall   = psx_muldiv_stall;
