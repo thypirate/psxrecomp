@@ -1146,16 +1146,30 @@ def require_runtime_cache(config):
             'AOT release requires runtime.overlay_cache = true in the packaged config')
 
 
-def write_codegen_hash_header(cmake='cmake', header=None):
-    """Write runtime/include/overlay_codegen_hash.h from the codegen sources.
+def write_codegen_hash_header(cmake='cmake', header=None, recompiler=None):
+    """Write overlay_codegen_hash.h from the codegen sources.
 
     compile_overlays refuses a recompiler whose baked --codegen-hash differs
-    from this header, and the header is otherwise produced only by the runtime
-    BUILD. A static shard is generated BEFORE that build (a fresh player tree
-    runs Generate first), so without this the guard reads 0 and fails. The
-    same script and source list the runtime build uses compute it, so the
-    value is identical and the later build leaves the file untouched."""
-    header = Path(header) if header else FRAMEWORK / 'runtime/include/overlay_codegen_hash.h'
+    from this header. A static shard is generated BEFORE the runtime build (a
+    fresh player tree runs Generate first), so the header must exist by then.
+    The default location is the one compile_overlays reads first: beside the
+    emitter binary (<recompiler dir>/runtime/include/), where the recompiler
+    build writes the same value from the same script and source list.
+
+    Never the framework source tree: the runtime build and every other reader
+    look there too, and a copy left behind after the codegen sources change
+    keeps an old hash. The host then rejected its own freshly built BIOS module
+    and silently booted OpenBIOS. A copy found there is removed."""
+    stale = FRAMEWORK / 'runtime/include/overlay_codegen_hash.h'
+    if stale.is_file():
+        stale.unlink()
+        print(f'Removed {stale}: generated headers no longer live in the source tree',
+              flush=True)
+    if header is None:
+        require(recompiler is not None, 'write_codegen_hash_header needs a header or a recompiler')
+        header = Path(recompiler).resolve().parent / 'runtime/include/overlay_codegen_hash.h'
+    header = Path(header)
+    header.parent.mkdir(parents=True, exist_ok=True)
     result = subprocess.run([str(cmake), f'-DPSXRECOMP_CODEGEN_HASH_ROOT={FRAMEWORK.as_posix()}',
                              f'-DOUT={header.as_posix()}', '-P',
                              str(FRAMEWORK / 'runtime/hash_codegen.cmake')],
@@ -1333,7 +1347,7 @@ def run():
                       'cannot describe this disc', flush=True)
         raise
     if args.action == 'static':
-        write_codegen_hash_header(args.cmake)
+        write_codegen_hash_header(args.cmake, recompiler=recompiler)
         inputs, inputs_sha256 = generation_inputs(profile_path, profile, config, recompiler,
                                                   disc_digests, args.gcc, args.cps)
         if args.reuse:
