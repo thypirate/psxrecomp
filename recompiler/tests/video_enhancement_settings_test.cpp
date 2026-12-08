@@ -160,7 +160,7 @@ static void test_retired_player_look_keys() {
         "renderer = \"opengl\"\n"
         "antialiasing = false\n"
         "texture_filtering = \"bilinear\"\n"
-        "fmv_filter = \"bicubic\"\n"
+        "fmv_filter = \"enhanced\"\n"
         "crt_filter = \"crt\"\n"
         "scanlines = true\n"
         "scanline_strength = 0.3\n"
@@ -200,7 +200,7 @@ static void test_retired_player_look_keys() {
                              "\ndynamic_resolution = true\n", "\ndynamic_resolution_min = \"1080p\"\n",
                              "\nsupersample = 1.5\n", "\ninternal_resolution = \"8x\"\n",
                              "\nantialiasing = false\n", "\ntexture_filtering = \"bilinear\"\n",
-                             "\nfmv_filter = \"bicubic\"\n", "\ncrt_filter = \"crt\"\n",
+                             "\nfmv_filter = \"enhanced\"\n", "\ncrt_filter = \"crt\"\n",
                              "\nscanlines = true\n", "\nscanline_strength = 0.",
                              "\nrewind = true\n", "\nrewind_depth = 100\n",
                              "\nrewind_interval = 4\n", "\n[audio]\n", "\nspu_hq = true\n"})

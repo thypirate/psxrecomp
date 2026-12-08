@@ -71,15 +71,16 @@ static void frame_src(void) {
             else src[y * SW + x] = rgb(x < 140 ? 0.15 : 0.85, 0.0, 0.0);   /* sharp grey luma edge */
         }
 }
-static uint8_t *present(int d24) {
+static uint8_t *present_linear(int d24, int linear) {
     const int n0 = s_cap_n;
     gl_renderer_note_present_depth24(d24);
-    gl_renderer_present(src, SW, SH, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1);
+    gl_renderer_present(src, SW, SH, linear, 1, 0, 0, 0, 1, 1, 0, 0, 1);
     check(s_cap_n == n0 + 1 && s_cap, "present captured");
     uint8_t *c = (uint8_t *)malloc((size_t)s_cap_w * s_cap_h * 3);
     memcpy(c, s_cap, (size_t)s_cap_w * s_cap_h * 3);
     return c;
 }
+static uint8_t *present(int d24) { return present_linear(d24, 0); }
 static double luma(const uint8_t *p) { return 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]; }
 static double cb(const uint8_t *p) { return -0.168736 * p[0] - 0.331264 * p[1] + 0.5 * p[2]; }
 /* Over the chroma-block area of the letterboxed image (middle rows, left
@@ -173,6 +174,42 @@ int main(void) {
     frame_src();
     uint8_t *off2 = present(1);
     check(memcmp(off, off2, bytes) == 0, "off again is byte-identical");
+    gl_renderer_set_fmv_filter(FMV_FILTER_BICUBIC);
+    uint8_t *bicubic = present_linear(1, 1);
+    gl_renderer_set_fmv_filter(FMV_FILTER_ENHANCED);
+    uint8_t *enhanced = present_linear(1, 1);
+    check(s_fmv_display_updates == 1, "enhanced movie shaders compiled and ran");
+    check(memcmp(bicubic, enhanced, bytes) != 0, "enhanced differs from bicubic");
+    uint8_t *repeat = present_linear(1, 1);
+    check(s_fmv_display_hits == 1 && s_fmv_display_updates == 1, "repeat hits movie cache");
+    check(memcmp(enhanced, repeat, bytes) == 0, "identical movie frames stay identical");
+    src[SW * SH / 2] ^= 0x00303030;
+    free(repeat);
+    repeat = present_linear(1, 1);
+    check(s_fmv_display_updates == 2, "scanout change invalidates cache even at same decode serial");
+    free(repeat);
+    repeat = present_linear(0, 1);
+    check(s_fmv_display_updates == 2, "non-movie CPU present uses legacy filter");
+    free(bicubic); free(enhanced); free(repeat);
+
+    /* A small grid-aligned step, a small off-grid step, and an aligned
+     * high-contrast edge. Inspect the native reconstruction before scaling. */
+    for (int y = 0; y < SH; ++y)
+        for (int x = 0; x < SW; ++x) {
+            double l = x < 8 ? 0.30 : x < 21 ? 0.36 : x < 32 ? 0.42 : 0.84;
+            src[y * SW + x] = rgb(l, 0, 0);
+        }
+    enhanced = present_linear(1, 1);
+    uint8_t clean[SW * 4];
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_fmv_display.fbo);
+    p_glFramebufferTexture2D(PSXGL_FRAMEBUFFER, PSXGL_COLOR_ATTACHMENT0,
+                             GL_TEXTURE_2D, s_fmv_display.cleanup, 0);
+    glReadPixels(0, 10, SW, 1, GL_RGBA, GL_UNSIGNED_BYTE, clean);
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
+    check(clean[8 * 4] - clean[7 * 4] < 12, "small step on the MDEC grid is softened");
+    check(clean[21 * 4] - clean[20 * 4] >= 14, "off-grid step keeps its contrast");
+    check(clean[32 * 4] - clean[31 * 4] >= 106, "hard grid-aligned edge keeps its contrast");
+    free(enhanced);
     free(off); free(not24); free(on); free(off2);
     check(glGetError() == GL_NO_ERROR, "GL errors");
     printf("checks=%d failures=%d\n", checks, failures);

@@ -2,6 +2,7 @@
 #include "player_settings.h"
 #include "recomp_launcher.h"
 #include "host_enhancements.h"
+#include "psx_path_utf8.h"
 #include "video_texture_filter.h"
 #include <map>
 #include <sstream>
@@ -36,6 +37,7 @@ static std::map<std::string,std::string> g_host_enh_player;
 #ifndef PSX_PLAYER_SETTINGS_REAL_HOST
 extern "C" void psx_host_enh_player_clear(void) { g_host_enh_player.clear(); }
 extern "C" int psx_host_enh_player_set(const char* id,const char* value) { g_host_enh_player[id]=value; return 1; }
+extern "C" int psx_host_enh_title_resolution_declared(void) { return 0; }
 #endif
 static bool g_jogcon_ffb_invert;
 static int g_title_select_shortcuts=1,g_player_title_select_allowed=1;
@@ -85,7 +87,7 @@ int main() {
         {"controller.experimental_jogcon_force_feedback_invert","true"},{"controller.select_shortcuts","false"},
         {"video.internal_resolution","8x"},{"video.crt_filter","trinitron"},{"video.scanlines","true"},
         {"video.scanline_strength","0.25"},{"video.antialiasing","false"},{"video.texture_filtering","xbr"},
-        {"video.fmv_filter","bicubic"},{"video.pgxp_cpu_mode","true"},{"video.pgxp_culling","true"},
+        {"video.fmv_filter","enhanced"},{"video.pgxp_cpu_mode","true"},{"video.pgxp_culling","true"},
         {"audio.spu_hq","true"},{"video.rewind","true"},{"video.rewind_depth","100"},{"video.rewind_interval","4"}
     };
     int controls=0;

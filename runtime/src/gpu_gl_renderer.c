@@ -2641,6 +2641,8 @@ static void depth_restore_ex(int mode, int tex, int n) {
  * that was clamped at the earlier flush is reconstructed with real
  * neighbours. Any other write into s_mv_done (draw, fill, copy, plain upload)
  * ends it, so that redraw never covers what the game drew. */
+#include "gpu_gl_movie_filter.inc"
+
 static int s_mv_filter = 0;               /* VIDEO_FMV_FILTER_* for 15-bit movie uploads */
 static int s_mv_src_next = GR_UPLOAD_SRC_DATA;  /* source of the next transfer_in */
 static DirtyRect s_mv_rects[UP_RECTS_MAX];      /* pending movie rects (also in s_up_rects) */
@@ -2650,7 +2652,8 @@ static GLuint s_mvf_prog = 0;
 static GLint s_mvf_uSrc = -1, s_mvf_uScale = -1, s_mvf_uBounds = -1, s_mvf_uMode = -1;
 static uint64_t s_mv_stats[3];            /* uploads tagged, rects filtered, native texels */
 
-static int mv_active(void) { return s_mv_filter > 0 && s_hr_scale > 1 && s_mvf_prog; }
+static int mv_filter_mode(void) { return s_fmv_override >= 0 ? s_fmv_override : s_mv_filter; }
+static int mv_active(void) { return mv_filter_mode() > 0 && s_hr_scale > 1 && s_mvf_prog; }
 static int mv_rect_hit(const DirtyRect *r, int x0, int y0, int x1, int y1) {
     return r->set && x0 <= r->x1 && x1 >= r->x0 && y0 <= r->y1 && y1 >= r->y0;
 }
@@ -2720,39 +2723,54 @@ static DirtyRect mv_bounds(const DirtyRect *r) {
  * so stencil and alpha are final; RGB only. */
 static void mv_filter_rects(const DirtyRect *mv, int n) {
     const int S = s_hr_scale;
-    hr_begin(0);
-    glDisable(GL_BLEND);
-    glDisable(GL_STENCIL_TEST);
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
-    p_glUseProgram(s_mvf_prog);
-    p_glActiveTexture(PSXGL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, s_up_tex);
-    p_glUniform1i(s_mvf_uSrc, 0);
-    p_glUniform1i(s_mvf_uScale, S);
-    p_glUniform1i(s_mvf_uMode, s_mv_filter - 1);   /* 0 bilinear, 1 sharp, 2 bicubic */
-    p_glBindVertexArray(s_blit_vao);
-    p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_blit_vbo);
+    int mode = mv_filter_mode();
+    const int enhanced = mode == FMV_FILTER_ENHANCED && fmv_compile() &&
+                         fmv_surface_size(&s_fmv_upload, VRAM_W, VRAM_H);
+    if (mode == FMV_FILTER_ENHANCED && !enhanced) mode = FMV_FILTER_BICUBIC;
+    FmvGpuQuery *timer = fmv_gpu_begin(1);
+    if (!enhanced) {
+        hr_begin(0);
+        glDisable(GL_BLEND);
+        glDisable(GL_STENCIL_TEST);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+        p_glUseProgram(s_mvf_prog);
+        p_glActiveTexture(PSXGL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, s_up_tex);
+        p_glUniform1i(s_mvf_uSrc, 0);
+        p_glUniform1i(s_mvf_uScale, S);
+        p_glUniform1i(s_mvf_uMode, mode - 1);
+        p_glBindVertexArray(s_blit_vao);
+        p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_blit_vbo);
+    }
     for (int i = 0; i < n; i++) {
         const DirtyRect b = mv_bounds(&mv[i]);
-        /* Catmull-Rom block n reads texels n-1..n+2: redraw 2 texels into the
-         * part of the bounds filtered earlier (clamped there at the time). */
-        int x0 = mv[i].x0 - 2, y0 = mv[i].y0 - 2, x1 = mv[i].x1 + 2, y1 = mv[i].y1 + 2;
-        if (x0 < b.x0) x0 = b.x0;
-        if (y0 < b.y0) y0 = b.y0;
-        if (x1 > b.x1) x1 = b.x1;
-        if (y1 > b.y1) y1 = b.y1;
-        p_glUniform4i(s_mvf_uBounds, b.x0, b.y0, b.x1, b.y1);
-        glScissor(x0 * S, y0 * S, (x1 - x0 + 1) * S, (y1 - y0 + 1) * S);
-        float fx0 = (float)x0, fy0 = (float)y0, fx1 = (float)(x1 + 1), fy1 = (float)(y1 + 1);
-        float verts[6 * 2] = { fx0, fy0, fx1, fy0, fx0, fy1, fx1, fy0, fx0, fy1, fx1, fy1 };
-        p_glBufferData(PSXGL_ARRAY_BUFFER, sizeof verts, verts, PSXGL_STREAM_DRAW);
-        glDrawArrays(GL_TRIANGLES, 0, 6);
+        /* Repair samples previously clamped at the old edge. Enhanced mode
+         * has a wider footprint because it reconstructs chroma first. */
+        const DirtyRect r = fmv_grow(mv[i], &b, enhanced ? 5 : 2);
+        if (enhanced) {
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            fmv_reconstruct(&s_fmv_upload, s_up_tex, &b, &r);
+            hr_begin(0);
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+            fmv_bind_pass(s_fmv_compose, s_fmv_upload.scaled, &b);
+            p_glUniform1i(s_fmv_compose_scale, S);
+            fmv_scissor(&r, S);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        } else {
+            p_glUniform4i(s_mvf_uBounds, b.x0, b.y0, b.x1, b.y1);
+            fmv_scissor(&r, S);
+            float x0 = (float)r.x0, y0 = (float)r.y0, x1 = (float)(r.x1 + 1), y1 = (float)(r.y1 + 1);
+            float verts[6 * 2] = { x0, y0, x1, y0, x0, y1, x1, y0, x1, y1, x0, y1 };
+            p_glBufferData(PSXGL_ARRAY_BUFFER, sizeof verts, verts, PSXGL_STREAM_DRAW);
+            glDrawArrays(GL_TRIANGLES, 0, 6);
+        }
         s_mv_done = b;
         s_mv_stats[1]++;
         s_mv_stats[2] += (uint64_t)(mv[i].x1 - mv[i].x0 + 1) * (uint64_t)(mv[i].y1 - mv[i].y0 + 1);
     }
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     hr_end();
+    fmv_gpu_end(timer);
 }
 
 /* ---- coherency: CPU -> GPU upload flush --------------------------------- */
@@ -6255,22 +6273,72 @@ void gl_renderer_note_present_depth24(int d24) { GL_RT_SYNC("present_d24"); s_pr
 
 void gl_renderer_set_fmv_filter(int cfg_value) {
     GL_RT_SYNC("set_fmv_filter");
-    if (cfg_value >= 0 && cfg_value <= 3) s_fmv_filter_cfg = cfg_value;
+    if (cfg_value >= 0 && cfg_value <= FMV_FILTER_ENHANCED) s_fmv_filter_cfg = cfg_value;
 }
 
 static int fmv_filter_mode(void) {
-    return s_fmv_filter_cfg - 1;
+    return s_fmv_override >= 0 ? s_fmv_override : s_fmv_filter_cfg;
 }
 
 void gl_renderer_set_fmv_upload_filter(int cfg_value) {
     GL_RT_SYNC("set_fmv_upload_filter");
-    if (cfg_value >= 0 && cfg_value <= 3) s_mv_filter = cfg_value;
+    if (cfg_value >= 0 && cfg_value <= FMV_FILTER_ENHANCED) s_mv_filter = cfg_value;
 }
 int gl_renderer_fmv_upload_filter_stats(uint64_t out[3], int *scale) {
     GL_RT_SYNC("fmv_upload_filter_stats");
     for (int i = 0; i < 3; i++) out[i] = s_mv_stats[i];
     if (scale) *scale = s_hr_scale;
-    return mv_active() ? s_mv_filter : 0;
+    return mv_active() ? mv_filter_mode() : 0;
+}
+
+int gl_renderer_fmv_filter_debug(int mode, int measure, uint64_t out[6]) {
+    GL_RT_SYNC("fmv_filter_debug");
+    if (mode >= -1 && mode <= FMV_FILTER_ENHANCED && mode != s_fmv_override) {
+        flush_cpu_upload();
+        s_fmv_override = mode;
+        s_fmv_display_valid = 0;
+    }
+    if (measure >= 0) {
+        s_fmv_gpu_enabled = measure && s_ctx && p_glGenQueries && p_glQueryCounter &&
+                            p_glGetQueryObjectiv && p_glGetQueryObjectui64v;
+        for (int i = 0; i < FMV_GPU_QUERY_COUNT; ++i) s_fmv_queries[i].pending = 0;
+        memset(s_fmv_gpu_count, 0, sizeof s_fmv_gpu_count);
+        memset(s_fmv_gpu_ns, 0, sizeof s_fmv_gpu_ns);
+    }
+    fmv_gpu_poll();
+    out[0] = s_fmv_display_updates;
+    out[1] = s_fmv_display_hits;
+    out[2] = s_fmv_gpu_count[0]; out[3] = s_fmv_gpu_ns[0];
+    out[4] = s_fmv_gpu_count[1]; out[5] = s_fmv_gpu_ns[1];
+    return fmv_filter_mode();
+}
+
+/* A decode serial can change several times while the same picture is on
+ * screen. Compare the scanout itself so display flips or writes between
+ * decodes cannot leave a stale enhanced frame in the cache. */
+static int fmv_prepare_display(const uint32_t *pixels, int w, int h) {
+    if (!pixels || !fmv_compile() || !fmv_surface_size(&s_fmv_display, w, h)) return 0;
+    const size_t count = (size_t)w * h;
+    const size_t bytes = count * sizeof(*pixels);
+    if (s_fmv_display_valid && s_fmv_display_count == count &&
+        s_present_w == w && s_present_h == h && !memcmp(s_fmv_display_pixels, pixels, bytes)) {
+        s_fmv_display_hits++;
+        return 1;
+    }
+    s_fmv_display_valid = 0;
+    if (s_fmv_display_count != count) {
+        uint32_t *copy = (uint32_t *)realloc(s_fmv_display_pixels, bytes);
+        if (!copy) return 0;
+        s_fmv_display_pixels = copy;
+        s_fmv_display_count = count;
+    }
+    upload_present_tex(pixels, w, h, 1);
+    const DirtyRect rect = {0, 0, w - 1, h - 1, 1};
+    fmv_reconstruct(&s_fmv_display, s_present_tex, &rect, &rect);
+    memcpy(s_fmv_display_pixels, pixels, bytes);
+    s_fmv_display_valid = 1;
+    s_fmv_display_updates++;
+    return 1;
 }
 
 /* Select the present-program sampling mode. s_present_prog is shared by the CPU
@@ -7157,6 +7225,7 @@ void gl_renderer_shutdown(void) {
     s_present_w = 0;
     s_present_h = 0;
     s_osd_tex = 0;
+    fmv_release();
     s_osd_tw = 0;
     s_osd_th = 0;
     s_depth24_skip_up = 0;
@@ -7294,18 +7363,31 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
      * bilinear 0.14%/0.930. Bicubic removes two thirds of the staircase while
      * holding gradient at the nearest level; bilinear removes the most but
      * costs 10% of it, which reads as blur. Still a taste call, hence the knob. */
-    int filt_mode = linear ? fmv_filter_mode()
-                           : -1;          /* AA off: nearest, no shader work */
+    const int mode = linear ? fmv_filter_mode() : 0;
+    FmvGpuQuery *timer = s_present_d24 ? fmv_gpu_begin(0) : NULL;
+    const int enhanced = s_present_d24 && mode == FMV_FILTER_ENHANCED &&
+                         fmv_prepare_display(pixels, src_w, src_h);
+    const int filt_mode = enhanced ? 0 : (mode == FMV_FILTER_ENHANCED ? FMV_FILTER_BICUBIC : mode) - 1;
     glViewport(lx, ly, lw, lh);
     p_glActiveTexture(PSXGL_TEXTURE0);
-    upload_present_tex(pixels, src_w, src_h, filt_mode >= 0 ? 1 : 0);
+    if (enhanced)
+        glBindTexture(GL_TEXTURE_2D, s_fmv_display.scaled);
+    else {
+        s_fmv_display_valid = 0;
+        upload_present_tex(pixels, src_w, src_h, filt_mode >= 0);
+    }
     p_glUseProgram(s_present_prog); p_glUniform1i(s_present_uTex, 0);
     present_set_gamma(s_present_uGamma, 1);
     present_set_sharp(filt_mode, src_w, src_h, lw, lh);
     /* CPU present texture holds exactly the display rect, so v_uv spans it and
      * pitch == display height == src_h. */
     PRESENT_SCANLINE(src_h, src_h, lh);
-    if (crop) {
+    if (enhanced) {
+        /* Texel 2*n of the intermediate lies at source pixel center n.
+         * Preserve the same source sampling coordinates as the old path. */
+        const float u = 0.25f / (float)src_w, v = 0.25f / (float)src_h;
+        p_glUniform4f(s_present_uUvRect, u, v, uv_x1 - 3.f * u, 1.f - 3.f * v);
+    } else if (crop) {
         /* Cropped present keeps left-aligned content; still inset so linear
          * AA does not blend the cut column with undefined border texels. */
         float u0 = (src_w > 0) ? (0.5f / (float)src_w) : 0.f;
@@ -7321,7 +7403,7 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
     } else {
         p_glUniform4f(s_present_uUvRect, 0.f, 0.f, 1.f, 1.f);
     }
-    const int chroma = s_fmv_chroma && s_present_d24;
+    const int chroma = s_fmv_chroma && s_present_d24 && !enhanced;
     if (chroma) {
         /* present_set_sharp only sets the source size for filtered modes; the
          * chroma tent needs it in every mode. */
@@ -7330,6 +7412,7 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
         s_fmv_chroma_frames++;
     }
     p_glBindVertexArray(s_present_vao); glDrawArrays(GL_TRIANGLES, 0, 3);
+    fmv_gpu_end(timer);
     if (chroma) p_glUniform1i(s_present_uChroma, 0);
     p_glBindVertexArray(0); p_glUseProgram(0);
     pres_record(GL_PRES_CPU, 0, 0, src_w, src_h, lx, ly, lw, lh);

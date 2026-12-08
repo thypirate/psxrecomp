@@ -1010,6 +1010,31 @@ is a renderer redesign, not an option. SMAA needs its area/search lookup
 textures and three passes; on an image that is already area-resolved from a
 higher internal resolution it buys little over FXAA, so it is left for later.
 
+### Movie filtering (OpenGL)
+
+`[video] fmv_filter` selects `nearest` (framework default), `bilinear`,
+`sharp`, `bicubic`, or `enhanced`. The filtered modes use
+`[video] antialiasing = true`. Enhanced mode reduces small discontinuities
+on the aligned 8×8 MDEC grid, reconstructs the 4:2:0 color with luma-guided
+interpolation, and scales the movie on a fixed 2× grid before presenting it.
+The 24-bit path caches the result while the scanout is unchanged. For 15-bit
+movies, it filters only MDEC-tagged uploads at internal scales above 1×.
+The game draws overlays on top of that background, and guest VRAM retains
+the original values.
+
+Other renderers retain their existing sampling behavior. OpenGL uses bicubic
+if it cannot allocate or compile the enhanced pass. A matching HD replacement
+still takes priority on the 24-bit path.
+
+`PSX_FMV_FILTER=enhanced` overrides the game and player settings for one
+process. The `fmv_filter` debug command reads the mode and cache counters.
+Pass `"mode":0..4` to override both OpenGL movie paths or `"mode":-1` to
+restore the configured filters. Pass `"measure":1` to reset and start GPU
+timestamp collection. Subsequent reads report separate count and total
+nanoseconds for 24-bit presents and 15-bit upload-filter batches. The
+`PSX_FMV_UPLOAD_FILTER` and `fmv_upload_filter` controls still select the
+15-bit path independently when the global debug override is absent.
+
 ### FMV chroma smoothing (`fmv_chroma_smoothing`)
 
 ```toml
@@ -1026,7 +1051,8 @@ OpenGL present of a 24-bit frame keeps each sample's luma (from whatever
 3x3 source pixels around it (BT.601), which removes the colour blocks without
 softening luma detail. Guest VRAM and MDEC output are untouched; 15-bit frames
 are never affected. It pairs with the existing `fmv_filter` upscale choice
-(`nearest`, `bilinear`, `sharp`, `bicubic`). OpenGL only.
+(`nearest`, `bilinear`, `sharp`, `bicubic`). Enhanced mode uses its own
+color reconstruction. OpenGL only.
 `PSX_FMV_CHROMA=0|1` overrides it for one run and the `fmv_chroma` TCP
 command switches it live.
 

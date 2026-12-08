@@ -11678,6 +11678,8 @@ static void session_host_look(void) {
     g_video_aa = look.present_linear != 0;
     g_video_texfilter = look.texture_filter;
     g_video_fmv_filter = look.fmv_filter;
+    if (const char* value = std::getenv("PSX_FMV_FILTER"))
+        PSXRecompV4::video_fmv_filter_parse(value, &g_video_fmv_filter);
     g_video_dithering = resolve_host_dithering(look.dithering);
     g_audio_spu_hq = look.spu_hq != 0;
     const PsxHostPostLook post = psx_host_enh_resolve_post(&g_title_post_look, &req);
@@ -22798,7 +22800,8 @@ session_reboot:
     gl_renderer_set_fmv_chroma_smoothing(g_video_fmv_chroma);
     /* 15-bit movie pictures (uploaded into a framebuffer, presented from the
      * hr surface) take the same fmv_filter as the 24-bit present, and the same
-     * AA gate. PSX_FMV_UPLOAD_FILTER=0..3 overrides it for A/B runs. */
+     * AA gate. PSX_FMV_UPLOAD_FILTER=0..4 overrides it for A/B runs. */
+    gl_renderer_set_fmv_filter(g_video_fmv_filter);
     {
         int fmv_upload = g_video_aa ? g_video_fmv_filter : PSXRecompV4::VIDEO_FMV_FILTER_NEAREST;
         if (const char* e = std::getenv("PSX_FMV_UPLOAD_FILTER")) fmv_upload = std::atoi(e);

@@ -1006,7 +1006,7 @@ static RuntimeConfig parse_runtime_block(const toml::value& cfg, const fs::path&
             if (!video_fmv_filter_parse(mode, &rt.video_fmv_filter))
                 throw std::runtime_error(fmt::format(
                     "[video] fmv_filter must be \"nearest\", \"bilinear\", "
-                    "\"sharp\" or \"bicubic\": {}", mode));
+                    "\"sharp\", \"bicubic\" or \"enhanced\": {}", mode));
         }
         if (video.contains("renderer")) {
             const auto mode = toml::find<std::string>(video, "renderer");

@@ -198,12 +198,13 @@ int psx_host_enh_parse_texture_filter(const char* text) {
 }
 
 /* VIDEO_FMV_FILTER_* (config_loader.h, C++): nearest 0, bilinear 1,
- * sharp 2, bicubic 3 -- the same spellings as [video] fmv_filter. */
+ * sharp 2, bicubic 3, enhanced 4 -- the same spellings as [video] fmv_filter. */
 int psx_host_enh_parse_fmv_filter(const char* text) {
     if (is(text, "nearest")) return 0;
     if (is(text, "bilinear")) return 1;
     if (is(text, "sharp")) return 2;
     if (is(text, "bicubic")) return 3;
+    if (is(text, "enhanced")) return 4;
     return PSX_HOST_ENH_DEFAULT;
 }
 

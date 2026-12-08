@@ -197,6 +197,35 @@ int main(void) {
     uint8_t *pl = read_hr(24, 4, 8, 8);
     check(mixed_blocks(pl, 8, 8) == 0, "an unmarked upload over it is nearest");
 
+    gl_renderer_set_fmv_upload_filter(FMV_FILTER_ENHANCED);
+    clear_area();
+    upload_pic(0);
+    uint8_t *enhanced = read_hr(0, 0, PW, PH);
+    check(s_fmv_upload.scaled && s_fmv_compose.id, "enhanced upload shaders compiled and ran");
+    check(memcmp(one, enhanced, hb) != 0, "enhanced differs from bicubic");
+    check(topleft_equal(enhanced, off, PW, PH), "enhanced preserves every pack sample");
+    rect_add(&s_pack_dirty, 0, 0, PW - 1, PH - 1);
+    rect_add(&s_cpu_dirty, 0, 0, PW - 1, PH - 1);
+    s_gpu_dirty = 1;
+    for (int y = 0; y < PH; y++) memset(vram + (size_t)y * 1024, 0x5a, PW * 2);
+    glb_vram_transfer_out(0, 0, PW, PH, back);
+    check(memcmp(back, pic, sizeof pic) == 0, "enhanced guest VRAM survives a pack");
+    clear_area();
+    upload_pic(1);
+    uint8_t *split = read_hr(0, 0, PW, PH);
+    check(memcmp(enhanced, split, hb) == 0, "enhanced split upload has no seam");
+    glb_fill_rect(20, 10, 12, 6, 0x7fff);
+    flush_cpu_upload();
+    upload_strip(32, 1);
+    flush_cpu_upload();
+    uint8_t *overlay = read_hr(20, 10, 12, 6);
+    int same = 1;
+    for (int y = 0; y < 6 * TS; ++y)
+        if (memcmp(hr_px(overlay, 12, 0, y), hr_px(drawn, PW, 20 * TS, 10 * TS + y),
+                   12 * TS * 4)) same = 0;
+    check(same, "enhanced upload leaves overlay identical to bicubic");
+
+    free(enhanced); free(split); free(overlay);
     free(plain); free(off); free(one); free(two); free(drawn); free(after); free(pl);
     check(glGetError() == GL_NO_ERROR, "GL errors");
     printf("checks=%d failures=%d\n", checks, failures);

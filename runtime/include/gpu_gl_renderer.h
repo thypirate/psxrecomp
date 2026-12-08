@@ -273,9 +273,14 @@ void gl_renderer_restage_vram_after_savestate(void);
 void gl_renderer_set_cpu_auth_dual(int on);
 
 /* FMV present reconstruction, settings.toml [video] fmv_filter. Takes the
- * config enum VIDEO_FMV_FILTER_* (0 nearest, 1 bilinear, 2 sharp, 3 bicubic).
+ * config enum VIDEO_FMV_FILTER_* (0 nearest, 1 bilinear, 2 sharp, 3 bicubic,
+ * 4 enhanced).
  * Only consulted while video antialiasing is on; AA off is always nearest. */
 void gl_renderer_set_fmv_filter(int cfg_value);
+/* -2 reads the override, -1 returns to the configured mode, 0..4 overrides.
+ * out: cache builds/hits, then timestamp sample count/total ns for each of
+ * the 24-bit presents and 15-bit upload-filter batches. */
+int gl_renderer_fmv_filter_debug(int mode, int measure, uint64_t out[6]);
 /* The same reconstruction for 15-bit movie pictures: GP0(A0) uploads whose
  * payload came from 15-bit MDEC output (gr_vram_upload_source) are upscaled
  * into the hr surface with it instead of replicated texels, so anything the

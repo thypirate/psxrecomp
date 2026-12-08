@@ -9136,9 +9136,29 @@ static void handle_fmv_chroma(int id, const char *json)
              (unsigned long long)gl_renderer_fmv_chroma_frames());
 }
 
+/* mode -1 restores the configured filters. measure 1 starts a fresh
+ * timestamp capture and ordinary reads collect completed GPU timings. */
+static void handle_fmv_filter(int id, const char *json)
+{
+    const int mode = json_get_int(json, "mode", -2);
+    const int measure = json_get_int(json, "measure", -1);
+    if (mode < -2 || mode > 4 || measure < -1 || measure > 1) {
+        send_err(id, "mode must be -1..4 and measure must be 0 or 1");
+        return;
+    }
+    uint64_t st[6];
+    const int active = gl_renderer_fmv_filter_debug(mode, measure, st);
+    send_fmt("{\"id\":%d,\"ok\":true,\"mode\":%d,\"frames\":%llu,\"cache_hits\":%llu,"
+             "\"present_gpu_samples\":%llu,\"present_gpu_ns\":%llu,"
+             "\"upload_gpu_samples\":%llu,\"upload_gpu_ns\":%llu}", id, active,
+             (unsigned long long)st[0], (unsigned long long)st[1],
+             (unsigned long long)st[2], (unsigned long long)st[3],
+             (unsigned long long)st[4], (unsigned long long)st[5]);
+}
+
 /* fmv_upload_filter: {"cmd":"fmv_upload_filter"} reads the 15-bit movie
  * upload filter (gl_renderer_set_fmv_upload_filter) and its counters;
- * "mode":0..3 sets it live (applies from the next movie upload). */
+ * "mode":0..4 sets it live (applies from the next movie upload). */
 static void handle_fmv_upload_filter(int id, const char *json)
 {
     int mode = json_get_int(json, "mode", -1);
@@ -16959,6 +16979,7 @@ static const CmdEntry s_commands[] = {
     { "post_aa",           handle_post_aa },
     { "post_shader",       handle_post_shader },
     { "fmv_chroma",        handle_fmv_chroma },
+    { "fmv_filter",        handle_fmv_filter },
     { "fmv_upload_filter", handle_fmv_upload_filter },
     { "texture_lod",       handle_texture_lod },
     { "accurate_blending", handle_accurate_blending },

@@ -60,14 +60,15 @@ inline constexpr int DEFAULT_VIDEO_RENDERER = VIDEO_RENDERER_OPENGL;
 inline constexpr int PAD_BIND_MAX = 1000 + (1 << 21);
 inline bool pad_bind_value_ok(long long n) { return n >= 0 && n < PAD_BIND_MAX; }
 
-// FMV present reconstruction, ordered least to most smoothing. The default
+// FMV present reconstruction. The default
 // remains nearest so existing games keep their current FMV presentation unless
 // a package or user setting opts into filtering.
 inline constexpr int VIDEO_FMV_FILTER_NEAREST  = 0;
 inline constexpr int VIDEO_FMV_FILTER_BILINEAR = 1;
 inline constexpr int VIDEO_FMV_FILTER_SHARP    = 2;
 inline constexpr int VIDEO_FMV_FILTER_BICUBIC  = 3;
-inline constexpr int VIDEO_FMV_FILTER_COUNT    = 4;
+inline constexpr int VIDEO_FMV_FILTER_ENHANCED = 4;
+inline constexpr int VIDEO_FMV_FILTER_COUNT    = 5;
 inline constexpr int VIDEO_FMV_FILTER_DEFAULT  = VIDEO_FMV_FILTER_NEAREST;
 
 // Canonical settings.toml / game.toml spelling for each value, and its parse.
@@ -76,6 +77,7 @@ inline const char* video_fmv_filter_name(int v) {
         case VIDEO_FMV_FILTER_NEAREST:  return "nearest";
         case VIDEO_FMV_FILTER_BILINEAR: return "bilinear";
         case VIDEO_FMV_FILTER_SHARP:    return "sharp";
+        case VIDEO_FMV_FILTER_ENHANCED: return "enhanced";
         default:                        return "bicubic";
     }
 }
@@ -84,6 +86,7 @@ inline bool video_fmv_filter_parse(const std::string& s, int* out) {
     else if (s == "bilinear") { *out = VIDEO_FMV_FILTER_BILINEAR; return true; }
     else if (s == "sharp")    { *out = VIDEO_FMV_FILTER_SHARP;    return true; }
     else if (s == "bicubic")  { *out = VIDEO_FMV_FILTER_BICUBIC;  return true; }
+    else if (s == "enhanced") { *out = VIDEO_FMV_FILTER_ENHANCED; return true; }
     return false;
 }
 
@@ -541,6 +544,7 @@ struct RuntimeConfig {
     //               one-output-pixel band at the boundary
     //   3 bicubic   Catmull-Rom; removes most of the staircase while holding
     //               overall sharpness at the nearest level
+    //   4 enhanced  OpenGL movie deblocking, chroma reconstruction and edge-aware scaling
     int                   video_fmv_filter = VIDEO_FMV_FILTER_DEFAULT;
 
     // renderer: "software" | "opengl" (default) | "vulkan". Selects the

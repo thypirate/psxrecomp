@@ -94,8 +94,7 @@ static std::map<std::string,std::string> player_settings_baseline(bool fast_boot
     values["video.texture_filtering"]=g_title_look.texture_filter==PSX_TEXTURE_FILTER_BILINEAR ? "bilinear" :
                                       g_title_look.texture_filter==PSX_TEXTURE_FILTER_STABLE_WORLD ? "stable" :
                                       g_title_look.texture_filter==PSX_TEXTURE_FILTER_XBR ? "xbr" : "nearest";
-    static const char* const kMovies[]={"nearest","bilinear","sharp","bicubic"};
-    values["video.fmv_filter"]=g_title_look.fmv_filter>=0 && g_title_look.fmv_filter<=3 ? kMovies[g_title_look.fmv_filter] : "nearest";
+    values["video.fmv_filter"]=PSXRecompV4::video_fmv_filter_name(g_title_look.fmv_filter);
     values["audio.spu_hq"]=player_setting_flag(g_title_look.spu_hq!=0);
     values["video.rewind"]="false";
     values["video.rewind_depth"]=player_setting_text(PSX_HOST_ENH_REWIND_DEPTH_DEFAULT);
