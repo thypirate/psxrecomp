@@ -1297,7 +1297,7 @@ class PreparedImageTests(unittest.TestCase):
             (work / 'game.toml').write_text('[game]\nid = "TEST"\n')
             with mock.patch.object(pipeline.subprocess, 'run', side_effect=fail), \
                  contextlib.redirect_stderr(io.StringIO()), \
-                 self.assertRaises(pipeline.subprocess.CalledProcessError):
+                 self.assertRaises(pipeline.ProfileError):
                 pipeline.extract(None, work / 'game.toml', work / 'emitter', work / 'out',
                                  cue=work / 'game.cue', disc=self.disc(), profile=profile)
             command = commands[0]
@@ -1582,6 +1582,82 @@ class StaticGenerationTest(unittest.TestCase):
         code, _, err, _, _ = self.run_cli()
         self.assertEqual(code, 1)
         self.assertIn('static requires --out-dir or a profile static_output', err)
+
+
+class OptionalBiosTests(unittest.TestCase):
+    """A profile that asks for BIOS resident code still builds when no matching ROM is there."""
+
+    def test_resident_capture_is_skipped_with_a_note_when_no_rom_matches(self):
+        err = io.StringIO()
+        with mock.patch.object(pipeline.extractor, 'bios_resident_records', return_value=[]), \
+             contextlib.redirect_stderr(err):
+            self.assertFalse(pipeline.bios_resident_wanted({'bios_resident': True}))
+        self.assertIn('no matching retail BIOS dump', err.getvalue())
+
+    def test_resident_capture_is_required_when_the_rom_matches(self):
+        with mock.patch.object(pipeline.extractor, 'bios_resident_records', return_value=[{'start': 0}]):
+            self.assertTrue(pipeline.bios_resident_wanted({'bios_resident': True}))
+
+    def test_profile_without_resident_code_never_looks_for_a_rom(self):
+        with mock.patch.object(pipeline.extractor, 'bios_resident_records') as records:
+            self.assertFalse(pipeline.bios_resident_wanted({}))
+        records.assert_not_called()
+
+    def test_extract_passes_the_matching_flag_to_the_extractor(self):
+        for wanted, flag in ((True, '--require-bios-resident'), (False, '--no-bios-resident')):
+            with self.subTest(wanted=wanted), tempfile.TemporaryDirectory() as tmp:
+                game_toml = Path(tmp) / 'game.toml'
+                game_toml.write_text('[game]\ndisc = "x.cue"\n', encoding='utf-8')
+                run = mock.Mock(return_value=mock.Mock(returncode=0))
+                with mock.patch.object(pipeline, 'load_profile', return_value={}), \
+                     mock.patch.object(pipeline, 'Disc'), mock.patch.object(pipeline, 'check_disc'), \
+                     mock.patch.object(pipeline.prepared_files, 'prepare', side_effect=lambda d, p: d), \
+                     mock.patch.object(pipeline, 'generic_exclusions', return_value=[]), \
+                     mock.patch.object(pipeline, 'bios_resident_wanted', return_value=wanted), \
+                     mock.patch.object(pipeline.subprocess, 'run', run), \
+                     mock.patch.object(pipeline, 'mod_package_views', return_value={}), \
+                     mock.patch.object(pipeline, 'prepare', return_value='inventory'):
+                    (Path(tmp) / 'out').mkdir()
+                    (Path(tmp) / 'out' / 'generic.json').write_text('[]', encoding='utf-8')
+                    pipeline.extract(Path(tmp) / 'p.json', game_toml, Path('emitter'), Path(tmp) / 'out')
+                command = run.call_args.args[0]
+                self.assertIn(flag, command)
+
+    def test_default_rom_resident_images_counts_the_pinned_rom_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            framework = Path(tmp)
+            (framework / 'bios').mkdir()
+            (framework / 'tools/aot_overlay_spike').mkdir(parents=True)
+            (framework / 'bios/SCPH1001.toml').write_text('[program.image]\nsha256 = "AA"\n', encoding='utf-8')
+            (framework / 'tools/aot_overlay_spike/bios_resident_code.json').write_text(json.dumps(
+                {'images': [{'bios_sha256': 'aa'}, {'bios_sha256': 'bb'}, {'bios_sha256': 'aa'}]}), encoding='utf-8')
+            with mock.patch.object(pipeline, 'FRAMEWORK', framework):
+                self.assertEqual(pipeline.default_rom_resident_images(), 2)
+            (framework / 'bios/SCPH1001.toml').unlink()
+            with mock.patch.object(pipeline, 'FRAMEWORK', framework):
+                self.assertEqual(pipeline.default_rom_resident_images(), 0)
+
+    def test_failed_extraction_names_its_reason_in_one_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            game_toml = Path(tmp) / 'game.toml'
+            game_toml.write_text('[game]\ndisc = "x.cue"\n', encoding='utf-8')
+            out = Path(tmp) / 'out'
+
+            def failing_run(command, stdout=None, **kwargs):
+                stdout.write('usage: extract_generic.py ...\n\nextract_generic.py: error: invented reason\n\n')
+                return mock.Mock(returncode=2)
+
+            with mock.patch.object(pipeline, 'load_profile', return_value={}), \
+                 mock.patch.object(pipeline, 'Disc'), mock.patch.object(pipeline, 'check_disc'), \
+                 mock.patch.object(pipeline.prepared_files, 'prepare', side_effect=lambda d, p: d), \
+                 mock.patch.object(pipeline, 'generic_exclusions', return_value=[]), \
+                 mock.patch.object(pipeline, 'bios_resident_wanted', return_value=False), \
+                 mock.patch.object(pipeline.subprocess, 'run', side_effect=failing_run):
+                with self.assertRaises(pipeline.ProfileError) as raised:
+                    pipeline.extract(Path(tmp) / 'p.json', game_toml, Path('emitter'), out)
+            message = str(raised.exception)
+            self.assertIn('extract_generic.py: error: invented reason', message)
+            self.assertIn(str(out / 'extract.log'), message)
 
 
 if __name__ == '__main__':

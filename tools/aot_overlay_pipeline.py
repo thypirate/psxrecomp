@@ -709,7 +709,8 @@ def mod_package_views(profile, disc, project_root):
     return views
 
 
-def prepare(profile, disc, records, output, views=None):
+def prepare(profile, disc, records, output, views=None, resident=None):
+    """resident: whether BIOS resident code was captured (default: whenever the profile asks for it)."""
     verify_evidence(disc, profile.get('checks', []), views)
     sources = positioned_sources(disc, profile['images'], views, main_ram_bytes(profile))
     bios = extractor.bios_resident_records() if profile.get('bios_resident') else []
@@ -755,8 +756,13 @@ def prepare(profile, disc, records, output, views=None):
             if key not in keys:
                 records.append(record)
                 keys.add(key)
-    require(len(records) == profile['expected_records'],
-            f"Expected {profile['expected_records']} recipes, got {len(records)}; review inventory drift")
+    if resident is None:
+        resident = bool(profile.get('bios_resident'))
+    # expected_records counts the BIOS resident recipes too; a build without the retail ROM has none.
+    expected = profile['expected_records'] - (
+        default_rom_resident_images() if profile.get('bios_resident') and not resident else 0)
+    require(len(records) == expected,
+            f"Expected {expected} recipes, got {len(records)}; review inventory drift")
     jobs, covered = [], set()
     for index, record in enumerate(records):
         matches = match_sources(record, sources)
@@ -863,15 +869,62 @@ def extract(profile_path, game_toml, recompiler, output, cue=None, disc=None, pr
                '--project-root', str(FRAMEWORK)]
     for name in generic_exclusions(profile):
         command += ['--exclude-file', name]
-    command += ['--require-bios-resident'] if profile.get('bios_resident') else ['--no-bios-resident']
-    with (output / 'extract.log').open('w') as log:
+    resident = bios_resident_wanted(profile)
+    command += ['--require-bios-resident'] if resident else ['--no-bios-resident']
+    log_path = output / 'extract.log'
+    with log_path.open('w') as log:
         result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT)
     if result.returncode:
-        print(f"Original-disc extraction failed; see {output / 'extract.log'}", file=sys.stderr, flush=True)
-        raise subprocess.CalledProcessError(result.returncode, command)
+        raise ProfileError(f'original-disc extraction failed: {last_log_line(log_path)} (full log: {log_path})')
     views = mod_package_views(profile, disc, game_toml.parent)
     return prepare(profile, disc, json.loads((output / 'generic.json').read_text(encoding='utf-8-sig')),
-                   output, views)
+                   output, views, resident=resident)
+
+
+def default_rom_resident_images():
+    """How many BIOS resident recipes a build with the default retail ROM captures.
+
+    The extractor's default ROM is bios/SCPH1001.BIN (extract_generic.bios_resident_records); each manifest
+    image whose bios_sha256 is that ROM's pinned hash (bios/SCPH1001.toml) becomes one recipe.
+    """
+    import tomllib
+    manifest = FRAMEWORK / 'tools/aot_overlay_spike/bios_resident_code.json'
+    profile = FRAMEWORK / 'bios/SCPH1001.toml'
+    if not manifest.is_file() or not profile.is_file():
+        return 0
+    sha = str(tomllib.loads(profile.read_text(encoding='utf-8-sig'))
+              .get('program', {}).get('image', {}).get('sha256', '')).lower()
+    images = json.loads(manifest.read_text(encoding='utf-8-sig')).get('images', [])
+    return sum(1 for image in images if str(image.get('bios_sha256', '')).lower() == sha)
+
+
+def bios_resident_wanted(profile):
+    """Whether this extraction captures BIOS-installed RAM code.
+
+    A profile with bios_resident asks for it, but the recipes need the exact retail
+    ROM they were made from (PSXRECOMP_BIOS_ROM, or bios/SCPH1001.BIN that
+    `generate --bios` stages). Without that ROM the build goes on without them: the
+    runtime compiles that code when the game first runs it, and with any other BIOS
+    the static captures would fail their byte guards anyway.
+    """
+    if not profile.get('bios_resident'):
+        return False
+    if extractor.bios_resident_records():
+        return True
+    print('aot_overlay_pipeline: no matching retail BIOS dump; building the static overlays without '
+          "the BIOS's RAM helper code (the game compiles it on first use instead)",
+          file=sys.stderr, flush=True)
+    return False
+
+
+def last_log_line(path):
+    """The last non-empty line of a tool log: where a tool says why it stopped."""
+    try:
+        lines = [line.strip() for line in Path(path).read_text(encoding='utf-8', errors='replace').splitlines()]
+    except OSError:
+        return 'no log written'
+    lines = [line for line in lines if line]
+    return lines[-1] if lines else 'no output'
 
 
 def generic_exclusions(profile):
@@ -1038,11 +1091,11 @@ def build_static(inventory, game_toml, recompiler, work, out_dir, gcc, workers, 
                '--project-root', str(project_root or game_toml.parent), '--recompiler', str(recompiler),
                '--runtime-include', str(FRAMEWORK / 'runtime/include'),
                '--out-dir', str(build_dir), '--gcc', gcc, '--jobs', str(workers)] +               (['--cps'] if cps else [])
-    with (work / 'static-compile.log').open('w') as log:
+    log_path = work / 'static-compile.log'
+    with log_path.open('w') as log:
         result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT)
     if result.returncode:
-        print(f'Static AOT compilation failed; see {work / "static-compile.log"}', file=sys.stderr, flush=True)
-        raise subprocess.CalledProcessError(result.returncode, command)
+        raise ProfileError(f'static overlay compilation failed: {last_log_line(log_path)} (full log: {log_path})')
     return build_dir
 
 
