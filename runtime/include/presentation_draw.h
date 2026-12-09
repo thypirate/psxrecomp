@@ -19,7 +19,7 @@ typedef struct PsxPresentationDrawVertex {
     double x, y, reciprocal_z;
     float uv[2];
     float color[4]; /* R,G,B,A; affine screen interpolation, as on the PS1 */
-    float depth; /* GTE SZ units; read only for PSX_PRESENTATION_DEPTH triangles (presentation_gpu.h) */
+    float depth; /* GTE SZ units for depth-tested triangles (presentation_gpu.h) */
 } PsxPresentationDrawVertex;
 typedef struct PsxPresentationTriangle {
     uint64_t identity;

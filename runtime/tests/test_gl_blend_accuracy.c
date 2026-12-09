@@ -168,6 +168,89 @@ static long stp_errors(const uint16_t *v) {
     return bad;
 }
 
+static void depth_test_triangle(int x, float depth, int marks, uint16_t color) {
+    gr_set_precise_triangle(1, x * 65536, 16 * 65536, (x + 24) * 65536,
+                            16 * 65536, x * 65536, 40 * 65536);
+    gr_set_depth_triangle(GR_PGXP_DEPTH_VALID | marks, depth, depth, depth);
+    gr_draw_flat_triangle(x, 16, x + 24, 16, x, 40, color);
+}
+
+static void painter_and_selective_depth(int threaded) {
+    gl_renderer_set_pgxp_depth(1);
+    gl_renderer_set_pgxp_depth_selective(1);
+    gr_set_draw_area(0, 0, 319, 239);
+    gr_set_draw_offset(0, 0);
+    gr_set_semi_transparency(0, 0);
+    gl_renderer_render_thread_frame_boundary();
+    gr_fill_rect(0, 0, 128, 64, 0);
+    uint16_t pixel;
+    depth_test_triangle(8, 1150, GR_PGXP_DEPTH_PAINTER_ORDER, 0x001f);
+    gr_vram_transfer_out(12, 20, 1, 1, &pixel);
+    depth_test_triangle(8, 1700, 0, 0x03e0);
+    depth_test_triangle(40, 1150, 0, 0x001f);
+    gr_vram_transfer_out(44, 20, 1, 1, &pixel);
+    depth_test_triangle(40, 1700, 0, 0x03e0);
+    depth_test_triangle(72, 700, GR_PGXP_DEPTH_SELECTIVE, 0x001f);
+    depth_test_triangle(72, 720, GR_PGXP_DEPTH_SELECTIVE, 0x03e0);
+    if (threaded) gl_renderer_render_thread_sync("painter and selective depth");
+    uint16_t pixels[128];
+    gr_vram_transfer_out(0, 20, 128, 1, pixels);
+    check(pixels[12] == 0x03e0, "painter-ordered background leaves later world geometry visible");
+    check(pixels[44] == 0x001f, "unmarked world triangles use scene depth");
+    check(pixels[76] == 0x001f, "selective depth keeps the nearest character piece below the scene cutoff");
+    gl_renderer_set_pgxp_depth_selective(0);
+}
+
+static void presentation_depth_triangle(PsxPresentationTriangle *triangle, int x,
+                                        float depth, unsigned flags, int color) {
+    triangle->flags = flags;
+    for (int corner = 0; corner < 3; ++corner) {
+        PsxPresentationDrawVertex *v = &triangle->vertices[corner];
+        v->x = x + (corner == 1 ? 12 : 0);
+        v->y = 3 + (corner == 2 ? 12 : 0);
+        v->reciprocal_z = 1.0 / depth;
+        v->depth = depth;
+        v->color[color] = 1;
+        v->color[3] = 1;
+    }
+}
+
+static void presentation_scene_depth(void) {
+    PsxPresentationMaterial material = {0};
+    material.semi = -1;
+    material.clip[2] = 111;
+    material.clip[3] = 15;
+    PsxPresentationTriangle tris[12] = {0};
+    const unsigned scene = PSX_PRESENTATION_SCENE_DEPTH;
+    const unsigned selective = PSX_PRESENTATION_DEPTH;
+    presentation_depth_triangle(&tris[0], 3, 1150, 0, 0);
+    presentation_depth_triangle(&tris[1], 3, 1700, scene, 1);
+    presentation_depth_triangle(&tris[2], 21, 1150, scene, 0);
+    presentation_depth_triangle(&tris[3], 21, 1700, scene, 1);
+    presentation_depth_triangle(&tris[4], 39, 1200, scene, 0);
+    presentation_depth_triangle(&tris[5], 39, 1240, scene, 1);
+    presentation_depth_triangle(&tris[6], 57, 700, scene, 0);
+    presentation_depth_triangle(&tris[7], 57, 720, scene, 1);
+    presentation_depth_triangle(&tris[8], 75, 700, scene | selective, 0);
+    presentation_depth_triangle(&tris[9], 75, 720, scene | selective, 1);
+    presentation_depth_triangle(&tris[10], 93, 1150, scene, 0);
+    presentation_depth_triangle(&tris[11], 93, 1700, scene | PSX_PRESENTATION_DEPTH_CLEAR, 1);
+    check(psx_presentation_gpu_render(tris, 12, &material, 1), "render private depth scene");
+    uint8_t pixels[112 * 4] = {0};
+    check(psx_presentation_gpu_read_rgba(pixels, sizeof pixels, 0, 6, 112, 1), "read private depth scene");
+    check(pixels[6*4+1] == 255, "unmarked background writes no depth on a generated frame");
+    check(pixels[24*4] == 255, "scene depth writes occlude distant geometry on a generated frame");
+    check(pixels[42*4+1] == 255, "generated scene depth retains the native coplanar tolerance");
+    check(pixels[60*4+1] == 255, "generated scene respects the native near cutoff");
+    check(pixels[78*4] == 255, "selective depth takes precedence over scene depth on generated frames");
+    check(pixels[96*4+1] == 255, "a generated frame can clear prior scene depth in draw order");
+    gl_renderer_set_pgxp_depth(0);
+    check(psx_presentation_gpu_render(tris, 12, &material, 1), "render private scene with global depth off");
+    check(psx_presentation_gpu_read_rgba(pixels, sizeof pixels, 0, 6, 112, 1), "read private depth-off scene");
+    check(pixels[24*4+1] == 255 && pixels[78*4] == 255,
+          "turning global depth off keeps only selective depth");
+}
+
 int main(void) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SKIP no video\n"); return 77; }
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -234,7 +317,10 @@ int main(void) {
                     }
             }
         }
+    painter_and_selective_depth(1);
     gl_renderer_render_thread_stop();
+    painter_and_selective_depth(0);
+    presentation_scene_depth();
     gl_renderer_set_pgxp_depth(0);
     gl_renderer_set_accurate_blending(0);
     check(glGetError() == GL_NO_ERROR, "GL errors");

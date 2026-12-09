@@ -318,7 +318,9 @@ void gr_set_semi_transparency(int enabled, int mode) { (void)enabled; (void)mode
 void gr_set_dither(int enabled) { (void)enabled; }
 void gr_set_polygon_rect(int on) { (void)on; }
 void gl_renderer_set_pgxp_depth_selective(int on) { (void)on; }
+int gl_renderer_get_pgxp_depth(void) { return 0; }
 int pgxp_word_marked_expand(uint32_t addr, uint32_t packed) { (void)addr; (void)packed; return 0; }
+unsigned pgxp_word_depth_flags(uint32_t addr, uint32_t packed) { (void)addr; (void)packed; return 0; }
 void gr_set_mask_bits(int set_bit, int check_bit) { (void)set_bit; (void)check_bit; }
 void gr_set_texture_window(uint32_t raw) { (void)raw; }
 void gr_set_color_modulation(int r, int g, int b, int raw_texture) {

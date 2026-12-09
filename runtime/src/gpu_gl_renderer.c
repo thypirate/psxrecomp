@@ -818,7 +818,7 @@ static float   s_pq[3];
 /* PGXP depth for the next triangle (gr_set_depth_triangle): GTE SZ per
  * vertex, 1..65535, from validated dataflow shadows. */
 static int     s_pz_valid = 0;
-static int     s_pz_sel = 0;                    /* title-marked (selective depth) */
+static int     s_pz_flags = 0;                  /* GR_PGXP_DEPTH_* for the next triangle */
 static float   s_pz[3];
 /* PGXP renderer features (docs/ENHANCEMENTS.md G1.14), all off by default:
  * depth buffer for opaque 3D polygons, perspective-correct Gouraud colour,
@@ -2560,55 +2560,53 @@ static float pgxp_depth_sel_bias(void) {
     }
     return s_pgxp_depth_sel_bias;
 }
-/* n: vertices of the bound buffer about to be drawn (mode 3's depth pass). */
+static void depth_mesh_write(int n, GLint zbias, GLint semipass) {
+    p_glUniform1f(zbias, 0.0f);
+    GLboolean st = glIsEnabled(GL_STENCIL_TEST), bl = glIsEnabled(GL_BLEND);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_BLEND);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glDepthMask(GL_TRUE);
+    if (semipass >= 0) p_glUniform1i(semipass, 0);
+    glDrawArrays(GL_TRIANGLES, 0, n);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    if (st) glEnable(GL_STENCIL_TEST);
+    if (bl) glEnable(GL_BLEND);
+}
+static void depth_mesh_begin(int mode, int n, GLint zbias, GLint semipass) {
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+    if (mode == 3) depth_mesh_write(n, zbias, semipass);
+    glDepthMask(GL_FALSE);
+    p_glUniform1f(zbias, mode == 3 ? -pgxp_depth_sel_bias() : pgxp_depth_tol());
+}
+static void depth_mesh_end(int mode, int n, GLint zbias, GLint semipass) {
+    if (mode == 1) depth_mesh_write(n, zbias, semipass);
+    if (mode == 3) p_glUniform1f(zbias, 0.0f);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_DEPTH_TEST);
+}
+/* n: vertices of the bound buffer about to be drawn. */
 static void depth_apply_ex(int mode, int tex, int n) {
     if (mode == 0) return;
-    glEnable(GL_DEPTH_TEST);
     if (mode == 2) {
+        glEnable(GL_DEPTH_TEST);
         glDepthMask(GL_TRUE);
         glDepthFunc(GL_ALWAYS);
         glDisable(GL_STENCIL_TEST);
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-    } else {
-        glDepthFunc(GL_LEQUAL);
-        if (mode == 3) {   /* the batch's true depth first, no colour */
-            p_glUniform1f(tex ? s_tex_uZbias : s_geo_uZbias, 0.0f);
-            GLboolean st = glIsEnabled(GL_STENCIL_TEST), bl = glIsEnabled(GL_BLEND);
-            glDisable(GL_STENCIL_TEST); glDisable(GL_BLEND);
-            glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-            glDepthMask(GL_TRUE);
-            if (tex) p_glUniform1i(s_uSemipass, 0);
-            glDrawArrays(GL_TRIANGLES, 0, n);
-            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-            if (st) glEnable(GL_STENCIL_TEST);
-            if (bl) glEnable(GL_BLEND);
-        }
-        glDepthMask(GL_FALSE);
-        p_glUniform1f(tex ? s_tex_uZbias : s_geo_uZbias,
-                      mode == 3 ? -pgxp_depth_sel_bias() : pgxp_depth_tol());
-    }
+    } else depth_mesh_begin(mode, n, tex ? s_tex_uZbias : s_geo_uZbias, tex ? s_uSemipass : -1);
 }
 /* After the colour pass of mode 1: the depth-only pass (n vertices of the
  * bound buffer), then back to the default state (mode 3 wrote its depth in
  * depth_apply_ex). */
 static void depth_restore_ex(int mode, int tex, int n) {
     if (mode == 0) return;
-    if (mode == 3) p_glUniform1f(tex ? s_tex_uZbias : s_geo_uZbias, 0.0f);
-    if (mode == 1) {
-        p_glUniform1f(tex ? s_tex_uZbias : s_geo_uZbias, 0.0f);
-        GLboolean st = glIsEnabled(GL_STENCIL_TEST), bl = glIsEnabled(GL_BLEND);
-        glDisable(GL_STENCIL_TEST); glDisable(GL_BLEND);
-        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    if (mode == 2) {
         glDepthMask(GL_TRUE);
-        if (tex) p_glUniform1i(s_uSemipass, 0);
-        glDrawArrays(GL_TRIANGLES, 0, n);
+        glDisable(GL_DEPTH_TEST);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        if (st) glEnable(GL_STENCIL_TEST);
-        if (bl) glEnable(GL_BLEND);
-    }
-    glDepthMask(GL_TRUE);
-    glDisable(GL_DEPTH_TEST);
-    if (mode == 2) glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    } else depth_mesh_end(mode, n, tex ? s_tex_uZbias : s_geo_uZbias, tex ? s_uSemipass : -1);
 }
 
 /* ---- 15-bit movie pictures: filtered upscale on upload -------------------
@@ -4860,18 +4858,20 @@ static void pgxp_tri_log_tri(char kind, int dmode, int semi, const float *v, int
  * (the lane dash cut off at the bottom of the screen), and painter order is
  * what the game was built for. PSX_PGXP_DEPTH_NEAR tunes it (0 = off). */
 static float s_pgxp_depth_near = -1.0f;
-static int pgxp_tri_depth_mode(int semi) {
-    if (!(semi < 0 && pgxp_tri_is_3d())) return 0;
-    /* Selective depth: title-marked triangles (whole models such as
-     * characters) test among themselves at any distance; the scenery keeps
-     * painter order and never writes depth. */
-    if (!s_pgxp_depth) return s_pgxp_depth_sel && s_pz_sel ? 3 : 0;
+static int pgxp_scene_depth_in_range(float z0, float z1, float z2) {
     if (s_pgxp_depth_near < 0.0f) {
         const char *e = getenv("PSX_PGXP_DEPTH_NEAR");
         s_pgxp_depth_near = e && *e ? (float)atof(e) : 1024.0f;
     }
-    const float zmin = fminf(s_pz[0], fminf(s_pz[1], s_pz[2]));
-    return zmin >= s_pgxp_depth_near ? 1 : 0;
+    return fminf(z0, fminf(z1, z2)) >= s_pgxp_depth_near;
+}
+static int pgxp_tri_depth_mode(int semi) {
+    if (!(semi < 0 && pgxp_tri_is_3d()) || (s_pz_flags & GR_PGXP_DEPTH_PAINTER_ORDER))
+        return 0;
+    /* Character batches keep their depth prepass and small SZ bias at any
+     * distance. The scenery uses its own tolerance and near cutoff. */
+    if (s_pgxp_depth_sel && (s_pz_flags & GR_PGXP_DEPTH_SELECTIVE)) return 3;
+    return s_pgxp_depth && pgxp_scene_depth_in_range(s_pz[0], s_pz[1], s_pz[2]);
 }
 /* Per-vertex code the shaders decode: SZ (0 = none) plus 65536 when the
  * vertex's Gouraud colour interpolates perspective-correct. */
@@ -5797,8 +5797,8 @@ static void glb_set_perspective_triangle(int enabled, float q0, float q1, float 
     sw_set_perspective_triangle(enabled, q0, q1, q2);
 }
 static void glb_set_depth_triangle(int enabled, float z0, float z1, float z2) {
-    s_pz_valid = (enabled && z0 > 0.0f && z1 > 0.0f && z2 > 0.0f) ? 1 : 0;
-    s_pz_sel = (enabled & 2) ? 1 : 0;
+    s_pz_valid = (enabled & GR_PGXP_DEPTH_VALID) && z0 > 0.0f && z1 > 0.0f && z2 > 0.0f;
+    s_pz_flags = enabled;
     s_pz[0] = z0; s_pz[1] = z1; s_pz[2] = z2;
 }
 static void glb_set_draw_area(int x1,int y1,int x2,int y2) {

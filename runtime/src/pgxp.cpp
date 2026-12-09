@@ -1106,9 +1106,19 @@ extern "C" void psx_mod_pgxp_mark_depth(uint32_t addr) {
     if (pv && pv->gen == s_gen && (pv->flags & PGXP_F_VZ) && pv->z)
         pv->flags |= PGXP_F_DEPTH;
 }
-extern "C" int pgxp_word_marked_depth(uint32_t addr, uint32_t packed) {
+extern "C" void psx_mod_pgxp_mark_painter_order(uint32_t addr) {
+    if (!g_pgxp_active || (addr & 3u)) return;
+    PGXPValue *pv = pgxp_ptr_w(addr);
+    if (pv && pv->gen == s_gen && (pv->flags & PGXP_F_VZ) && pv->z)
+        pv->flags |= PGXP_F_PAINTER_ORDER;
+}
+extern "C" unsigned pgxp_word_depth_flags(uint32_t addr, uint32_t packed) {
     const PGXPValue *pv = pgxp_ptr(addr);
-    return s_enabled && pv && pv->gen == s_gen && pv->value == packed && (pv->flags & PGXP_F_DEPTH);
+    return s_enabled && pv && pv->gen == s_gen && pv->value == packed
+        ? pv->flags & (PGXP_F_DEPTH | PGXP_F_PAINTER_ORDER) : 0u;
+}
+extern "C" int pgxp_word_marked_depth(uint32_t addr, uint32_t packed) {
+    return (pgxp_word_depth_flags(addr, packed) & PGXP_F_DEPTH) != 0;
 }
 
 /* Give the packed SXY word just stored at addr an exact screen position

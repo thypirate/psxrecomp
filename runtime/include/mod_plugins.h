@@ -68,6 +68,13 @@ extern uint32_t g_psx_mod_guest_functions;
  * execution uses the same guarded table. Inactive plans are inert. */
 int psx_mod_register_instruction_plugin(const char* id, uint32_t address,
                                          uint32_t expected, PSXModFunctionEntryCallback callback);
+/* Trusted title code can tag PGXP shadows at a guarded instruction even
+ * when no optional mod plan is active. Register during construction. The
+ * observer may change host PGXP state only. The enable predicate must be
+ * safe to call from native dispatch guards and has no side effects. */
+typedef void (*PSXGamePgxpInstructionObserver)(const struct CPUState* cpu, uint32_t address);
+int psx_game_register_pgxp_instruction(uint32_t address, uint32_t expected,
+    PSXGamePgxpInstructionObserver observe, int (*enabled)(void));
 void psx_mod_instruction(struct CPUState* cpu, uint32_t address, uint32_t instruction);
 /* Native whole operations must preserve required instruction observations as
  * well as mutations. This reports any active instruction/address adapter; a
@@ -1168,9 +1175,13 @@ void psx_mod_set_precise_expand(float native_pixels);
  * title whose models sort their own polygons coarsely (a gun drawn over the
  * leg in front of it) without the global depth buffer's side effects on the
  * scenery. A word without GTE depth stays unmarked. Inert while PGXP is off
- * or on a renderer without depth (software); the global depth buffer, when
- * on, already covers marked triangles. */
+ * or on a renderer without depth (software). Marked triangles keep this
+ * test when whole-scene depth is on. */
 void psx_mod_pgxp_mark_depth(uint32_t addr);
+/* Keep an opaque projected triangle in painter order when all three of its
+ * packed SXY words are marked. This preserves the projection and texture
+ * correction while bypassing depth tests and writes. Render-only. */
+void psx_mod_pgxp_mark_painter_order(uint32_t addr);
 void psx_mod_set_selective_depth(int enabled);
 int psx_mod_selective_depth_enabled(void);
 /* Set the exact screen position (16.16 native px) of the packed SXY word just

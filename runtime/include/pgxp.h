@@ -186,6 +186,7 @@ void pgxp_gte_set_projection(const PGXPProjection *projection);
 int pgxp_load_projection(uint32_t addr, uint32_t packed, PGXPProjection *out);
 int pgxp_word_marked_expand(uint32_t addr, uint32_t packed);
 int pgxp_word_marked_depth(uint32_t addr, uint32_t packed);
+unsigned pgxp_word_depth_flags(uint32_t addr, uint32_t packed);
 int pgxp_get_gte_projection(uint32_t index, uint32_t packed, PGXPProjection *out);
 
 /* Explicit producer lineage, transported only by intact word copies. Tokens
@@ -398,7 +399,9 @@ enum {
     /* Title-placed vertex (psx_mod_pgxp_place_vertex): x16 / y16 are where the
      * title's projection puts a vertex its own code built in screen space (a
      * subdivision corner); they need not agree with the word's integers. */
-    PGXP_F_PLACED=1u<<11
+    PGXP_F_PLACED=1u<<11,
+    /* Title-marked painter-ordered vertex. All three corners must be marked. */
+    PGXP_F_PAINTER_ORDER=1u<<12
 };
 typedef struct PGXPWordShadow {
     uint32_t address, value, source_generation, valid;

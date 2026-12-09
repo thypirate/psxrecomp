@@ -474,7 +474,8 @@ static int pgpu_validate(const PsxPresentationTriangle *tri,uint32_t count,
                 !isfinite(v->reciprocal_z) || v->reciprocal_z<0 || v->reciprocal_z>1e7)return 0;
             for(unsigned k=0;k<2;++k)if(!isfinite(v->uv[k]))return 0;
             for(unsigned k=0;k<4;++k)if(!isfinite(v->color[k]))return 0;
-            if((tri[i].flags&PSX_PRESENTATION_DEPTH) && (!isfinite(v->depth) || v->depth<=0 || v->depth>1e7f))return 0;
+            if((tri[i].flags&(PSX_PRESENTATION_DEPTH|PSX_PRESENTATION_SCENE_DEPTH)) &&
+                (!isfinite(v->depth) || v->depth<=0 || v->depth>1e7f))return 0;
         }
     }
     return 1;
@@ -486,9 +487,7 @@ static void pgpu_program_state(GLuint p) {
     pgpu_uniform_i(p,"u_bcls",0);pgpu_uniform_i(p,"u_badd",0);
     pgpu_uniform_i(p,"u_dither",s_dither_mode);pgpu_uniform_i(p,"u_accurate",s_accurate_blend);
 }
-/* Selective depth (PSX_PRESENTATION_DEPTH), the native renderer's mode 3
- * (depth_apply_ex / depth_restore_ex / depth_before_tri) on the private
- * target. A depth triangle's vertices carry their SZ in colour alpha, in the
+/* A depth triangle's vertices carry their SZ in colour alpha, in the
  * far-depth format (pgxp_far_vertex_code: sz + 2, low mantissa bits mask /
  * perspective colour / dither) without perspective colour, so colour keeps
  * the interpolation the other in-between triangles use. TEX_VS reads it as
@@ -497,8 +496,11 @@ static float pgpu_depth_code(float sz,int mask,int dither) {
     float value=sz+2.0f;uint32_t bits;memcpy(&bits,&value,sizeof bits);
     bits=(bits&~7u)|(mask?1u:0u)|(dither?4u:0u);memcpy(&value,&bits,sizeof value);return value;
 }
-static int pgpu_depth_tri(const PsxPresentationTriangle *t,const PsxPresentationMaterial *m) {
-    return (t->flags&PSX_PRESENTATION_DEPTH) && m->semi<0;
+static int pgpu_depth_mode(const PsxPresentationTriangle *t,const PsxPresentationMaterial *m) {
+    if(m->semi>=0)return 0;
+    if(t->flags&PSX_PRESENTATION_DEPTH)return 3;
+    return s_pgxp_depth && (t->flags&PSX_PRESENTATION_SCENE_DEPTH) &&
+        pgxp_scene_depth_in_range(t->vertices[0].depth,t->vertices[1].depth,t->vertices[2].depth);
 }
 typedef struct PgpuDepth { int used; float last; } PgpuDepth;
 /* depth_before_tri's threshold rule: a depth triangle whose average SZ jumps
@@ -512,25 +514,6 @@ static int pgpu_depth_jump(PgpuDepth *d,const PsxPresentationTriangle *t) {
 static void pgpu_depth_clear(void) {
     glDisable(GL_SCISSOR_TEST);glDepthMask(GL_TRUE);glClearDepth(1.0);
     glClear(GL_DEPTH_BUFFER_BIT);glDepthMask(GL_FALSE);
-}
-/* The bound n vertices' depth first (no colour, LEQUAL, written), then the
- * colour pass state: LEQUAL, no depth write, pulled toward the camera by the
- * selective bias. Undone by pgpu_depth_end. */
-static void pgpu_depth_begin(int tex,GLsizei n) {
-    const GLint zbias=tex?s_pgpu_tex_zbias:s_pgpu_geo_zbias;
-    glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);p_glUniform1f(zbias,0.0f);
-    const GLboolean st=glIsEnabled(GL_STENCIL_TEST),bl=glIsEnabled(GL_BLEND);
-    glDisable(GL_STENCIL_TEST);glDisable(GL_BLEND);
-    glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);glDepthMask(GL_TRUE);
-    if(tex)p_glUniform1i(s_pgpu_semipass,0);
-    glDrawArrays(GL_TRIANGLES,0,n);
-    glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
-    if(st)glEnable(GL_STENCIL_TEST);
-    if(bl)glEnable(GL_BLEND);
-    glDepthMask(GL_FALSE);p_glUniform1f(zbias,-pgxp_depth_sel_bias());
-}
-static void pgpu_depth_end(int tex) {
-    p_glUniform1f(tex?s_pgpu_tex_zbias:s_pgpu_geo_zbias,0.0f);glDisable(GL_DEPTH_TEST);
 }
 /* The material's sampling bounds, with each axis' maximum dropped where it is
  * the triangle's own authored maximum and the PS1 fill rule never samples it
@@ -554,14 +537,15 @@ static void pgpu_tri_limits(const PsxPresentationTriangle *tri,const PsxPresenta
         if(m->uv_limits[a+2]==hi[a] && m->uv_limits[a+2]>m->uv_limits[a] && !psx_uv_max_sampled_f(xs,ys,t[a],hi[a]))
             lim[a+2]-=1.0f;
 }
-static void pgpu_texture_vertices(float *vertices,const PsxPresentationTriangle *tri,const PsxPresentationMaterial *m) {
+static void pgpu_texture_vertices(float *vertices,const PsxPresentationTriangle *tri,
+    const PsxPresentationMaterial *m,int depth) {
     memset(vertices,0,3*TEXV*sizeof(float));
     float lim[4];pgpu_tri_limits(tri,m,lim);
     for(unsigned j=0;j<3;++j) {
         const PsxPresentationDrawVertex *v=&tri->vertices[j];float *out=vertices+j*TEXV;
         out[0]=(float)v->x;out[1]=(float)v->y;out[2]=v->uv[0];out[3]=v->uv[1];
         for(unsigned k=0;k<3;++k)out[4+k]=v->color[k];
-        out[7]=pgpu_depth_tri(tri,m)?pgpu_depth_code(v->depth,0,0):1;
+        out[7]=depth?pgpu_depth_code(v->depth,0,0):1;
         out[8]=(m->texpage&15)*64;out[9]=((m->texpage>>4)&1)*256;
         out[10]=m->clut_x;out[11]=m->clut_y;out[12]=(m->texpage>>7)&3;
         out[13]=(m->flags&PSX_PRESENTATION_RAW_TEXTURE)!=0;
@@ -594,10 +578,10 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
     // new drawing area; untouched while no triangle asks for depth.
     PgpuDepth dstate={0,0.0f};
     for(uint32_t i=0;i<count;++i)
-        if(pgpu_depth_tri(&tri[i],&mat[tri[i].resource])) { pgpu_depth_clear();break; }
+        if(pgpu_depth_mode(&tri[i],&mat[tri[i].resource])) { pgpu_depth_clear();break; }
     for(uint32_t i=0;i<count;++i) {
         const PsxPresentationMaterial *m=&mat[tri[i].resource];
-        const int depth=pgpu_depth_tri(&tri[i],m);
+        const int depth=pgpu_depth_mode(&tri[i],m);
         int clear=dstate.used && (tri[i].flags&PSX_PRESENTATION_DEPTH_CLEAR);
         if(depth) {
             clear|=pgpu_depth_jump(&dstate,&tri[i]);
@@ -613,25 +597,24 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
         const int mask=(m->flags&PSX_PRESENTATION_MASK_SET)!=0,check=(m->flags&PSX_PRESENTATION_MASK_CHECK)!=0;
         if(m->flags&PSX_PRESENTATION_TEXTURED) {
             float vertices[128*3*TEXV];uint32_t batch=1;
-            pgpu_texture_vertices(vertices,&tri[i],m);
+            pgpu_texture_vertices(vertices,&tri[i],m,depth);
             if(!needs_stencil && m->semi<0) {
                 // Preserve command order. When this entire private image has
                 // no destination-mask reads, opaque STP classes can share one
                 // draw; alpha still comes from the exact shader STP/mask bit.
-                // Depth triangles batch among themselves (the native mode-3
-                // batch: its depth first, then its colour), up to a clear.
+                // A depth mode and its pass order apply to the entire batch.
                 while(batch<128 && i+batch<count) {
                     const PsxPresentationMaterial *next=&mat[tri[i+batch].resource];
                     if(!(next->flags&PSX_PRESENTATION_TEXTURED) || next->semi>=0 ||
                         next->texture_version!=m->texture_version ||
                         ((next->flags^m->flags)&PSX_PRESENTATION_MASK_SET) || memcmp(next->clip,m->clip,sizeof m->clip) ||
-                        pgpu_depth_tri(&tri[i+batch],next)!=depth || (tri[i+batch].flags&PSX_PRESENTATION_DEPTH_CLEAR))break;
+                        pgpu_depth_mode(&tri[i+batch],next)!=depth || (tri[i+batch].flags&PSX_PRESENTATION_DEPTH_CLEAR))break;
                     if(depth) {
                         PgpuDepth ahead=dstate;
                         if(pgpu_depth_jump(&ahead,&tri[i+batch]))break;
                         dstate=ahead;
                     }
-                    pgpu_texture_vertices(vertices+batch*3*TEXV,&tri[i+batch],next);++batch;
+                    pgpu_texture_vertices(vertices+batch*3*TEXV,&tri[i+batch],next,depth);++batch;
                 }
             }
             p_glUseProgram(s_pgpu_tex_prog);
@@ -643,20 +626,20 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
             p_glBufferData(PSXGL_ARRAY_BUFFER,batch*3*TEXV*sizeof(float),vertices,PSXGL_STREAM_DRAW);
             if(!needs_stencil && m->semi<0) {
                 glDisable(GL_BLEND);glDisable(GL_STENCIL_TEST);
-                if(depth)pgpu_depth_begin(1,(GLsizei)(batch*3));
+                if(depth)depth_mesh_begin(depth,(GLsizei)(batch*3),s_pgpu_tex_zbias,s_pgpu_semipass);
                 p_glUniform1i(s_pgpu_semipass,0);glDrawArrays(GL_TRIANGLES,0,(GLsizei)(batch*3));
-                if(depth)pgpu_depth_end(1);
+                if(depth)depth_mesh_end(depth,(GLsizei)(batch*3),s_pgpu_tex_zbias,s_pgpu_semipass);
                 i+=batch-1;continue;
             }
             // Explicit STP classes keep the private stencil exact, including
             // destination masking, without deferred native-stencil state.
             glDisable(GL_BLEND);mask_stencil_ex(mask,check);
-            if(depth)pgpu_depth_begin(1,3);
+            if(depth)depth_mesh_begin(depth,3,s_pgpu_tex_zbias,s_pgpu_semipass);
             p_glUniform1i(s_pgpu_semipass,1);glDrawArrays(GL_TRIANGLES,0,3);
             if(m->semi<0)glDisable(GL_BLEND);else apply_psx_blend(m->semi);
             mask_stencil_ex(1,check);p_glUniform1i(s_pgpu_semipass,2);
             glDrawArrays(GL_TRIANGLES,0,3);
-            if(depth)pgpu_depth_end(1);
+            if(depth)depth_mesh_end(depth,3,s_pgpu_tex_zbias,s_pgpu_semipass);
         } else {
             float vertices[18];
             for(unsigned j=0;j<3;++j) {
@@ -671,9 +654,9 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
             p_glBufferData(PSXGL_ARRAY_BUFFER,sizeof vertices,vertices,PSXGL_STREAM_DRAW);
             if(m->semi<0)glDisable(GL_BLEND);else apply_psx_blend(m->semi);
             mask_stencil_ex(mask,check);
-            if(depth)pgpu_depth_begin(0,3);
+            if(depth)depth_mesh_begin(depth,3,s_pgpu_geo_zbias,-1);
             glDrawArrays(GL_TRIANGLES,0,3);
-            if(depth)pgpu_depth_end(0);
+            if(depth)depth_mesh_end(depth,3,s_pgpu_geo_zbias,-1);
         }
     }
     if(s_pgpu_output_fence && p_glDeleteSync)p_glDeleteSync(s_pgpu_output_fence);

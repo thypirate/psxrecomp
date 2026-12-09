@@ -5415,14 +5415,18 @@ static void prepare_precise_triangle(int i0, int i1, int i2,
      * is unchanged and only the depth test is added. */
     gr_set_precise_triangle(1, fx[0],fy[0], fx[1],fy[1], fx[2],fy[2]);
     if (depth) {
-        /* Bit 1: every vertex is title-marked for the selective depth test. */
-        int en = 1;
-        if (s_selective_depth && gp0_cmd_source_addr != 0xFFFFFFFFu &&
-            pgxp_word_marked_depth(gp0_cmd_source_addr + (uint32_t)idx[0] * 4u, gp0_cmd_buf[idx[0]]) &&
-            pgxp_word_marked_depth(gp0_cmd_source_addr + (uint32_t)idx[1] * 4u, gp0_cmd_buf[idx[1]]) &&
-            pgxp_word_marked_depth(gp0_cmd_source_addr + (uint32_t)idx[2] * 4u, gp0_cmd_buf[idx[2]]))
-            en = 3;
-        gr_set_depth_triangle(en, (float)vz[0], (float)vz[1], (float)vz[2]);
+        int flags = GR_PGXP_DEPTH_VALID;
+        const int scene_depth = gl_renderer_get_pgxp_depth();
+        if ((s_selective_depth || scene_depth) && gp0_cmd_source_addr != UINT32_MAX) {
+            unsigned marks = PGXP_F_DEPTH | PGXP_F_PAINTER_ORDER;
+            for (int i = 0; i < 3 && marks; i++) {
+                const unsigned word = (unsigned)idx[i];
+                marks &= pgxp_word_depth_flags(gp0_cmd_source_addr + word * 4u, gp0_cmd_buf[word]);
+            }
+            if (s_selective_depth && (marks & PGXP_F_DEPTH)) flags |= GR_PGXP_DEPTH_SELECTIVE;
+            if (scene_depth && (marks & PGXP_F_PAINTER_ORDER)) flags |= GR_PGXP_DEPTH_PAINTER_ORDER;
+        }
+        gr_set_depth_triangle(flags, vz[0], vz[1], vz[2]);
     }
 }
 

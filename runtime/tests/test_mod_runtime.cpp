@@ -323,6 +323,8 @@ static int test_inactive_filter(CPUState*, uint32_t) {
 }
 static int guest_function_hits;
 static int instruction_hits;
+static int game_pgxp_hits;
+static int game_pgxp_enabled;
 static int memory_hits;
 static uint32_t memory_delta = 0x1000u;
 static uint32_t test_memory_address(const CPUState*, uint32_t, uint32_t, uint32_t address) {
@@ -333,6 +335,12 @@ static void test_instruction(CPUState* cpu, uint32_t) {
     instruction_hits++;
     cpu->gpr[5] = 0x80301008u;
     if (psx_mod_finish_function(cpu)) failures++;
+}
+static void observe_game_pgxp(const CPUState*, uint32_t) {
+    ++game_pgxp_hits;
+}
+static int game_pgxp_active() {
+    return game_pgxp_enabled;
 }
 static void test_guest_function(CPUState* cpu, uint32_t) {
     guest_function_hits++;
@@ -869,6 +877,10 @@ int main(int argc, char** argv) {
     CPUState entry_cpu{};
     check(psx_mod_register_instruction_plugin("runtime.test-vblank", 0x80003004u,
               0x90A30014u, test_instruction), "register guarded instruction callback");
+    check(psx_game_register_pgxp_instruction(0x80003004u, 0x90A30014u,
+              observe_game_pgxp, game_pgxp_active), "register title PGXP observer at the same site");
+    check(!psx_game_register_pgxp_instruction(0xA0003004u, 0x90A30014u,
+              observe_game_pgxp, game_pgxp_active), "reject title PGXP observer alias duplicate");
     check(!psx_mod_register_instruction_plugin("runtime.test-vblank", 0xA0003004u,
               0x90A30014u, test_instruction) &&
           !psx_mod_register_instruction_plugin("runtime.other", 0x80003005u,
@@ -946,9 +958,20 @@ int main(int argc, char** argv) {
     check_commit_timing(first_commit_timing, true, true);
     /* Committed but not yet activated: no hook may run. */
     psx_mod_instruction(&entry_cpu, 0x80003004u, 0x90A30014u);
-    check(instruction_hits == 0 && !g_psx_mod_instruction_hooks, "instruction hooks await activation");
+    check(instruction_hits == 0 && game_pgxp_hits == 0, "inactive hooks do not run");
     check(!psx_mod_instruction_range_has_hook(0x80003004u, 0x80003008u),
           "native operations see no instruction hook before activation");
+    game_pgxp_enabled = 1;
+    psx_mod_instruction(&entry_cpu, 0x80003004u, 0x90A30015u);
+    psx_mod_write_word(0x80003004u, 0x90A30015u);
+    psx_mod_instruction(&entry_cpu, 0x80003004u, 0x90A30014u);
+    check(game_pgxp_hits == 0, "title PGXP observer guards the emitted and live instruction");
+    psx_mod_write_word(0x80003004u, 0x90A30014u);
+    psx_mod_instruction(&entry_cpu, 0xA0003004u, 0x90A30014u);
+    check(game_pgxp_hits == 1 && instruction_hits == 0 &&
+          psx_mod_instruction_range_has_unhandled_hook(0x80003004u, 0x80003008u, nullptr, 0),
+          "enabled title PGXP observer runs before mods activate and guards native spans");
+    game_pgxp_enabled = 0;
     check(psx_mod_memory_address(&entry_cpu, 0x80003008u, 0x8CA30014u, 0x80004000u) == 0x80004000u &&
           !memory_hits, "address adapters await activation");
     check(!psx_mod_dispatch_guest_function(&entry_cpu, 0x8FFF0000u) &&
@@ -998,9 +1021,11 @@ int main(int argc, char** argv) {
     check(psx_mod_memory_address(&entry_cpu, 0x80003008u, 0x8CA30014u, 0x80004000u) == 0x80004000u,
           "misaligned adapter result is ignored");
     memory_delta = 0x1000u;
+    game_pgxp_enabled = 1;
     psx_mod_instruction(&entry_cpu, 0x80003004u, 0x90A30014u);
     psx_mod_instruction(&entry_cpu, 0xA0003004u, 0x90A30014u);
-    check(instruction_hits == 2 && entry_cpu.gpr[5] == 0x80301008u &&
+    game_pgxp_enabled = 0;
+    check(game_pgxp_hits == 3 && instruction_hits == 2 && entry_cpu.gpr[5] == 0x80301008u &&
           entry_cpu.pc == 0x80004000u, "instruction aliases preserve control flow and edit registers");
     psx_mod_instruction(&entry_cpu, 0x80003004u, 0x90A30015u);
     psx_mod_write_word(0x80003004u, 0x90A30015u);
@@ -1045,8 +1070,12 @@ int main(int argc, char** argv) {
     check(mentions(vanilla_log, kVanillaNetplay), "a vanilla netplay commit says so");
     check(!psx_mod_function_entry_has_hook(0x80003000u),
           "clearing the active plan releases native overlay hook guards");
+    game_pgxp_enabled = 1;
     psx_mod_instruction(&entry_cpu, 0x80003004u, 0x90A30014u);
-    check(instruction_hits == 2 && !g_psx_mod_instruction_hooks, "clearing removes instruction hooks");
+    game_pgxp_enabled = 0;
+    check(instruction_hits == 2 && game_pgxp_hits == 4 &&
+          !psx_mod_instruction_range_has_hook(0x80003004u, 0x80003008u),
+          "clearing removes optional hooks and the title observer follows its enable predicate");
     check(psx_mod_memory_address(&entry_cpu, 0x80003008u, 0x8CA30014u, 0x80004000u) == 0x80004000u,
           "clearing removes address adapters");
     check(!psx_mod_dispatch_guest_function(&entry_cpu, 0x8FFF0000u) &&

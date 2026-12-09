@@ -2,6 +2,7 @@
 #include "pgxp_hooks.h"
 #include "mod_memory.h"
 #include "cpu_state.h"
+#include "mod_plugins.h"
 #include "../../recompiler/src/pgxp_demand_regions.h"
 #include <cstdio>
 #include <cstring>
@@ -174,7 +175,30 @@ static void delayed_register_precision() {
     pgxp_set_source_tracking(0);
 }
 
+static void painter_order_lifetime() {
+    pgxp_set_enabled(1);
+    pgxp_invalidate_all();
+    psx_mod_pgxp_mark_painter_order(Address);
+    CHECK(pgxp_word_depth_flags(Address, Packed) == 0);
+    seed(Address, Packed, (8 << 16) + 16384);
+    const auto original = capture(Address, Packed);
+    psx_mod_pgxp_mark_painter_order(Address + 1);
+    CHECK(pgxp_word_depth_flags(Address, Packed) == 0);
+    psx_mod_pgxp_mark_depth(Address);
+    psx_mod_pgxp_mark_painter_order(Address);
+    CHECK(pgxp_word_depth_flags(Address, Packed) == (PGXP_F_DEPTH | PGXP_F_PAINTER_ORDER));
+    CHECK(pgxp_word_depth_flags(Address, Packed ^ 1u) == 0);
+    const auto marked = capture(Address, Packed);
+    CHECK(marked.z == original.z && marked.x16 == original.x16 && marked.y16 == original.y16);
+    seed(Address, Packed, (8 << 16) + 32768);
+    CHECK(pgxp_word_depth_flags(Address, Packed) == 0);
+    psx_mod_pgxp_mark_painter_order(Address);
+    pgxp_invalidate_all();
+    CHECK(pgxp_word_depth_flags(Address, Packed) == 0);
+}
+
 int main() {
+    painter_order_lifetime();
     delayed_register_precision();
     geometry_control_ownership();
     pgxp_set_enabled(1);pgxp_set_cpu_mode(1);pgxp_set_projection_tracking(1);

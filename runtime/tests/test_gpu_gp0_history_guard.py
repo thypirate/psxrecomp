@@ -321,7 +321,8 @@ int gl_renderer_projective_supported_any_target(void) { abort(); }
 void gl_renderer_set_pgxp_depth_selective(int on) { if (on) abort(); }
 int pgxp_word_marked_expand(uint32_t addr, uint32_t packed)
 { (void)addr; (void)packed; abort(); }
-int pgxp_word_marked_depth(uint32_t addr, uint32_t packed)
+int gl_renderer_get_pgxp_depth(void) { return 0; }
+unsigned pgxp_word_depth_flags(uint32_t addr, uint32_t packed)
 { (void)addr; (void)packed; abort(); }
 /* The software backend has no display-mode hand-over hook. */
 void gr_display_mode_changed(void) {}

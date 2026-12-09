@@ -401,8 +401,14 @@ struct ActiveInstructionHook {
     PSXModFunctionEntryCallback callback;
     const ModResolution::Plugin* plugin;
     PSXModMemoryAddressCallback memory_address;
+    PSXGamePgxpInstructionObserver pgxp_observer = nullptr;
+    int (*pgxp_enabled)(void) = nullptr;
 };
 std::vector<ActiveInstructionHook>& active_instruction_hooks() {
+    static std::vector<ActiveInstructionHook> value;
+    return value;
+}
+std::vector<ActiveInstructionHook>& game_pgxp_instruction_hooks() {
     static std::vector<ActiveInstructionHook> value;
     return value;
 }
@@ -431,8 +437,8 @@ void clear_function_entry_hooks() {
     update_function_entry_count();
     active_guest_functions().clear();
     g_psx_mod_guest_functions = 0;
-    active_instruction_hooks().clear();
-    g_psx_mod_instruction_hooks = 0;
+    active_instruction_hooks() = game_pgxp_instruction_hooks();
+    g_psx_mod_instruction_hooks = (uint32_t)active_instruction_hooks().size();
 }
 
 void build_function_entry_hooks(const RuntimeMods& s) {
@@ -4321,17 +4327,36 @@ extern "C" int psx_mod_register_instruction_plugin(const char* id, uint32_t addr
                                                     uint32_t expected, PSXModFunctionEntryCallback callback) {
     return id && PSXRecompV4::mod_register_instruction_plugin(id, address, expected, callback);
 }
+extern "C" int psx_game_register_pgxp_instruction(uint32_t address, uint32_t expected,
+    PSXGamePgxpInstructionObserver observe, int (*enabled)(void)) {
+    using namespace PSXRecompV4;
+    const uint32_t key = function_entry_key(address);
+    if (!observe || !enabled || (address & 3u) || address >= 0xC0000000u || key >= 0x00800000u)
+        return 0;
+    auto& hooks = game_pgxp_instruction_hooks();
+    auto it = std::lower_bound(hooks.begin(), hooks.end(), key,
+        [](const auto& hook, uint32_t k) { return hook.key < k; });
+    if (it != hooks.end() && it->key == key) return 0;
+    hooks.insert(it, {key, expected, nullptr, nullptr, nullptr, observe, enabled});
+    return 1;
+}
 
 extern "C" void psx_mod_instruction(CPUState* cpu, uint32_t address, uint32_t instruction) {
     using namespace PSXRecompV4;
     if (!g_psx_mod_instruction_hooks || !cpu || address >= 0xC0000000u) return;
-    if (mod_plan_hooks_parked()) return;
+    const int parked = mod_plan_hooks_parked();
     const auto& hooks = active_instruction_hooks();
     const auto key = function_entry_key(address);
     auto it = std::lower_bound(hooks.begin(), hooks.end(), key,
                               [](const auto& h, uint32_t k) { return h.key < k; });
     for (; it != hooks.end() && it->key == key; ++it) {
-        if (!it->callback || it->expected != instruction || psx_mod_read_word(address) != instruction) continue;
+        if (it->expected != instruction) continue;
+        if (it->pgxp_observer) {
+            if (it->pgxp_enabled() && psx_mod_read_word(address) == instruction)
+                it->pgxp_observer(cpu, address);
+            continue;
+        }
+        if (parked || !it->callback || psx_mod_read_word(address) != instruction) continue;
         const uint32_t pc = cpu->pc;
         invoke_plugin_callback(state(), it->plugin, nullptr, false, [&]() {
             it->callback(cpu, address);
@@ -4344,7 +4369,8 @@ extern "C" void psx_mod_instruction(CPUState* cpu, uint32_t address, uint32_t in
 
 extern "C" int psx_mod_instruction_range_has_hook(uint32_t begin, uint32_t end) {
     using namespace PSXRecompV4;
-    if (!g_psx_mod_instruction_hooks || mod_plan_hooks_parked()) return 0;
+    if (!g_psx_mod_instruction_hooks) return 0;
+    const int parked = mod_plan_hooks_parked();
     if (begin >= 0xC0000000u || end <= begin || end > 0xC0000000u) return 1;
     const uint32_t low = function_entry_key(begin);
     const uint64_t high = uint64_t(low) + (end - begin);
@@ -4353,14 +4379,16 @@ extern "C" int psx_mod_instruction_range_has_hook(uint32_t begin, uint32_t end) 
     auto it = std::lower_bound(hooks.begin(), hooks.end(), low,
                               [](const auto& h, uint32_t k) { return h.key < k; });
     for (; it != hooks.end() && it->key < high; ++it)
-        if (it->callback || it->memory_address) return 1;
+        if ((it->pgxp_observer && it->pgxp_enabled()) ||
+            (!parked && (it->callback || it->memory_address))) return 1;
     return 0;
 }
 
 extern "C" int psx_mod_instruction_range_has_unhandled_hook(uint32_t begin, uint32_t end,
     const PSXModNativeInstructionAdapter *handled, uint32_t count) {
     using namespace PSXRecompV4;
-    if (!g_psx_mod_instruction_hooks || mod_plan_hooks_parked()) return 0;
+    if (!g_psx_mod_instruction_hooks) return 0;
+    const int parked = mod_plan_hooks_parked();
     if (begin >= 0xC0000000u || end <= begin || end > 0xC0000000u ||
         (count && !handled)) return 1;
     const uint32_t low = function_entry_key(begin);
@@ -4370,6 +4398,8 @@ extern "C" int psx_mod_instruction_range_has_unhandled_hook(uint32_t begin, uint
     auto it = std::lower_bound(hooks.begin(), hooks.end(), low,
                               [](const auto& h, uint32_t k) { return h.key < k; });
     for (; it != hooks.end() && it->key < high; ++it) {
+        if (it->pgxp_observer && it->pgxp_enabled()) return 1;
+        if (parked) continue;
         if (it->memory_address) return 1;
         if (!it->callback) continue;
         bool matched = false;

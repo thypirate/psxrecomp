@@ -76,8 +76,13 @@ void gr_set_polygon_rect(int on);
 /* PGXP depth for the NEXT triangle (docs/ENHANCEMENTS.md G1.14): the GTE SZ
  * of each vertex (1..65535), taken from validated dataflow shadows. Only a
  * backend with a PGXP depth buffer / perspective-correct colour uses it;
- * enabled == 0 (every 2D or unproven polygon) keeps the faithful path. */
-void gr_set_depth_triangle(int enabled, float z0, float z1, float z2);
+ * Flags 0 (every 2D or unproven polygon) keep the faithful path. */
+enum {
+    GR_PGXP_DEPTH_VALID = 1,
+    GR_PGXP_DEPTH_SELECTIVE = 2,
+    GR_PGXP_DEPTH_PAINTER_ORDER = 4,
+};
+void gr_set_depth_triangle(int flags, float z0, float z1, float z2);
 
 /* Primitives */
 void gr_fill_rect(int x, int y, int w, int h, uint16_t color);
