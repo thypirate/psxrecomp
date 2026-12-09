@@ -5046,6 +5046,13 @@ static int write_windows_deferred_rebuild_helper(int force_pgo,
              * such as "... (1)" would close the block early. */
             "if defined GEN_MARKER if not exist \"%%GEN_MARKER%%\" goto no_gen\r\n"
             "if not exist \"%%EXE_FINAL%%\" goto no_exe\r\n"
+            /* Show the player where the game now lives: the setup exe is
+             * not the game, and copying or shortcutting the folder is the
+             * usual next step. Explorer opens with the exe selected. */
+            "echo.\r\n"
+            "echo The game is built. It is in:\r\n"
+            "echo   %%EXE_FINAL%%\r\n"
+            "explorer /select,\"%%EXE_FINAL%%\"\r\n"
             "echo Starting %%DISPLAY%%...\r\n"
             "start \"\" /D \"%%ROOT%%\" \"%%EXE_FINAL%%\" --launcher\r\n"
             "endlocal\r\n"
