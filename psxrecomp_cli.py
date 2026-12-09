@@ -398,6 +398,79 @@ def recompiler_source_dir(project_root: Path) -> Path:
     return src
 
 
+# A staged emitter set (stage-emitters) carries this stamp beside the binaries:
+# a digest of every framework source the emitter build reads. A build kit ships
+# one so a player's generate neither configures nor builds the recompiler.
+EMITTER_STAMP_NAME = "psxrecomp-emitters.srcstamp"
+_EMITTER_SOURCE_ROOTS = (
+    "recompiler",
+    "runtime",
+    "cmake",
+    "third_party",
+    "external/shared-cores/recomp-image-core",
+)
+_EMITTER_SKIP_DIRS = {"tests", "output", "seeds", "__pycache__", ".git"}
+
+
+def emitter_source_digest(project_root: Path) -> str:
+    """Digest of the sources the emitter build reads ("" if none are found).
+
+    Deliberately broad (the whole runtime/, not just codegen): a false mismatch
+    costs one emitter build, a false match would emit code for other sources.
+    Build trees, tests and seeds are skipped (they are not compiled into the
+    emitters), and CRLF is read as LF so a checkout's line-ending policy does
+    not change the digest.
+    """
+    import hashlib
+
+    fw = framework_root(project_root)
+    h = hashlib.sha256()
+    seen = 0
+    for rel_root in _EMITTER_SOURCE_ROOTS:
+        base = fw / rel_root
+        if not base.is_dir():
+            continue
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if d not in _EMITTER_SKIP_DIRS and not d.startswith("build")
+            )
+            for name in sorted(filenames):
+                p = Path(dirpath) / name
+                rel = p.relative_to(fw).as_posix()
+                try:
+                    data = p.read_bytes()
+                except OSError:
+                    continue
+                h.update(rel.encode("utf-8") + b"\0")
+                h.update(data.replace(b"\r\n", b"\n"))
+                h.update(b"\0")
+                seen += 1
+    return h.hexdigest() if seen else ""
+
+
+def _staged_emitters(project_root: Path) -> Optional[tuple[Path, Path]]:
+    """The emitters found on the search path, if stage-emitters put them there
+    from the current sources (stamp matches); otherwise None."""
+    try:
+        game, bios = find_emitters(project_root)
+    except FileNotFoundError:
+        return None
+    if game.parent != bios.parent:
+        return None
+    stamp = game.parent / EMITTER_STAMP_NAME
+    if not stamp.is_file():
+        return None
+    try:
+        have = stamp.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    want = emitter_source_digest(project_root)
+    if not want or have != want:
+        return None
+    return game, bios
+
+
 def ensure_emitters(
     project_root: Path,
     progress: ProgressReporter,
@@ -411,6 +484,15 @@ def ensure_emitters(
     Generate & rebuild without a pre-staged setup-host SDK.
     """
     if not force:
+        # A staged set built from exactly these sources (build kits ship one)
+        # is used as is; any source change makes the stamp miss and falls
+        # through to the normal build below.
+        staged = _staged_emitters(project_root)
+        if staged is not None:
+            progress.log(
+                f"Emitters: using the staged set built from these sources: {staged[0].parent}"
+            )
+            return staged
         # With the framework's recompiler sources present, always run the
         # (incremental) build: a binary that merely exists may predate the
         # sources -- a submodule moved to another revision -- and would emit
@@ -2237,6 +2319,11 @@ def cmd_rebuild(args: argparse.Namespace, progress: ProgressReporter) -> int:
         progress.error(str(exc), code=EXIT_ERROR)
         return EXIT_ERROR
 
+    if getattr(args, "no_product", False):
+        progress.phase("done", pct=1.0, message=f"Built {target} (no runtime executable)")
+        progress.result(ok=True, exe=None, pgo=pgo_enabled)
+        return EXIT_OK
+
     exe, exe_err = _resolve_runtime_exe(build_dir, target, exe_basename)
     if exe is None:
         progress.error(exe_err, code=EXIT_ERROR)
@@ -2368,6 +2455,53 @@ def cmd_ensure_emitters(args: argparse.Namespace, progress: ProgressReporter) ->
         return EXIT_ERROR
     progress.phase("done", pct=1.0, message="Emitters ready")
     progress.result(ok=True, game=str(game), bios=str(bios))
+    return EXIT_OK
+
+
+def cmd_stage_emitters(args: argparse.Namespace, progress: ProgressReporter) -> int:
+    """Copy built emitters into a directory generate searches, stamped with the
+    digest of the sources they were built from (see _staged_emitters).
+
+    For build kits: the kit ships the staged set (default <project>/build-recompiler,
+    the first emitter directory generate searches), so a player's generate skips
+    the recompiler configure and build. Run it from the same checkout the
+    emitters were built from; the stamp is the digest of that checkout."""
+    project_root = (
+        Path(args.project_root).expanduser().resolve()
+        if args.project_root
+        else Path.cwd().resolve()
+    )
+    src_dir = Path(args.from_dir).expanduser().resolve()
+    out_dir = (
+        Path(args.out).expanduser().resolve()
+        if args.out
+        else project_root / "build-recompiler"
+    )
+    try:
+        digest = emitter_source_digest(project_root)
+        if not digest:
+            raise RuntimeError(f"no emitter sources under {framework_root(project_root)}")
+        exe = ".exe" if sys.platform == "win32" else ""
+        tools = [src_dir / f"psxrecomp-game{exe}", src_dir / f"psxrecomp-bios{exe}"]
+        for tool in tools:
+            if not tool.is_file():
+                raise FileNotFoundError(f"{tool} not found (build the emitters first)")
+        header = src_dir / "runtime" / "include" / "overlay_codegen_hash.h"
+        if not header.is_file():
+            raise FileNotFoundError(f"{header} not found (the emitter build writes it)")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / EMITTER_STAMP_NAME).unlink(missing_ok=True)
+        for tool in tools:
+            shutil.copy2(tool, out_dir / tool.name)
+        (out_dir / "runtime" / "include").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(header, out_dir / "runtime" / "include" / header.name)
+        # Stamp last: a half-copied set never looks current.
+        (out_dir / EMITTER_STAMP_NAME).write_text(digest + "\n", encoding="utf-8")
+    except Exception as exc:  # noqa: BLE001
+        progress.error(str(exc), code=EXIT_ERROR)
+        return EXIT_ERROR
+    progress.log(f"Staged emitters in {out_dir} (sources {digest[:16]})")
+    progress.result(ok=True, out=str(out_dir), digest=digest)
     return EXIT_OK
 
 
@@ -2565,6 +2699,12 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(r)
     r.add_argument("--build-dir", required=True)
     r.add_argument("--target", default="psx-runtime")
+    r.add_argument(
+        "--no-product",
+        action="store_true",
+        help="--target builds no runtime executable (a staging or object target): "
+        "skip finding it and staging the overlay toolchain beside it",
+    )
     r.add_argument("--exe-basename", default="")
     r.add_argument("--disc", default="", help="disc for PGO train")
     r.add_argument(
@@ -2675,6 +2815,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="do not fetch cmake-clang-v1 when no local pack is found",
     )
     em.set_defaults(handler=cmd_ensure_emitters)
+
+    se = sub.add_parser(
+        "stage-emitters",
+        help="copy built emitters + a source stamp where generate finds them (build kits)",
+    )
+    se.add_argument("--project-root", default="", help="game project root (optional)")
+    se.add_argument("--from", dest="from_dir", required=True,
+                    help="emitter build directory (holds psxrecomp-game, psxrecomp-bios)")
+    se.add_argument("--out", default="",
+                    help="destination (default: <project-root>/build-recompiler)")
+    se.add_argument("--json-progress", action="store_true")
+    se.set_defaults(handler=cmd_stage_emitters)
 
     an = sub.add_parser(
         "analyze",

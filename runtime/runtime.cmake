@@ -9,6 +9,9 @@ if(NOT DEFINED PSXRECOMP_ROOT)
 endif()
 file(TO_CMAKE_PATH "${PSXRECOMP_ROOT}" PSXRECOMP_ROOT)
 
+# Before anything adds a target (see the module).
+include("${PSXRECOMP_ROOT}/cmake/psx_ccache_seed.cmake")
+
 include("${PSXRECOMP_ROOT}/cmake/SharedCoreIntegration.cmake")
 
 # The rebuild CLI configures this as `generate` for its instrumented pass and

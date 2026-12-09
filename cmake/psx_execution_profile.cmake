@@ -112,8 +112,14 @@ function(psxrecomp_execution_profile target)
         list(APPEND _inputs "${_absolute}")
     endforeach()
     set_property(TARGET ${target} PROPERTY PSX_EXECUTION_CONTRACT_FILES "${_inputs}")
+    # The header is named relative to an include directory, not by absolute
+    # path: a path inside a -D value is part of every compile line verbatim, so
+    # it tied each object to the folder it was built in and no compiler cache
+    # (ccache base_dir rewrites -I paths, never -D values) could reuse it from
+    # another checkout or a build kit's seed.
+    target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/psx_execution")
     target_compile_definitions(${target} PRIVATE
-        "PSX_EXECUTION_PROFILE_CONFIG=\"${CMAKE_CURRENT_BINARY_DIR}/psx_execution/${target}/profile.h\"")
+        "PSX_EXECUTION_PROFILE_CONFIG=\"${target}/profile.h\"")
     _psx_execution_stamp(${target})
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
