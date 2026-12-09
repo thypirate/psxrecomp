@@ -4881,6 +4881,32 @@ static int host_prepare_generate(const char* source_path, char* out_path,
     return 1;
 }
 
+/* The title's rebuild_cmake_extra list, so the product the wizard builds has the
+ * title's shipped flavor. At most PSXRECOMP_HOST_MAX_CMAKE_EXTRA entries. */
+#define PSXRECOMP_HOST_MAX_CMAKE_EXTRA 16
+
+static int cmake_extra_count(void) {
+    int n = 0;
+    if (g_cfg && g_cfg->rebuild_cmake_extra)
+        while (g_cfg->rebuild_cmake_extra[n] &&
+               n < PSXRECOMP_HOST_MAX_CMAKE_EXTRA)
+            ++n;
+    return n;
+}
+
+#if !defined(_WIN32)
+static int append_cmake_extra_args(
+    char** argv, char storage[][600]) {
+    int n = cmake_extra_count();
+    for (int i = 0; i < n; ++i) {
+        snprintf(storage[i], 600, "--cmake-extra=%s",
+                 g_cfg->rebuild_cmake_extra[i]);
+        argv[i] = storage[i];
+    }
+    return n;
+}
+#endif
+
 #if defined(_WIN32)
 static void bat_write_set(FILE* f, const char* name, const char* value) {
     fprintf(f, "set \"%s=", name);
@@ -4890,6 +4916,20 @@ static void bat_write_set(FILE* f, const char* name, const char* value) {
         fputc(*p, f);
     }
     fprintf(f, "\"\r\n");
+}
+
+/* Appends ` "--cmake-extra=<arg>"` per title entry to the current line. */
+static void bat_write_cmake_extra(FILE* f) {
+    int n = cmake_extra_count();
+    for (int i = 0; i < n; ++i) {
+        fprintf(f, " \"--cmake-extra=");
+        for (const char* p = g_cfg->rebuild_cmake_extra[i]; *p; ++p) {
+            if (*p == '%')
+                fputc('%', f);
+            fputc(*p, f);
+        }
+        fputc('"', f);
+    }
 }
 
 /* force_pgo: Settings Optimize FMV (instrument → train → use). Else setup
@@ -4970,14 +5010,18 @@ static int write_windows_deferred_rebuild_helper(int force_pgo,
                 "\"%%PYTHON%%\" \"%%CLI%%\" rebuild --project-root \"%%ROOT%%\" "
                 "--config \"%%CONFIG%%\" --build-dir \"%%BUILD_DIR%%\" "
                 "--target \"%%TARGET%%\" --exe-basename \"%%EXE_BASE%%\" "
-                "--disc \"%%DISC%%\" --force-pgo --pgo-video\r\n");
+                "--disc \"%%DISC%%\" --force-pgo --pgo-video");
+        bat_write_cmake_extra(f);
+        fprintf(f, "\r\n");
     } else {
         fprintf(f,
                 "echo Building...\r\n"
                 "\"%%PYTHON%%\" \"%%CLI%%\" rebuild --project-root \"%%ROOT%%\" "
                 "--config \"%%CONFIG%%\" --build-dir \"%%BUILD_DIR%%\" "
                 "--target \"%%TARGET%%\" --exe-basename \"%%EXE_BASE%%\" "
-                "--no-pgo --prune-after build-intermediates\r\n");
+                "--no-pgo --prune-after build-intermediates");
+        bat_write_cmake_extra(f);
+        fprintf(f, "\r\n");
     }
     fprintf(f,
             "if errorlevel 1 (\r\n"
@@ -5112,6 +5156,8 @@ static int host_rebuild_game_ex(const char* disc_path, int force_pgo,
         argv[argc++] = "--prune-after";
         argv[argc++] = "build-intermediates";
     }
+    char cmake_extra_storage[PSXRECOMP_HOST_MAX_CMAKE_EXTRA][600];
+    argc += append_cmake_extra_args(argv + argc, cmake_extra_storage);
     argv[argc++] = "--json-progress";
     argv[argc] = NULL;
 
