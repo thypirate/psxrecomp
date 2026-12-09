@@ -38,6 +38,11 @@ typedef struct PsxrecompCodegenHostConfig {
     const char* prepare_note;
     const char* prepare_note_windows;
     const char* prepare_note_no_cmake;
+
+    /* Optional NULL-terminated list of CMake cache arguments (e.g.
+     * "-DMY_FLAVOR=ON") that every rebuild passes as --cmake-extra, so the
+     * product the wizard builds has the title's shipped flavor. NULL → none. */
+    const char* const* rebuild_cmake_extra;
 } PsxrecompCodegenHostConfig;
 
 void psxrecomp_codegen_host_apply(RecompLauncherCGameInfo* gi,
