@@ -17,6 +17,7 @@ uint32_t spu_output_available(void);
 uint32_t spu_output_pop(int16_t* out_stereo, uint32_t max_frames);
 void spu_output_drop(uint32_t frames);   /* oldest first */
 void spu_output_flush(void);
+int spu_output_peak(void);               /* max |sample| queued, not popped */
 uint64_t spu_output_overflow_drops(void);
 /* Host gate: while it returns nonzero (rollback resimulation, FMV-skip mute)
  * rendered samples advance SPU state but are not queued. */

@@ -1626,6 +1626,21 @@ void spu_output_drop(uint32_t frames) {
 }
 
 void spu_output_flush(void) { s_out_head = 0; s_out_count = 0; }
+
+/* Largest |sample| still queued, without popping: lets the host look at
+ * output before deciding what to do with it. */
+int spu_output_peak(void) {
+    int peak = 0;
+    uint32_t at = s_out_head;
+    for (uint32_t i = 0; i < s_out_count; i++) {
+        const int l = s_out[at * 2u], r = s_out[at * 2u + 1u];
+        const int a = l < 0 ? -l : l, b = r < 0 ? -r : r;
+        if (a > peak) peak = a;
+        if (b > peak) peak = b;
+        at = (at + 1u) % SPU_OUT_FRAMES;
+    }
+    return peak;
+}
 uint64_t spu_output_overflow_drops(void) { return s_out_drops; }
 
 void spu_debug_info(SpuDebugInfo* out) {

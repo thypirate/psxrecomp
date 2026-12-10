@@ -4602,6 +4602,64 @@ static void sdl_audio_gain_ramp(int16_t* buf, int frames, float g0, float g1) {
  * sdl_audio_fadein_left is declared with present_session_reset. */
 static const int sdl_audio_fade_samples = 44100 * 40 / 1000;  /* 40 ms */
 
+/* Sound-aware turbo loads. A sped-up load cannot play the sound the game
+ * makes meanwhile: seconds of guest audio pass in a fraction of the wall
+ * time, so the turbo sink used to discard it (SF3's briefing lost its typing
+ * sounds and the start of its music, which on the original play while the
+ * disc loads). Now a load speeds up only while the game is silent:
+ *  - turbo_load_sound_gate holds a requested speed-up at normal speed until
+ *    the game's output has been silent for PSX_TURBO_LOAD_QUIET_MS
+ *    (default 500) and nothing audible is queued;
+ *  - the turbo sink (sdl_audio_pump) never drops audible output: it leaves
+ *    it queued, the gate ends the speed-up on the next frame, and the normal
+ *    pump plays it.
+ * Guest frames are untouched; only the wall-clock pacing changes. The
+ * savestate CD wait, fast-forward, boot and catch-up sinks keep their old
+ * behaviour. */
+extern uint64_t s_frame_count;
+static const int TURBO_LOAD_SILENT_PEAK = 32;   /* below -60 dBFS */
+static int s_turbo_load_sound_rule = 0;   /* this frame's speed-up obeys the rule */
+static int s_load_sink_keeps_sound = 0;   /* the sink holds audible output back */
+static uint64_t s_last_audible_frame = 0;
+static int s_heard_audio = 0;
+extern "C" {
+/* Debug server (turbo_audio_sink): frames a requested speed-up was held at
+ * normal speed for sound, and sink pumps that kept audible output. */
+uint64_t g_turbo_load_sound_holds = 0;
+uint64_t g_turbo_load_sound_kept = 0;
+int g_turbo_load_force = 0;
+int g_turbo_load_quiet_ms = -1;
+}
+
+static void turbo_load_note_audible(void) {
+    s_last_audible_frame = s_frame_count;
+    s_heard_audio = 1;
+}
+
+static int turbo_load_sound_gate(void) {
+    if (g_turbo_load_quiet_ms < 0) {
+        const char *e = std::getenv("PSX_TURBO_LOAD_QUIET_MS");
+        int v = 0;
+        g_turbo_load_quiet_ms =
+            (e && e[0] && std::sscanf(e, "%d", &v) == 1 && v >= 0 && v <= 10000) ? v : 500;
+    }
+    /* Output rendered but not yet drained counts too: a sound that starts
+     * this frame keeps the frame at normal speed. */
+    spu_catch_up();
+    if (spu_output_peak() >= TURBO_LOAD_SILENT_PEAK)
+        turbo_load_note_audible();
+    if (s_heard_audio) {
+        const uint64_t quiet = (uint64_t)((double)g_turbo_load_quiet_ms / g_frame_period_ms + 0.5);
+        const uint64_t since = s_frame_count >= s_last_audible_frame
+                                   ? s_frame_count - s_last_audible_frame : UINT64_MAX;
+        if (since < quiet || (quiet == 0 && since == 0)) {
+            g_turbo_load_sound_holds++;
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static void sdl_audio_pump(bool discard_output = false) {
     /* Guest-cycle SPU advance must not depend on host audio device/backpressure.
      * Win↔Linux rollback forked on aux/spu when one peer skipped spu_render
@@ -4671,6 +4729,15 @@ static void sdl_audio_pump(bool discard_output = false) {
     }
     int frames = (int)spu_output_available();
     if (frames <= 0) return;
+    if (discard_output && s_load_sink_keeps_sound &&
+        spu_output_peak() >= TURBO_LOAD_SILENT_PEAK) {
+        /* The game made sound during a sped-up load: keep it queued. The
+         * sound gate ends the speed-up next frame and the normal pump plays
+         * it (see turbo_load_sound_gate). */
+        turbo_load_note_audible();
+        g_turbo_load_sound_kept++;
+        return;
+    }
     const int buf_frames = (int)(sizeof(sdl_audio_buf) / (2 * sizeof(int16_t)));
     if (frames > buf_frames) {
         /* A burst beyond one buffer (after an unmute or a long stall) hands the
@@ -4685,6 +4752,12 @@ static void sdl_audio_pump(bool discard_output = false) {
 
     const int host_frames = (int)spu_output_pop(sdl_audio_buf, (uint32_t)frames);
     psx_capture_audio(sdl_audio_buf, (uint32_t)host_frames);
+    for (int i = 0; i < host_frames * 2; i++) {
+        if (sdl_audio_buf[i] >= TURBO_LOAD_SILENT_PEAK || sdl_audio_buf[i] <= -TURBO_LOAD_SILENT_PEAK) {
+            turbo_load_note_audible();
+            break;
+        }
+    }
     if (discard_output) {
         g_turbo_audio_sink_frames += (uint64_t)host_frames;
         audio_trace_event(AUDIO_EV_SINK_DROP, (uint32_t)host_frames, 0);
@@ -10746,7 +10819,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         const int data_read = started && !media && cdrom_data_load_read_now();
         const int load_hold = started && !media && cdrom_load_in_progress() &&
                               !cdrom_xa_mode_enabled();
-        if (started && cdrom_savestate_cd_wait_active())
+        const int savestate_wait = started && cdrom_savestate_cd_wait_active();
+        if (savestate_wait)
             turbo_loads_active = 1;   /* post-load CD wait: unchanged */
         else
             turbo_loads_active = turbo_loads_gate_step(&s_turbo_gate, data_read, load_hold,
@@ -10755,9 +10829,18 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         if (!turbo_loads_active && started && !media && g_mod_load_predicate &&
             g_mod_load_predicate())
             turbo_loads_active = 1;
+        /* Debug server "turbo_audio_sink" force=1: request a load window by
+         * hand, to exercise the sound rule on any scene. */
+        if (g_turbo_load_force && started)
+            turbo_loads_active = 1;
         load_run_value = turbo_loads_gate_window_reads(&s_turbo_gate);
+        /* A load speeds up only while the game is silent. */
+        s_turbo_load_sound_rule = turbo_loads_active && !savestate_wait;
+        if (s_turbo_load_sound_rule)
+            turbo_loads_active = turbo_load_sound_gate();
     } else {
         turbo_loads_gate_reset(&s_turbo_gate);
+        s_turbo_load_sound_rule = 0;
     }
     /* HLE boot-skip window: from reset until the game entry PC first
      * dispatches, run unpaced so the (shell-skipped) BIOS kernel init +
@@ -10844,12 +10927,17 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
      * paths cannot fork peers during the episode window. */
     if (!psx_netplay_is_resimulating() && !psx_selfcheck_resim_active()) {
         /* Drop host output only; the canonical SPU/CD simulation keeps running. */
-        const int accelerated_audio_sink = (psx_audio_sync_enabled() &&
+        const int other_audio_sink = psx_audio_sync_enabled() &&
             (psx_bios_hle_boot_turbo_active() ||
-             (manual_turbo_requested && manual_fast_forward_multiplier() != 1.0))) ||
-            (turbo_loads_active && g_turbo_audio_sink_enabled);
+             (manual_turbo_requested && manual_fast_forward_multiplier() != 1.0));
+        const int load_audio_sink = turbo_loads_active && g_turbo_audio_sink_enabled;
+        const int accelerated_audio_sink = other_audio_sink || load_audio_sink;
         const int catchup_audio_sink = sdl_audio_catchup_sink(
             accelerated_audio_sink || fmv_skip_active);
+        /* Only the sound-ruled load sink holds back sound the game starts;
+         * fast-forward, boot and catch-up sinks discard as before. */
+        s_load_sink_keeps_sound = load_audio_sink && s_turbo_load_sound_rule &&
+                                  !other_audio_sink && !catchup_audio_sink;
         sdl_audio_update(fmv_skip_active, accelerated_audio_sink || catchup_audio_sink);
     }
 #endif
