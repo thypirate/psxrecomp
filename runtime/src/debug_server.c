@@ -14934,18 +14934,35 @@ static void handle_turbo_loads(int id, const char *json)
 }
 
 /* turbo_audio_sink: opt-in host-output discard while turbo loads run. Guest
- * SPU state continues advancing; only accelerated playback samples are sunk. */
+ * SPU state continues advancing; only accelerated playback samples are sunk.
+ * "sound" reports the rule that a load speeds up only while the game is
+ * silent (main.cpp turbo_load_sound_gate): held = frames a requested speed-up
+ * ran at normal speed for sound, kept = sink pumps that kept audible output
+ * for the normal pump. Params: "force" (0/1) requests a load window by hand
+ * on any scene; "quiet_ms" sets the silence needed before a speed-up. */
 static void handle_turbo_audio_sink(int id, const char *json)
 {
     extern int      g_turbo_audio_sink_enabled;
     extern int      g_turbo_audio_sink_active;
     extern uint64_t g_turbo_audio_sink_frames;
+    extern uint64_t g_turbo_load_sound_holds;
+    extern uint64_t g_turbo_load_sound_kept;
+    extern int      g_turbo_load_force;
+    extern int      g_turbo_load_quiet_ms;
     int n = json_get_int(json, "n", -1);
+    int force = json_get_int(json, "force", -1);
+    int quiet = json_get_int(json, "quiet_ms", -1);
     if (n == 0 || n == 1) g_turbo_audio_sink_enabled = n;
+    if (force == 0 || force == 1) g_turbo_load_force = force;
+    if (quiet >= 0 && quiet <= 10000) g_turbo_load_quiet_ms = quiet;
     send_fmt("{\"id\":%d,\"ok\":true,\"enabled\":%d,\"active\":%d,"
-             "\"discarded_spu_frames\":%llu}\n", id,
+             "\"discarded_spu_frames\":%llu,\"sound\":{\"held\":%llu,"
+             "\"kept\":%llu,\"quiet_ms\":%d,\"force\":%d}}\n", id,
              g_turbo_audio_sink_enabled, g_turbo_audio_sink_active,
-             (unsigned long long)g_turbo_audio_sink_frames);
+             (unsigned long long)g_turbo_audio_sink_frames,
+             (unsigned long long)g_turbo_load_sound_holds,
+             (unsigned long long)g_turbo_load_sound_kept,
+             g_turbo_load_quiet_ms, g_turbo_load_force);
 }
 
 /* load_transitions: state-edge log for physical reads, the bridged logical
