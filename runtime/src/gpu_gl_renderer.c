@@ -381,6 +381,9 @@ static void APIENTRY gl_bind_fb_redirect(GLenum target, GLuint fb) {
     p_glBindFramebuffer_raw(target, fb);
 }
 
+/* Sampler audit (debug cmd gl_sampler_audit): wraps glDrawArrays from here on. */
+#include "gl_sampler_audit.inc"
+
 static int load_modern_gl(void) {
     int ok = 1;
 #define LOAD(p, n) do { p = (void *)SDL_GL_GetProcAddress(n); if (!p) ok = 0; } while (0)

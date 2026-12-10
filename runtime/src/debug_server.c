@@ -16395,6 +16395,19 @@ static void handle_frame_queue(int id, const char *json)
     send_fmt("{\"id\":%d,\"ok\":true,%s}", id, q);
 }
 
+/* "gl_sampler_audit": per-draw check of each active sampler against the texture
+ * on its unit (gl_sampler_audit.inc). arg op = "on" | "off" | "reset" (omit for
+ * status). Env PSX_GL_SAMPLER_AUDIT=1 arms it from the first draw. */
+void gl_sampler_audit_json(const char *op, char *out, int cap);
+static void handle_gl_sampler_audit(int id, const char *json)
+{
+    char op[16] = "";
+    json_get_str(json, "op", op, sizeof op);
+    static char buf[16384];
+    gl_sampler_audit_json(op, buf, (int)sizeof buf);
+    send_fmt("{\"id\":%d,\"ok\":true,%s}", id, buf);
+}
+
 /* "vk_perf": last N Vulkan per-frame op counters (allocs/submits/pack/blit/...).
  * Always-on ring in gpu_vk_renderer.c; used to find which op explodes during a
  * transition stall. arg count=N (default 60). */
@@ -16892,6 +16905,7 @@ static const CmdEntry s_commands[] = {
     { "devtrace_ctl",      handle_devtrace_ctl },
     { "latency",           handle_latency },
     { "frame_queue",       handle_frame_queue },
+    { "gl_sampler_audit",  handle_gl_sampler_audit },
     { "vk_perf",           handle_vk_perf },
     { "game_options",      handle_game_options },
     { "stack_profile",     handle_stack_profile },
