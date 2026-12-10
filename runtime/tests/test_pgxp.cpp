@@ -114,6 +114,7 @@ extern "C" void psx_mod_pgxp_set_position(uint32_t addr, uint32_t word, int32_t 
 extern "C" void psx_mod_pgxp_snap_keep_depth(uint32_t addr);
 extern "C" int psx_mod_pgxp_attach_projection(uint32_t addr, uint32_t word, float x, float y, float z,
                                               float near_z);
+extern "C" int psx_mod_pgxp_require_projection(uint32_t addr, uint32_t word);
 
 int main(void) {
     /* Presentation lineage works while correction is off and carries only
@@ -989,6 +990,7 @@ int main(void) {
         psx_pgxp_cop2(nullptr,MFC2(9,14),PACKED,0);
         psx_pgxp_store(nullptr,SW(1,9),ADDR_B,PACKED);
         CHECK(pgxp_load_projection(ADDR_B,PACKED,&out) && out.x==p.x && out.z==p.z);
+        CHECK(!pgxp_has_attached_projection(ADDR_B,PACKED)); /* automatic transport */
         CHECK(!pgxp_load_projection(ADDR_B,PACKED^1,&out));
         pgxp_checkpoint_begin();
         psx_pgxp_store(nullptr,SB(1,9),ADDR_B,PACKED&255);
@@ -1020,6 +1022,67 @@ int main(void) {
         CHECK(!psx_mod_pgxp_attach_projection(ADDR_A + 2u, clamped, 3, 4, 7, 150));
         psx_mod_pgxp_forget_word(ADDR_A);
         CHECK(!pgxp_load_projection(ADDR_A, clamped, &out));
+        pgxp_set_projection_tracking(0);
+        produce_at(ADDR_A);
+    }
+
+    /* A title can route an unsaturated packet through the near path without
+     * altering the coordinates used by the ordinary draw. */
+    {
+        const uint32_t in_range = (37u << 16) | 87u;
+        PGXPProjection out;
+        int32_t x, y;
+        uint16_t z;
+        pgxp_set_projection_tracking(1);
+        CHECK(!pgxp_has_attached_projection(ADDR_A, in_range));
+        CHECK(psx_mod_pgxp_attach_projection(ADDR_A, in_range, 1672, 722, -134, 19));
+        CHECK(pgxp_has_attached_projection(ADDR_A, in_range));
+        CHECK(!pgxp_has_attached_projection(ADDR_A, in_range ^ 1u));
+        CHECK(pgxp_load_projection(ADDR_A, in_range, &out) && out.z == -134);
+        CHECK(!pgxp_load_precise_word(ADDR_A, in_range, &x, &y, &z));
+        CHECK(x == 87 * 65536 && y == 37 * 65536 && z == 0);
+        (void)lookup(ADDR_A, in_range, 87, 37, &x, &y, &z);
+        CHECK(x == 87 * 65536 && y == 37 * 65536);
+        pgxp_checkpoint_begin();
+        psx_pgxp_store(nullptr, SB(1,9), ADDR_A, 87);
+        CHECK(!pgxp_has_attached_projection(ADDR_A, in_range));
+        pgxp_checkpoint_rollback();
+        CHECK(pgxp_has_attached_projection(ADDR_A, in_range));
+        pgxp_invalidate_all();
+        CHECK(!pgxp_has_attached_projection(ADDR_A, in_range));
+        pgxp_set_projection_tracking(0);
+        produce_at(ADDR_A);
+    }
+
+    /* A required GP0 command stays marked when any of its corner records
+     * disappears. Only ordinary packets fall back to their packed words. */
+    {
+        const uint32_t command = ADDR_A;
+        const uint32_t words[9] = {0x34484848u, 0xffa10144u, 0, 0, 0x00250057u, 0, 0, 0x00f700e9u, 0};
+        PGXPProjection out[3];
+        unsigned missing = 3;
+        pgxp_set_projection_tracking(1);
+        CHECK(psx_mod_pgxp_require_projection(command, words[0]));
+        CHECK(pgxp_packet_requires_projection(command, words[0]));
+        CHECK(!pgxp_packet_requires_projection(command, words[0] ^ 1u));
+        const auto resolve = [&](int available, int required) {
+            return pgxp_resolve_packet_projection(command, words, 3, 3, available, required, out, &missing);
+        };
+        for (unsigned i = 0; i < 3; ++i) {
+            const unsigned index = 1 + 3 * i;
+            CHECK(psx_mod_pgxp_attach_projection(command + 4 * index, words[index], 100, 200,
+                                                  i == 1 ? -134.0f : 96.0f, 19.0f));
+        }
+        CHECK(resolve(1, pgxp_packet_requires_projection(command, words[0])) == PGXP_PACKET_PROJECT);
+        CHECK(out[1].z == -134.0f);
+        CHECK(resolve(0, pgxp_packet_requires_projection(command, words[0])) == PGXP_PACKET_DISCARD);
+        psx_mod_pgxp_forget_word(command + 16);
+        CHECK(resolve(1, pgxp_packet_requires_projection(command, words[0])) == PGXP_PACKET_DISCARD && missing == 1);
+        psx_mod_pgxp_forget_word(command + 4);
+        CHECK(resolve(1, pgxp_packet_requires_projection(command, words[0])) == PGXP_PACKET_DISCARD && missing == 0);
+        psx_pgxp_store(nullptr, SB(1, 9), command, words[0] & 0xffu);
+        CHECK(!pgxp_packet_requires_projection(command, words[0]));
+        CHECK(resolve(1, pgxp_packet_requires_projection(command, words[0])) == PGXP_PACKET_FALLBACK);
         pgxp_set_projection_tracking(0);
         produce_at(ADDR_A);
     }

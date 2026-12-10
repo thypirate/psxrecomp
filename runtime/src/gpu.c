@@ -5089,6 +5089,9 @@ void psx_mod_set_near_clip(int enabled) {
     gpu_pgxp_rederive_enable();
 }
 int psx_mod_near_clip_enabled(void) { return s_near_clip; }
+int psx_mod_pgxp_wide_projection_marked(uint32_t addr, uint32_t word) {
+    return ws_nw_extra() > 0 && pgxp_has_attached_projection(addr, word);
+}
 
 int gpu_ws_native_wide_projection_correction(uint64_t *vertices) {
     if (vertices) *vertices = s_native_wide_projection_vertices;
@@ -6021,21 +6024,27 @@ static void setup_textured_draw(uint32_t color24, int semi_trans, int raw_textur
  * Use only intact GTE-derived words, clip their signed homogeneous projection,
  * and submit through the normal ordered GL passes and VRAM authority path. */
 static int native_wide_projective_draw(void) {
+    if (gp0_cmd_source_addr == UINT32_MAX) return 0;
+    const int required = s_near_clip &&
+        pgxp_packet_requires_projection(gp0_cmd_source_addr, gp0_cmd_buf[0]);
     const int render_projective = gpu_render_projective_enabled() &&
         gr_backend() == GR_BACKEND_OPENGL && gl_renderer_projective_supported();
-    if ((!render_projective && !gpu_ws_projective_enabled()) || gp0_cmd_source_addr == UINT32_MAX) return 0;
+    const int available = render_projective || gpu_ws_projective_enabled();
+    if (!available && !required) return 0;
     if (render_projective) psx_mod_counter_add("vr.projective.packet",1);
     const unsigned op=gp0_cmd_buf[0]>>24;
     const unsigned stride=(op&16u)?3u:2u, n=(op&8u)?4u:3u;
     const int near_clip=s_near_clip && !render_projective;
     int oversize=0;
-    if (near_clip) {
-        /* A vertex that crossed the camera plane saturates its SX or SY.
+    if (available && near_clip) {
+        /* A vertex crossing the camera plane can saturate its SX or SY.
          * A wall pressed against the camera can also stretch a polygon past
          * the size limit (1023x511) without saturating, and the hardware
          * drops it: a hole beside the camera, open in some frames and not
          * others. Both are drawn from their projection instead.
-         * Ordinary packets skip the record lookup entirely. */
+         * A title can also opt in a packet with in-range coordinates by
+         * marking its leading SXY word. Ordinary packets never load the
+         * projections for their corners. */
         int saturated=0;
         int32_t px[4],py[4];
         for (unsigned i=0;i<n;++i) {
@@ -6044,20 +6053,31 @@ static int native_wide_projective_draw(void) {
         }
         oversize=psx_gpu_triangle_oversize(px,py,0,1,2) ||
                  (n==4 && psx_gpu_triangle_oversize(px,py,1,2,3));
-        if (!saturated && !oversize) return 0;
-        psx_mod_counter_add(saturated ? "nearclip.packet" : "nearclip.oversize",1);
+        if (saturated || oversize) {
+            psx_mod_counter_add(saturated ? "nearclip.packet" : "nearclip.oversize",1);
+        } else {
+            if (!required && !psx_mod_pgxp_wide_projection_marked(gp0_cmd_source_addr + 4u, gp0_cmd_buf[1]))
+                return 0;
+            psx_mod_counter_add("nearclip.attached_packet",1);
+        }
+    }
+    PGXPProjection projections[4];
+    unsigned missing = 0;
+    const PGXPPacketProjection policy = pgxp_resolve_packet_projection(
+        gp0_cmd_source_addr, gp0_cmd_buf, n, stride, available, required, projections, &missing);
+    if (policy != PGXP_PACKET_PROJECT) {
+        if (available && near_clip) psx_mod_counter_add("nearclip.miss",1);
+        if (render_projective) psx_mod_counter_add(missing == 0 ? "vr.projective.miss0" :
+                                                  missing == 1 ? "vr.projective.miss1" : "vr.projective.miss2",1);
+        if (policy == PGXP_PACKET_DISCARD) psx_mod_counter_add("nearclip.discard",1);
+        return policy == PGXP_PACKET_DISCARD;
     }
     PSXProjectedVertex vertices[4];
     int needs_clip=render_projective || oversize;
     for (unsigned i=0;i<n;++i) {
         const unsigned index=1+stride*i;
         const uint32_t word=gp0_cmd_buf[index];
-        PGXPProjection p;
-        if (!pgxp_load_projection(gp0_cmd_source_addr+4*index,word,&p)) {
-            if (near_clip) psx_mod_counter_add("nearclip.miss",1);
-            if (render_projective) psx_mod_counter_add(i==0 ? "vr.projective.miss0" : i==1 ? "vr.projective.miss1" : "vr.projective.miss2",1);
-            return 0;
-        }
+        const PGXPProjection p=projections[i];
         int32_t x,y; parse_vertex(word,&x,&y);
         needs_clip |= p.z<p.near_z || x==-1024 || x==1023 || y==-1024 || y==1023;
         const uint32_t color=gp0_cmd_buf[(op&16u)?index-1:0];
@@ -6066,7 +6086,7 @@ static int native_wide_projective_draw(void) {
             p.y+(double)draw_offset_y*p.z,p.z,uv&255,(uv>>8)&255,
             (color&255)/255.0,((color>>8)&255)/255.0,((color>>16)&255)/255.0};
     }
-    if (!needs_clip) return 0;
+    if (!needs_clip) return required;
     if (render_projective) psx_mod_counter_add("vr.projective.draw",1);
     if (near_clip) psx_mod_counter_add("nearclip.draw",1);
     const uint16_t clut=gp0_cmd_buf[2]>>16;

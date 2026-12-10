@@ -184,6 +184,16 @@ void pgxp_set_projection_tracking(int enabled);
 int pgxp_projection_tracking(void);
 void pgxp_gte_set_projection(const PGXPProjection *projection);
 int pgxp_load_projection(uint32_t addr, uint32_t packed, PGXPProjection *out);
+int pgxp_has_attached_projection(uint32_t addr, uint32_t packed);
+int pgxp_packet_requires_projection(uint32_t addr, uint32_t word);
+typedef enum PGXPPacketProjection {
+    PGXP_PACKET_FALLBACK,
+    PGXP_PACKET_DISCARD,
+    PGXP_PACKET_PROJECT
+} PGXPPacketProjection;
+PGXPPacketProjection pgxp_resolve_packet_projection(uint32_t addr, const uint32_t *words, unsigned count,
+                                                    unsigned stride, int available, int required,
+                                                    PGXPProjection *out, unsigned *missing);
 int pgxp_word_marked_expand(uint32_t addr, uint32_t packed);
 int pgxp_word_marked_depth(uint32_t addr, uint32_t packed);
 unsigned pgxp_word_depth_flags(uint32_t addr, uint32_t packed);
@@ -401,7 +411,10 @@ enum {
      * subdivision corner); they need not agree with the word's integers. */
     PGXP_F_PLACED=1u<<11,
     /* Title-marked painter-ordered vertex. All three corners must be marked. */
-    PGXP_F_PAINTER_ORDER=1u<<12
+    PGXP_F_PAINTER_ORDER=1u<<12,
+    PGXP_F_ATTACHED_PROJECTION=1u<<13,
+    /* Command-word metadata independent of its corners' projection records. */
+    PGXP_F_REQUIRED_PROJECTION=1u<<14
 };
 typedef struct PGXPWordShadow {
     uint32_t address, value, source_generation, valid;

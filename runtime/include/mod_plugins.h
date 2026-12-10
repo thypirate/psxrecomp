@@ -1201,8 +1201,17 @@ void psx_mod_pgxp_place_vertex(uint32_t addr, uint32_t word, int32_t x16, int32_
 void psx_mod_pgxp_snap_keep_depth(uint32_t addr);
 /* Attach a homogeneous projection record to the packed SXY word at addr (see
  * psx_mod_set_near_clip): x = OFX*z + H*vx, y = OFY*z + H*vy, z = view depth,
- * near_z = H/2. Returns 0 when PGXP projection tracking is off. */
+ * near_z = H/2. In native-wide gameplay, attaching the leading SXY word opts
+ * the packet into near-clip lookup even when its coordinates are in range.
+ * The renderer still requires matching records for every corner. The API
+ * never changes the packed word and returns 0 when tracking is off. */
 int psx_mod_pgxp_attach_projection(uint32_t addr, uint32_t word, float x, float y, float z, float near_z);
+/* Mark a GP0 command word when drawing its packed SXY would be incorrect.
+ * The native renderer discards the packet if any projection is unavailable. */
+int psx_mod_pgxp_require_projection(uint32_t addr, uint32_t word);
+/* Whether an in-range packet's leading SXY word opts into native-wide
+ * near-clip lookup. Projection consumers must still validate every corner. */
+int psx_mod_pgxp_wide_projection_marked(uint32_t addr, uint32_t word);
 
 /*
  * Native-wide letterbox bands. An opaque, untextured, axis-aligned quad that

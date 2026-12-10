@@ -730,7 +730,8 @@ static inline void pv_validate(PGXPValue *pv, uint32_t actual) {
     if (pv->gen != s_gen) return;
     uint32_t diff = pv->value ^ actual;
     if (diff) {
-        pv->flags &= (uint16_t)~(PGXP_F_PROJECTION | PGXP_F_UNCLAMPED | PGXP_F_PLACED);
+        pv->flags &= (uint16_t)~(PGXP_F_PROJECTION | PGXP_F_ATTACHED_PROJECTION | PGXP_F_REQUIRED_PROJECTION |
+                                PGXP_F_UNCLAMPED | PGXP_F_PLACED);
         source_set(pv, 0);
     }
     if ((pv->flags & PGXP_F_VX) && (diff & 0x0000FFFFu))
@@ -780,7 +781,8 @@ extern "C" void pgxp_write_owned(uint32_t addr, uint32_t value, uint32_t width) 
         const uint32_t shift=((addr+i)&3u)*8u;
         dst->value=(dst->value&~(0xffu<<shift))|(((value>>(8u*i))&0xffu)<<shift);
         const uint16_t half=((addr+i)&2u)?(PGXP_F_VY|PGXP_F_DY):(PGXP_F_VX|PGXP_F_DX);
-        dst->flags&=(uint16_t)~(half|PGXP_F_VZ|PGXP_F_PROJECTION|PGXP_F_UNCLAMPED|PGXP_F_PLACED);
+        dst->flags&=(uint16_t)~(half|PGXP_F_VZ|PGXP_F_PROJECTION|PGXP_F_ATTACHED_PROJECTION|
+                               PGXP_F_REQUIRED_PROJECTION|PGXP_F_UNCLAMPED|PGXP_F_PLACED);
         dst->z=0;source_set(dst,0);
     }
     return;
@@ -982,7 +984,8 @@ static void publish_half_shadow(PGXPValue *dst, uint32_t addr, uint32_t value,
     if (dst->flags & PGXP_F_FX) dst->flags &= (uint16_t)~(PGXP_F_FX | PGXP_F_DX);
     if (dst->flags & PGXP_F_FY) dst->flags &= (uint16_t)~(PGXP_F_FY | PGXP_F_DY);
     dst->flags &= (uint16_t)~((hi_half ? (PGXP_F_VY | PGXP_F_DY) : (PGXP_F_VX | PGXP_F_DX)) |
-                              PGXP_F_VZ | PGXP_F_PROJECTION | PGXP_F_UNCLAMPED | PGXP_F_PLACED);
+                              PGXP_F_VZ | PGXP_F_PROJECTION | PGXP_F_ATTACHED_PROJECTION |
+                              PGXP_F_REQUIRED_PROJECTION | PGXP_F_UNCLAMPED | PGXP_F_PLACED);
     dst->z = 0;
     source_set(dst, 0);
     int ok = 0, derived = 0;
@@ -1064,7 +1067,8 @@ extern "C" void psx_pgxp_store(struct CPUState *cpu, uint32_t instr,
         dst->value = (dst->value & ~(0xFFu << shift)) |
                      ((value & 0xFFu) << shift);
         dst->flags &= (uint16_t)~(((addr & 2u) ? (PGXP_F_VY | PGXP_F_DY) : (PGXP_F_VX | PGXP_F_DX)) |
-                                  PGXP_F_VZ | PGXP_F_PROJECTION | PGXP_F_UNCLAMPED | PGXP_F_PLACED);
+                                  PGXP_F_VZ | PGXP_F_PROJECTION | PGXP_F_ATTACHED_PROJECTION |
+                                  PGXP_F_REQUIRED_PROJECTION | PGXP_F_UNCLAMPED | PGXP_F_PLACED);
         dst->z = 0;
         source_set(dst, 0);
         return;
@@ -1203,13 +1207,22 @@ extern "C" int psx_mod_pgxp_attach_projection(uint32_t addr, uint32_t word, floa
         pv->flags = PGXP_F_VXY;
     }
     pv->projection = PGXPProjection{x, y, z, near_z};
-    pv->flags |= PGXP_F_PROJECTION;
+    pv->flags |= PGXP_F_PROJECTION | PGXP_F_ATTACHED_PROJECTION;
     /* The projection's depth also gives a vertex built without one (a title's
      * subdivision corner) perspective-correct texturing. */
     if (!(pv->flags & PGXP_F_VZ) && z >= 1.0f && z < 65535.0f) {
         pv->z = (uint16_t)z;
         pv->flags |= PGXP_F_VZ;
     }
+    return 1;
+}
+
+extern "C" int psx_mod_pgxp_require_projection(uint32_t addr, uint32_t word) {
+    if (!g_pgxp_active || !s_projection_tracking || (addr & 3u)) return 0;
+    PGXPValue *pv = pgxp_ptr_w(addr);
+    if (!pv) return 0;
+    if (pv->gen != s_gen || pv->value != word) pv_reset(pv, word);
+    pv->flags |= PGXP_F_REQUIRED_PROJECTION;
     return 1;
 }
 
@@ -2547,6 +2560,7 @@ extern "C" int pgxp_get_gte_sxy(uint32_t index, int32_t *x16, int32_t *y16) {
 extern "C" void pgxp_gte_set_projection(const PGXPProjection *projection) {
     if (!g_pgxp_active || !s_projection_tracking || !projection) return;
     s_gte[14].projection = *projection;
+    s_gte[14].flags &= (uint16_t)~PGXP_F_ATTACHED_PROJECTION;
     s_gte[14].flags |= PGXP_F_PROJECTION;
     pv_copy(&s_gte[15], &s_gte[14]);
 }
@@ -2559,6 +2573,29 @@ static int projection_read(const PGXPValue *pv, uint32_t packed, PGXPProjection 
 }
 extern "C" int pgxp_load_projection(uint32_t addr, uint32_t packed, PGXPProjection *out) {
     return projection_read(pgxp_ptr(addr), packed, out);
+}
+extern "C" int pgxp_has_attached_projection(uint32_t addr, uint32_t packed) {
+    const PGXPValue *pv = pgxp_ptr(addr);
+    return pv && (pv->flags & PGXP_F_ATTACHED_PROJECTION) && projection_read(pv, packed, nullptr);
+}
+extern "C" int pgxp_packet_requires_projection(uint32_t addr, uint32_t word) {
+    const PGXPValue *pv = pgxp_ptr(addr);
+    return s_enabled && pv && pv->gen == s_gen && pv->value == word &&
+        (pv->flags & PGXP_F_REQUIRED_PROJECTION);
+}
+extern "C" PGXPPacketProjection pgxp_resolve_packet_projection(
+    uint32_t addr, const uint32_t *words, unsigned count, unsigned stride, int available, int required,
+    PGXPProjection *out, unsigned *missing) {
+    const PGXPPacketProjection unavailable = required ? PGXP_PACKET_DISCARD : PGXP_PACKET_FALLBACK;
+    if (!available) return unavailable;
+    for (unsigned i = 0; i < count; ++i) {
+        const unsigned index = 1 + stride * i;
+        if (!pgxp_load_projection(addr + 4 * index, words[index], &out[i])) {
+            if (missing) *missing = i;
+            return unavailable;
+        }
+    }
+    return PGXP_PACKET_PROJECT;
 }
 extern "C" int pgxp_get_gte_projection(uint32_t index, uint32_t packed, PGXPProjection *out) {
     return index < 4 ? projection_read(&s_gte[12+index], packed, out) : 0;
