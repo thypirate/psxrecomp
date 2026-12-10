@@ -642,7 +642,8 @@ static uint64_t s_fps_last_frame = 0;
 static std::string s_fps_base_title;
 static int      s_fps_telemetry_enabled = -1; /* -1 = unread env */
 static FramePacer s_frame_pacer = { 0 };
-static int      s_turbo_present_skip = 0;
+/* Turbo-through-loads presents: wall-clock time of the last one. */
+static uint64_t s_turbo_last_present = 0;
 static int      s_fmv_skip_present_skip = 0;
 /* Netplay + depth24: present every other vblank (admit still every tick). */
 static int      s_netplay_depth24_present_skip = 0;
@@ -671,7 +672,7 @@ static void present_session_reset(void) {
     s_fps_last_frame = 0;
     s_fps_base_title.clear();
     s_frame_pacer = FramePacer{ 0 };
-    s_turbo_present_skip = 0;
+    s_turbo_last_present = 0;
     s_fmv_skip_present_skip = 0;
     s_netplay_depth24_present_skip = 0;
     s_fmv_skip_last_mdec = 0;
@@ -4183,6 +4184,35 @@ extern "C" void psx_display_timing_json(char *out, int cap) {
         (unsigned long long)shadow.pauses, (double)shadow.last_r,
         (double)shadow.last_ratio, (double)shadow.gain,
         manual_fast_forward_multiplier(), g_fast_forward_toggle_mode ? 1 : 0, swaps);
+}
+
+/* Turbo-through-loads: is a present due? A load runs the guest at host speed,
+ * which on a slow host is barely above real time (SF3's mission briefing:
+ * 70-80 guest frames/s while the game unpacks a level). Presenting every Nth
+ * guest frame then showed the loading bar a few times a second. Instead
+ * present once per display period of wall time (PSX_TURBO_LOAD_PRESENT_MS,
+ * default the guest frame period): a fast host still skips most frames, a
+ * slow one shows nearly all of them, and either way the screen moves at the
+ * normal rate. Only wall-clock presentation changes; the guest frames are the
+ * same. */
+static int turbo_load_present_due(void) {
+    static double s_interval_ms = -1.0;
+    if (s_interval_ms < 0.0) {
+        const char *e = std::getenv("PSX_TURBO_LOAD_PRESENT_MS");
+        double v = 0.0;
+        s_interval_ms = (e && e[0] && std::sscanf(e, "%lf", &v) == 1 && v >= 0.0) ? v : 0.0;
+    }
+    const double ms = s_interval_ms > 0.0 ? s_interval_ms : g_frame_period_ms;
+    const uint64_t now = SDL_GetPerformanceCounter();
+    const uint64_t interval =
+        (uint64_t)((double)SDL_GetPerformanceFrequency() * ms / 1000.0);
+    if (s_turbo_last_present != 0 && now - s_turbo_last_present < interval)
+        return 0;
+    /* Keep the cadence on the interval grid; a long stall restarts it. */
+    s_turbo_last_present = (s_turbo_last_present != 0 &&
+                            now - s_turbo_last_present < 2 * interval)
+        ? s_turbo_last_present + interval : now;
+    return 1;
 }
 
 static int present_should_wall_pace(void) {
@@ -10928,7 +10958,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
      * showed loads are paced by the game's own per-sector processing at
      * real time (2.2-4.8 sectors/frame against a 32-256 IRQ budget), so
      * host-speed execution is the lever that compresses load wall-time.
-     * Presents 1-in-30 so visual progress stays visible. */
+     * Presents on the wall clock (turbo_load_present_due) so a loading bar
+     * keeps moving smoothly. */
     if (turbo_loads_active) {
         g_turbo_loads_frames++;
         /* A mod may request a bounded wall-clock multiplier instead of the
@@ -10946,9 +10977,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             latency_ring_mark(LAT_PACED);
             turbo_load_paced = true;
         }
-        const int TL_PRESENT_EVERY = 30;
-        s_turbo_present_skip = (s_turbo_present_skip + 1) % TL_PRESENT_EVERY;
-        if (s_turbo_present_skip != 0) {
+        if (!turbo_load_present_due()) {
             ep.skip_pace = 1;
             return ep;
         }
@@ -11003,7 +11032,12 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
      * resim. */
     if (!psx_netplay_active() && !psx_selfcheck_resim_active()) {
         uint64_t perf_start = runtime_perf_section_begin();
-        if (!manual_turbo_active && !turbo_load_paced && present_should_wall_pace()) {
+        /* A presented turbo-load frame is not paced either: the turbo block
+         * above already chose this frame's wall time (bounded multiplier or
+         * host speed), and with wall-clock presents nearly every frame of a
+         * slow-host load is presented. */
+        if (!manual_turbo_active && !turbo_load_paced && !turbo_loads_active &&
+            present_should_wall_pace()) {
             const uint64_t dyn_t0 = SDL_GetPerformanceCounter();
             frame_pacer_wait(&s_frame_pacer, g_frame_period_ms);
             const uint64_t waited = SDL_GetPerformanceCounter() - dyn_t0;
