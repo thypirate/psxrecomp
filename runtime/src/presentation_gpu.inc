@@ -571,6 +571,14 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
     pgpu_program_state(s_pgpu_geo_prog);pgpu_program_state(s_pgpu_tex_prog);
     pgpu_uniform_i(s_pgpu_tex_prog,"u_vram",0);pgpu_uniform_i(s_pgpu_tex_prog,"u_palette",1);
     pgpu_uniform_i(s_pgpu_tex_prog,"u_hd_texture",2);pgpu_uniform_i(s_pgpu_tex_prog,"u_aniso",1);
+    /* u_hd_texture (float sampler, unit 2) is active in the program even though
+     * in-betweens draw no HD replacements: a texture must be bound there, as the
+     * main renderer does (bind_textured_resources: hd ? hd : s_up_tex). With
+     * texture 0 the draw samples an incomplete texture (gl_sampler_audit
+     * "no texture bound"; macOS logs "GLD_TEXTURE_INDEX_2D is unloadable").
+     * Units 0..2 are restored by pgpu_state_restore. */
+    p_glActiveTexture(PSXGL_TEXTURE0+2);glBindTexture(GL_TEXTURE_2D,s_up_tex);
+    p_glActiveTexture(PSXGL_TEXTURE0);
     int needs_stencil=strict;
     for(uint32_t i=0;i<count && !needs_stencil;++i)
         needs_stencil=(mat[tri[i].resource].flags&PSX_PRESENTATION_MASK_CHECK)!=0;
