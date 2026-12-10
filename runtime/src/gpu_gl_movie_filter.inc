@@ -1,7 +1,7 @@
 /* Included by gpu_gl_renderer.c after the high-resolution framebuffer helpers. */
 #include "gpu_gl_movie_shaders.inc"
 
-enum { FMV_FILTER_BICUBIC = 3, FMV_FILTER_ENHANCED = 4, FMV_SCALE = 2 };
+enum { FMV_FILTER_BICUBIC = 3, FMV_FILTER_ENHANCED = 4, FMV_SCALE = 4 };
 static int s_fmv_override = -1;
 
 typedef struct {
@@ -140,7 +140,7 @@ static int fmv_surface_size(FmvSurface *s, int w, int h) {
 }
 
 /* Source and scratch coordinates have the same origin. On a partial upload,
- * recompute enough beyond the dirty region for both the 2x filter and the
+ * recompute enough beyond the dirty region for both the directional filter and the
  * final linear fetch. Only the draw to the destination modifies the HR FBO. */
 static void fmv_reconstruct(FmvSurface *s, GLuint src, const DirtyRect *bounds,
                             const DirtyRect *region) {

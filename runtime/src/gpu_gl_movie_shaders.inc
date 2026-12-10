@@ -20,7 +20,7 @@ static const char *FMV_CLEAN_FS =
     "  float block = smoothstep(0.002,0.015,abs(stepY)-detail);\n"
     "  vec3 dc = abs(c-rgb(p));\n"
     "  float hard = max(dc.r,max(dc.g,dc.b));\n"
-    "  return 0.30 * stepY * block * (1.0-smoothstep(0.045,0.115,hard));\n"
+    "  return 0.40 * stepY * block * (1.0-smoothstep(0.045,0.115,hard));\n"
     "}\n"
     /* Rebuild a center-sited 4:2:0 color plane from the decoded 2x2 cells.
      * RGB clipping and 5-bit quantization can make the four inferred chroma
@@ -69,9 +69,9 @@ static const char *FMV_SCALE_FS =
     "out vec4 frag;\n"
     "vec4 tx(ivec2 p) { return texelFetch(u_source,clamp(p,u_bounds.xy,u_bounds.zw),0); }\n"
     "void main() {\n"
-    /* Put source centers on even texels in the 2x texture. Otherwise a final
-     * linear sample averages two interpolated values at every source center. */
-    "  vec2 p = (gl_FragCoord.xy-0.5)*0.5;\n"
+    /* The present quad places the first source center 1/4 of a native texel
+     * from the intermediate origin. Keep its phase on the finer 4x grid. */
+    "  vec2 p = (gl_FragCoord.xy-1.0)*0.25;\n"
     "  ivec2 q = ivec2(floor(p));\n"
     "  vec2 f = fract(p);\n"
     "  vec4 a=tx(q), b=tx(q+ivec2(1,0)), c=tx(q+ivec2(0,1)), d=tx(q+1);\n"
@@ -90,7 +90,10 @@ static const char *FMV_SCALE_FS =
     "  float contrast = hi.a-lo.a;\n"
     "  float sharp = 0.35*smoothstep(0.025,0.16,contrast);\n"
     "  float y = clamp(edge.a + sharp*(edge.a-(lo.a+hi.a)*0.5),lo.a,hi.a);\n"
-    "  frag = vec4(clamp(edge.rgb+vec3(y-edge.a),lo.rgb,hi.rgb),1.0);\n"
+    /* A small bilinear contribution to chroma damps steps on saturated
+     * diagonals. Keep the directional reconstruction and sharpening in luma. */
+    "  vec4 color = mix(base,edge,0.75);\n"
+    "  frag = vec4(clamp(color.rgb+vec3(y-color.a),lo.rgb,hi.rgb),1.0);\n"
     "}\n";
 
 /* Keep the original 1555 sample at the exact coordinates PACK_FS reads.
@@ -106,6 +109,6 @@ static const char *FMV_COMPOSE_FS =
     "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
     "  if (all(equal(p%u_scale,ivec2(0)))) discard;\n"
     "  vec2 n = vec2(p)/float(u_scale);\n"
-    "  vec2 s = clamp(2.0*n+0.5,2.0*vec2(u_bounds.xy)+0.5,2.0*vec2(u_bounds.zw)+1.5);\n"
+    "  vec2 s = clamp(4.0*n+1.0,4.0*vec2(u_bounds.xy)+1.0,4.0*vec2(u_bounds.zw)+3.0);\n"
     "  frag = texture(u_movie,s/vec2(textureSize(u_movie,0)));\n"
     "}\n";

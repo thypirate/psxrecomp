@@ -179,6 +179,11 @@ int main(void) {
     gl_renderer_set_fmv_filter(FMV_FILTER_ENHANCED);
     uint8_t *enhanced = present_linear(1, 1);
     check(s_fmv_display_updates == 1, "enhanced movie shaders compiled and ran");
+    GLint texture_width = 0, texture_height = 0;
+    glBindTexture(GL_TEXTURE_2D, s_fmv_display.scaled);
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &texture_width);
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &texture_height);
+    check(texture_width == 4 * SW && texture_height == 4 * SH, "movie reconstruction uses the 4x grid");
     check(memcmp(bicubic, enhanced, bytes) != 0, "enhanced differs from bicubic");
     uint8_t *repeat = present_linear(1, 1);
     check(s_fmv_display_hits == 1 && s_fmv_display_updates == 1, "repeat hits movie cache");
@@ -192,6 +197,16 @@ int main(void) {
     check(s_fmv_display_updates == 2, "non-movie CPU present uses legacy filter");
     free(bicubic); free(enhanced); free(repeat);
 
+    gl_renderer_set_fmv_filter(FMV_FILTER_BICUBIC);
+    bicubic = present_linear(1, 1);
+    gl_renderer_set_fmv_filter(FMV_FILTER_ENHANCED);
+    const GLuint cleanup_program = s_fmv_clean.id;
+    s_fmv_clean.id = 0;
+    enhanced = present_linear(1, 1);
+    s_fmv_clean.id = cleanup_program;
+    check(memcmp(bicubic, enhanced, bytes) == 0, "unavailable enhancement falls back to bicubic");
+    free(bicubic); free(enhanced);
+
     /* A small grid-aligned step, a small off-grid step, and an aligned
      * high-contrast edge. Inspect the native reconstruction before scaling. */
     for (int y = 0; y < SH; ++y)
@@ -200,13 +215,22 @@ int main(void) {
             src[y * SW + x] = rgb(l, 0, 0);
         }
     enhanced = present_linear(1, 1);
+    /* A high-contrast edge crossing the reconstruction grid must stay
+     * monotone, including the final stretch from the intermediate texture. */
+    const uint8_t *edge = enhanced + (size_t)(s_cap_h / 2) * s_cap_w * 3;
+    int monotone = 1;
+    for (int x = 113; x < 142; ++x)
+        if (luma(edge + (x + 1) * 3) < luma(edge + x * 3) - 1.0) monotone = 0;
+    check(monotone, "high contrast movie edge has no halo");
+    check(luma(edge + 113 * 3) > 105.0 && luma(edge + 142 * 3) < 216.0,
+          "movie sharpening stays within the source luma range");
     uint8_t clean[SW * 4];
     p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_fmv_display.fbo);
     p_glFramebufferTexture2D(PSXGL_FRAMEBUFFER, PSXGL_COLOR_ATTACHMENT0,
                              GL_TEXTURE_2D, s_fmv_display.cleanup, 0);
     glReadPixels(0, 10, SW, 1, GL_RGBA, GL_UNSIGNED_BYTE, clean);
     p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
-    check(clean[8 * 4] - clean[7 * 4] < 12, "small step on the MDEC grid is softened");
+    check(clean[8 * 4] - clean[7 * 4] < 9, "small step on the MDEC grid is softened");
     check(clean[21 * 4] - clean[20 * 4] >= 14, "off-grid step keeps its contrast");
     check(clean[32 * 4] - clean[31 * 4] >= 106, "hard grid-aligned edge keeps its contrast");
     free(enhanced);
