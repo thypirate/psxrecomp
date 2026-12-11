@@ -1559,8 +1559,9 @@ static int boot_state_load_buffer_impl(const uint8_t* file, size_t file_len,
     }
     /* Host providers consume only prevalidated bytes, after every guest and
      * device section, regardless of where the input placed the host section. */
-    if (ok && host_section)
-        psx_mod_snapshot_read(host_section->p, host_section->len);
+    if (ok)
+        psx_mod_snapshot_read(host_section ? host_section->p : NULL,
+                              host_section ? host_section->len : 0);
     for (uint32_t i = 0; i < n_sections; i++)
         free(sections[i].owned);
     free(sections);

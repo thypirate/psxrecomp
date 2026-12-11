@@ -6,9 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int enable_a, enable_b, enable_guard, ready_guard=1, ready_a = 1, writer_fails, unstable_size;
+static int enable_a, enable_b, enable_guard, enable_optional, ready_guard=1, ready_a = 1, writer_fails, unstable_size;
 static uint32_t size_calls, a_value = 42, b_value = 71, b_size = 4;
-static int a_reads, b_reads, a_validations, b_validations, observed;
+static int a_reads, b_reads, a_validations, b_validations, legacy_reads, observed;
 static const uint8_t *observed_data;
 static uint32_t observed_len;
 
@@ -16,6 +16,7 @@ int mod_runtime_snapshot_package_active(const char *id) {
     if (!strcmp(id, "test.a")) return enable_a;
     if (!strcmp(id, "test.b")) return enable_b;
     if (!strcmp(id, "test.guard")) return enable_guard;
+    if (!strcmp(id, "test.optional")) return enable_optional;
     return 0;
 }
 static uint32_t a_bytes(void) { return unstable_size ? ++size_calls : 4; }
@@ -40,6 +41,17 @@ static void a_read(const uint8_t *p, uint32_t len) {
 }
 static void b_read(const uint8_t *p, uint32_t len) {
     PstR r; pst_r_init(&r, p, len); assert(pst_r_u32(&r, &b_value)); ++b_reads;
+}
+static uint32_t optional_bytes(void) { return b_value ? 4 : 0; }
+static void optional_read(const uint8_t *p, uint32_t len) {
+    if (!len) b_value = 0;
+    else b_read(p, len);
+}
+static int optional_legacy_validate(const uint8_t *p, uint32_t len) {
+    return p && len == 4 && p[0] != 0xff;
+}
+static void optional_legacy_read(const uint8_t *p, uint32_t len) {
+    (void)p; assert(len == 4); b_value = 0; ++legacy_reads;
 }
 static int a_ready(void) { return ready_a; }
 static int guard_ready(void) { return ready_guard; }
@@ -169,6 +181,40 @@ int main(void) {
     old_guard[16]=1;enable_a=1;
     assert(!psx_mod_snapshot_validate(old_guard,sizeof old_guard));
     assert(!psx_mod_snapshot_layout_cookie_matches(old_cookie));
+    const PSXModSnapshotProvider optional = {
+        2, optional_bytes, b_write, b_validate, optional_read, NULL,
+    };
+    assert(psx_mod_register_optional_snapshot_provider_legacy(
+        "test.optional", &optional, 1, optional_legacy_validate, optional_legacy_read));
+    enable_a = enable_b = 0;
+    enable_optional = 1;
+    b_value = 0;
+    saved = capture(&len);
+    assert(!saved && !len && !psx_mod_snapshot_layout_cookie());
+    b_value = 71;
+    saved = capture(&len);
+    assert(saved && len && !psx_mod_snapshot_layout_cookie());
+    psx_mod_snapshot_read(NULL, 0);
+    assert(b_value == 0);
+    assert(psx_mod_snapshot_validate(saved, len));
+    psx_mod_snapshot_read(saved, len);
+    assert(b_value == 71);
+    /* A prior mutable schema is accepted and migrated without rejecting the
+     * containing savestate; its legacy reader intentionally clears motion. */
+    put_u32(saved + 16, 1);
+    b_value = 123;
+    assert(psx_mod_snapshot_validate(saved, len));
+    psx_mod_snapshot_read(saved, len);
+    assert(!b_value && legacy_reads == 1);
+    put_u32(saved + 16, 3);
+    assert(!psx_mod_snapshot_validate(saved, len));
+    put_u32(saved + 16, 1);
+    saved[len - 4] = 0xff;
+    assert(!psx_mod_snapshot_validate(saved, len));
+    saved[len - 4] = 71;
+    enable_optional = 0;
+    assert(!psx_mod_snapshot_validate(saved, len));
+    free(saved);
     puts("mod snapshot registry, framing, quiescence and observer checks passed");
     return 0;
 }

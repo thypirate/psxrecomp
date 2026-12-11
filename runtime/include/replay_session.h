@@ -71,7 +71,7 @@ int replay_session_owns_p1(void);
  * recording call after ordinary input sampling: this observes that input and
  * always returns 0, leaving all controllers under their ordinary owner. */
 int replay_session_boundary(uint16_t live_buttons, const uint8_t live_sticks[4],
-                            uint16_t *out_buttons, uint8_t out_sticks[4]);
+                            uint16_t *out_buttons, uint8_t out_sticks[4], int32_t mouse[2]);
 
 /* State digests (netplay_state_digest.h) recorded every
  * REPLAY_DIGEST_INTERVAL frames. CORE and EXT decide the result; AV (GPU and

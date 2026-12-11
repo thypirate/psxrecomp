@@ -44,6 +44,21 @@ typedef struct PSXModSnapshotProvider {
  * or '_', without a leading/trailing '.'. Registration cannot be replaced. */
 int psx_mod_register_snapshot_provider(const char *package_id,
                                       const PSXModSnapshotProvider *provider);
+/* An optional provider leaves the layout cookie unchanged. It may return
+ * zero bytes to omit default state. An active provider's read(NULL, 0)
+ * must restore that default whenever a loaded snapshot omits its payload. */
+int psx_mod_register_optional_snapshot_provider(const char *package_id,
+                                               const PSXModSnapshotProvider *provider);
+/* Optional mutable providers may accept one older wire schema. The legacy
+ * payload is validated before any state is restored, then passed to
+ * legacy_read, which must migrate it to the current in-memory state. The
+ * legacy schema is not written by new captures and does not affect the
+ * optional provider layout cookie. */
+int psx_mod_register_optional_snapshot_provider_legacy(
+    const char *package_id, const PSXModSnapshotProvider *provider,
+    uint32_t legacy_version,
+    int (*legacy_validate)(const uint8_t *, uint32_t),
+    void (*legacy_read)(const uint8_t *, uint32_t));
 /* A native-RAM-only mod can guard a live host stack without inventing host
  * state. New snapshots omit these guards, so enabling/disabling them does not
  * change the layout. An optional legacy schema/validator accepts and discards

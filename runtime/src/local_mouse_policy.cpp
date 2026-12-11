@@ -1,6 +1,7 @@
 #include "local_mouse_policy.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace psx {
 namespace { constexpr uint64_t StallNs = 250000000; }
@@ -24,6 +25,7 @@ void LocalMousePolicy::clear() {
     clock_ = event_clock_ = release_clock_ = 0;
     conflict_noticed_ = capture_failure_noticed_ = false;
     persistent_ = transitions_ = suspended_ = false;
+    relative_ = false;
 }
 bool LocalMousePolicy::persistent_capture(bool enabled) {
     if (!installed()) return false;
@@ -50,6 +52,7 @@ void LocalMousePolicy::reset() {
     event_valid_ = false;
     hold_blocked_ = hold_down_;
     hold_active_ = false;
+    relative_motion_[0] = relative_motion_[1] = 0;
     dispatch(PSX_MOD_MOUSE_RESET); // releases remain immediate even with bad time
 }
 MouseControl LocalMousePolicy::hold_control() const {
@@ -59,17 +62,19 @@ MouseControl LocalMousePolicy::hold_control() const {
 }
 bool LocalMousePolicy::allowed() const {
     return installed() && host_.live && host_.focused && host_.connected &&
-        host_.analog && !host_.native_right && !host_.start && policy_.eligible(host_.buttons);
+        (relative_ || (host_.analog && !host_.native_right)) &&
+        !host_.start && policy_.eligible(host_.buttons);
 }
 bool LocalMousePolicy::capture_allowed() const {
     return installed() && host_.live && host_.focused && host_.connected &&
-        host_.analog && !host_.native_right;
+        (relative_ || (host_.analog && !host_.native_right));
 }
 void LocalMousePolicy::suspend() {
     release_clock_ = clock_;
     event_valid_ = false;
     hold_blocked_ = hold_down_;
     hold_active_ = false;
+    relative_motion_[0] = relative_motion_[1] = 0;
     if (!suspended_) dispatch(PSX_MOD_MOUSE_RESET);
     suspended_ = true;
 }
@@ -208,10 +213,15 @@ void LocalMousePolicy::motion(uint64_t t, uint64_t now, double dx, double dy) {
     if (!std::isfinite(dx) || !std::isfinite(dy) ||
         std::abs(dx) > 1e9 || std::abs(dy) > 1e9) { reset(); return; }
     if (!valid_time(t, now) || (dx == 0.0 && dy == 0.0)) return;
-    dispatch(PSX_MOD_MOUSE_MOTION, t, dx, dy);
+    if (relative_) {
+        relative_motion_[0] += dx * 256.0;
+        relative_motion_[1] += dy * 256.0;
+    } else {
+        dispatch(PSX_MOD_MOUSE_MOTION, t, dx, dy);
+    }
 }
 void LocalMousePolicy::sample(uint64_t now, uint8_t& rx, uint8_t& ry) {
-    if (!captured_) return;
+    if (!captured_ || relative_) return;
     if (!allowed()) {
         if (transitions_ && persistent_ && capture_allowed()) suspend();
         else reset();
@@ -224,6 +234,16 @@ void LocalMousePolicy::sample(uint64_t now, uint8_t& rx, uint8_t& ry) {
         return;
     }
     if (out.override_right) { rx = uint8_t(out.rx); ry = uint8_t(out.ry); }
+}
+void LocalMousePolicy::take_relative(int32_t delta[2]) {
+    delta[0] = delta[1] = 0;
+    if (!relative_ || !captured_ || !allowed()) return;
+    for (unsigned axis = 0; axis < 2; ++axis) {
+        delta[axis] = static_cast<int32_t>(std::clamp(
+            relative_motion_[axis], double(std::numeric_limits<int32_t>::min()),
+            double(std::numeric_limits<int32_t>::max())));
+        relative_motion_[axis] -= delta[axis];
+    }
 }
 bool LocalMousePolicy::wheel(uint64_t t, uint64_t now, double dx, double dy) {
     if (!captured_ || !allowed() || !std::isfinite(dx) || !std::isfinite(dy) ||

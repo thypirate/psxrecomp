@@ -54,7 +54,8 @@ extern "C" void replay_frontend_configure(const ReplayFrontendConfig *c) {
     replay_session_set_verdict_path(c->verdict_path);
 }
 
-extern "C" int replay_frontend_prepare(uint16_t live, const uint8_t sticks[4], uint16_t *b, uint8_t out[4]) {
+extern "C" int replay_frontend_prepare(uint16_t live, const uint8_t sticks[4], uint16_t *b,
+                                        uint8_t out[4], int32_t mouse[2]) {
     if (!configured) return 0;
     ++frame;
     if (!play_path.empty()) {
@@ -85,15 +86,17 @@ extern "C" int replay_frontend_prepare(uint16_t live, const uint8_t sticks[4], u
         return 0;
     }
     if (state != REPLAY_LOADING && state != REPLAY_PLAYING) return 0;
-    return replay_session_boundary(live, sticks, b, out);
+    return replay_session_boundary(live, sticks, b, out, mouse);
 }
 
-extern "C" void replay_frontend_observe(uint16_t buttons, const uint8_t sticks[4]) {
+extern "C" void replay_frontend_observe(uint16_t buttons, const uint8_t sticks[4], const int32_t mouse[2]) {
     if (!configured) return;
     ReplayState state = replay_session_state();
     if (state == REPLAY_ARMING || state == REPLAY_RECORDING) {
         uint16_t unused; uint8_t axes[4];
-        replay_session_boundary(buttons, sticks, &unused, axes);
+        int32_t motion[2]{};
+        if (mouse) { motion[0] = mouse[0]; motion[1] = mouse[1]; }
+        replay_session_boundary(buttons, sticks, &unused, axes, motion);
         if (replay_session_state() == REPLAY_RECORDING && limit > 0 && ++recorded == limit)
             replay_session_stop_record();
     }

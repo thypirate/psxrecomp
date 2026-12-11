@@ -18,12 +18,17 @@ typedef struct SnapshotRegistration {
     char id[SNAPSHOT_MAX_ID + 1u];
     PSXModSnapshotProvider provider;
     int stateless_guard;
+    int optional;
+    uint32_t legacy_version;
+    int (*legacy_validate)(const uint8_t *, uint32_t);
+    void (*legacy_read)(const uint8_t *, uint32_t);
 } SnapshotRegistration;
 
 typedef struct SnapshotRecord {
     const SnapshotRegistration *registration;
     const uint8_t *data;
     uint32_t len;
+    int legacy_schema;
 } SnapshotRecord;
 
 static SnapshotRegistration s_registry[SNAPSHOT_MAX_PROVIDERS];
@@ -74,8 +79,7 @@ int psx_mod_register_snapshot_guard(const char *id, int (*ready)(void),
     return 1;
 }
 
-int psx_mod_register_snapshot_provider(const char *id,
-                                      const PSXModSnapshotProvider *provider) {
+static int register_provider(const char *id, const PSXModSnapshotProvider *provider, int optional) {
     uint32_t len, at = 0;
     if (!valid_id(id, &len) || !provider || !provider->version ||
         !provider->bytes || !provider->write || !provider->validate ||
@@ -88,7 +92,29 @@ int psx_mod_register_snapshot_provider(const char *id,
     memcpy(s_registry[at].id, id, len + 1u);
     s_registry[at].provider = *provider;
     s_registry[at].stateless_guard = 0;
+    s_registry[at].optional = optional;
     ++s_registry_count;
+    return 1;
+}
+int psx_mod_register_snapshot_provider(const char *id, const PSXModSnapshotProvider *provider) {
+    return register_provider(id, provider, 0);
+}
+int psx_mod_register_optional_snapshot_provider(const char *id, const PSXModSnapshotProvider *provider) {
+    return register_provider(id, provider, 1);
+}
+int psx_mod_register_optional_snapshot_provider_legacy(
+    const char *id, const PSXModSnapshotProvider *provider, uint32_t legacy_version,
+    int (*legacy_validate)(const uint8_t *, uint32_t),
+    void (*legacy_read)(const uint8_t *, uint32_t)) {
+    if (!legacy_version || legacy_version == (provider ? provider->version : 0) ||
+        !legacy_validate || !legacy_read || !register_provider(id, provider, 1))
+        return 0;
+    uint32_t at = 0;
+    while (at < s_registry_count && strcmp(s_registry[at].id, id) < 0) ++at;
+    if (at >= s_registry_count || strcmp(s_registry[at].id, id)) return 0;
+    s_registry[at].legacy_version = legacy_version;
+    s_registry[at].legacy_validate = legacy_validate;
+    s_registry[at].legacy_read = legacy_read;
     return 1;
 }
 
@@ -123,7 +149,8 @@ static uint32_t active_registrations(const SnapshotRegistration **active) {
     uint32_t count = 0;
     for (uint32_t i = 0; i < s_registry_count; ++i) {
         if (!s_registry[i].stateless_guard &&
-            mod_runtime_snapshot_package_active(s_registry[i].id)) {
+            mod_runtime_snapshot_package_active(s_registry[i].id) &&
+            (!s_registry[i].optional || (active && s_registry[i].provider.bytes()))) {
             if (active) active[count] = &s_registry[i];
             ++count;
         }
@@ -143,6 +170,7 @@ static uint32_t layout_cookie(uint32_t legacy_mask) {
     uint32_t hash = 2166136261u, count = 0, legacy_bit = 0;
     for (uint32_t i = 0; i < s_registry_count; ++i) {
         const SnapshotRegistration *entry = &s_registry[i];
+        if (entry->optional) continue;
         if (entry->stateless_guard) {
             if (!entry->provider.version) continue;
             if (!(legacy_mask & (1u << legacy_bit++))) continue;
@@ -189,18 +217,23 @@ static int parse_records(const uint8_t *data, uint32_t len,
         for (uint32_t j = 0; j < s_registry_count; ++j)
             if (strlen(s_registry[j].id) == id_len &&
                 !memcmp(r.p, s_registry[j].id, id_len)) { entry = &s_registry[j]; break; }
-        if (!entry || !entry->provider.version || schema != entry->provider.version ||
+        const int legacy_schema = entry && schema == entry->legacy_version &&
+                                  entry->legacy_version != 0;
+        if (!entry || !entry->provider.version ||
+            (schema != entry->provider.version && !legacy_schema) ||
             (previous && strcmp(previous->id, entry->id) >= 0)) return 0;
         previous = entry;
         if (!entry->stateless_guard) {
             if (!mod_runtime_snapshot_package_active(entry->id)) return 0;
-            ++required_seen;
+            if (entry->optional && !payload_len) return 0;
+            if (!entry->optional) ++required_seen;
         }
         r.p += id_len;
         if ((size_t)(r.end - r.p) < payload_len) return 0;
         records[i].registration = entry;
         records[i].data = r.p;
         records[i].len = payload_len;
+        records[i].legacy_schema = legacy_schema;
         r.p += payload_len;
     }
     if (r.p != r.end || required_seen != active_count) return 0;
@@ -213,7 +246,9 @@ int psx_mod_snapshot_validate(const uint8_t *data, uint32_t len) {
     uint32_t count = 0;
     if (!parse_records(data, len, records, &count)) return 0;
     for (uint32_t i = 0; i < count; ++i)
-        if (!records[i].registration->provider.validate(records[i].data, records[i].len))
+        if (!(records[i].legacy_schema ? records[i].registration->legacy_validate
+                                      : records[i].registration->provider.validate)
+                 (records[i].data, records[i].len))
             return 0;
     return 1;
 }
@@ -221,12 +256,23 @@ int psx_mod_snapshot_validate(const uint8_t *data, uint32_t len) {
 void psx_mod_snapshot_read(const uint8_t *data, uint32_t len) {
     SnapshotRecord records[SNAPSHOT_MAX_PROVIDERS];
     uint32_t count = 0;
-    const int parsed = parse_records(data, len, records, &count);
+    const int parsed = data ? parse_records(data, len, records, &count) : len == 0;
     assert(parsed); /* Caller prevalidated this unchanged buffer and plan. */
     if (!parsed) return;
     for (uint32_t i = 0; i < count; ++i)
-        if (!records[i].registration->stateless_guard)
-            records[i].registration->provider.read(records[i].data, records[i].len);
+        if (!records[i].registration->stateless_guard) {
+            if (records[i].legacy_schema)
+                records[i].registration->legacy_read(records[i].data, records[i].len);
+            else
+                records[i].registration->provider.read(records[i].data, records[i].len);
+        }
+    for (uint32_t i = 0; i < s_registry_count; ++i) {
+        const SnapshotRegistration *entry = &s_registry[i];
+        if (!entry->optional || !mod_runtime_snapshot_package_active(entry->id)) continue;
+        uint32_t j = 0;
+        while (j < count && records[j].registration != entry) ++j;
+        if (j == count) entry->provider.read(NULL, 0);
+    }
 }
 
 int psx_mod_snapshot_capture(uint8_t **out_data, uint32_t *out_len) {

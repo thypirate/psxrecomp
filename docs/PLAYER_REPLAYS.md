@@ -10,7 +10,14 @@ This is separate from **Input Recording**, where a title provides that control.
 Input Recording collects support-session diagnostics; Playable Replays makes a
 file that the game can play back.
 
-The format records Player 1's buttons and DualShock sticks. A connected,
+The version 3 format has the `PSXRTI3\0` magic and 12-byte input records. It
+records Player 1's buttons and DualShock sticks. If a recording contains
+relative mouse motion, the writer uses version 4 (`PSXRTI4\0`) with 20-byte
+records: the same 12-byte pad record followed by signed little-endian 32-bit
+mouse X and Y deltas in 1/256 logical-pixel units. A recording with no mouse
+motion remains version 3. The reader continues to accept version 3 files.
+
+A connected,
 neutral Player 2 pad is allowed. Player 2 activity, host controller mode/layout
 changes, special peripherals, or restoring a state/rewinding stop the recording
 with a message. The completed prefix remains playable; a recording with no

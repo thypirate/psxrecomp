@@ -18275,6 +18275,11 @@ int debug_server_get_axis_override(unsigned char st[4])
     return 1;
 }
 
+void debug_server_get_mouse_override(int32_t delta[2])
+{
+    input_schedule_mouse(delta);
+}
+
 int debug_server_get_host_pad(uint16_t *buttons, uint8_t st[4], uint8_t *lt,
                               uint8_t *rt)
 {

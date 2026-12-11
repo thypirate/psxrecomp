@@ -19,9 +19,10 @@ void replay_frontend_shutdown(void);
 int replay_frontend_configured(void);
 void replay_frontend_configure(const ReplayFrontendConfig *config);
 uint64_t replay_frontend_frame(void);
-int replay_frontend_prepare(uint16_t live, const uint8_t sticks[4], uint16_t *buttons, uint8_t out_sticks[4]);
+int replay_frontend_prepare(uint16_t live, const uint8_t sticks[4], uint16_t *buttons,
+                            uint8_t out_sticks[4], int32_t mouse[2]);
 /* Actual SIO input, after all ordinary samplers, before guest execution. */
-void replay_frontend_observe(uint16_t buttons, const uint8_t sticks[4]);
+void replay_frontend_observe(uint16_t buttons, const uint8_t sticks[4], const int32_t mouse[2]);
 
 /* The visible, persisted host-only Mods choice. Plan reset disables the
  * request; the selected plugin activates it before cold-session configure. */

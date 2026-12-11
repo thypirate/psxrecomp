@@ -683,7 +683,7 @@ static void finish(void)
 }
 
 static int play_boundary(uint16_t live, const uint8_t live_sticks[4], uint16_t *out_buttons,
-                         uint8_t out_sticks[4])
+                         uint8_t out_sticks[4], int32_t mouse[2])
 {
     const ReplayStep *s;
     const char *why = NULL;
@@ -713,6 +713,7 @@ static int play_boundary(uint16_t live, const uint8_t live_sticks[4], uint16_t *
     out_sticks[1] = s->axes_ly_lx_ry_rx[0];
     out_sticks[2] = s->axes_ly_lx_ry_rx[3];
     out_sticks[3] = s->axes_ly_lx_ry_rx[2];
+    if (mouse) memcpy(mouse, s->mouse, sizeof s->mouse);
     s_play_frame++;
     if (--s_play_left == 0 && ++s_play_step < s_play_steps) s_play_left = s_steps[s_play_step].frames;
     return 1;
@@ -1022,9 +1023,9 @@ static int recording_input_supported(void)
 
 /* At boundary s_frames, record the word P1 gets after checking that recording
  * can continue. A stop at this boundary retains its exact checkpoint. */
-static void record_boundary(uint16_t b, const uint8_t sticks[4])
+static void record_boundary(uint16_t b, const uint8_t sticks[4], const int32_t mouse[2])
 {
-    ReplayWord w;
+    ReplayWord w = {0};
     int new_step;
     /* Standalone hosts/tests may combine the pre-sample and observation call
      * at one boundary. main prepares before the real sampler mutates SIO. */
@@ -1040,8 +1041,10 @@ static void record_boundary(uint16_t b, const uint8_t sticks[4])
     /* File order LY,LX,RY,RX; host order LX,LY,RX,RY. */
     w.axes_ly_lx_ry_rx[0] = sticks[1]; w.axes_ly_lx_ry_rx[1] = sticks[0];
     w.axes_ly_lx_ry_rx[2] = sticks[3]; w.axes_ly_lx_ry_rx[3] = sticks[2];
+    if (mouse) memcpy(w.mouse, mouse, sizeof w.mouse);
     new_step = !s_frames || s_words[s_frames - 1].buttons != w.buttons ||
-               memcmp(s_words[s_frames - 1].axes_ly_lx_ry_rx, w.axes_ly_lx_ry_rx, 4);
+               memcmp(s_words[s_frames - 1].axes_ly_lx_ry_rx, w.axes_ly_lx_ry_rx, 4) ||
+               memcmp(s_words[s_frames - 1].mouse, w.mouse, sizeof w.mouse);
     if (s_frames == REPLAY_FILE_MAX_FRAMES || (new_step && s_rec_steps == REPLAY_FILE_MAX_STEPS)) {
         replay_host_osd("Replay stopped: length limit reached", 2200);
         replay_session_checkpoint_at_boundary();
@@ -1105,7 +1108,7 @@ void replay_session_prepare_record_boundary(void)
 }
 
 int replay_session_boundary(uint16_t live, const uint8_t live_sticks[4], uint16_t *out_buttons,
-                            uint8_t out_sticks[4])
+                            uint8_t out_sticks[4], int32_t mouse[2])
 {
     switch (s_state) {
     case REPLAY_IDLE:
@@ -1115,7 +1118,7 @@ int replay_session_boundary(uint16_t live, const uint8_t live_sticks[4], uint16_
         /* Boundary 0 records its input. */
         /* fall through */
     case REPLAY_RECORDING:
-        record_boundary(live, live_sticks);
+        record_boundary(live, live_sticks, mouse);
         if (s_state != REPLAY_RECORDING) return 0;
         /* Recording observes the ordinary sampler; it never owns input. */
         return 0;
@@ -1127,10 +1130,10 @@ int replay_session_boundary(uint16_t live, const uint8_t live_sticks[4], uint16_
             return 0;
         }
         s_state = REPLAY_PLAYING;
-        return play_boundary(live, live_sticks, out_buttons, out_sticks);
+        return play_boundary(live, live_sticks, out_buttons, out_sticks, mouse);
     }
     case REPLAY_PLAYING:
-        return play_boundary(live, live_sticks, out_buttons, out_sticks);
+        return play_boundary(live, live_sticks, out_buttons, out_sticks, mouse);
     }
     return 0;
 }

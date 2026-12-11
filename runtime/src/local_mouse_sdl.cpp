@@ -7,6 +7,7 @@
 namespace {
 SDL_Window* window_ = nullptr;
 psx::LocalMouseHost host_;
+PSXModRelativeMouseInput receive_relative_;
 
 uint64_t now_ns() {
 #if defined(PSX_SDL3)
@@ -100,7 +101,30 @@ extern "C" int psx_mod_set_local_mouse_persistent_capture(int enabled) {
 extern "C" int psx_mod_set_local_mouse_capture_across_transitions(int enabled) {
     return (enabled == 0 || enabled == 1) && state().capture_across_transitions(enabled != 0);
 }
-void psx_local_mouse_clear() { state().clear(); host_ = {}; window_ = nullptr; }
+extern "C" int psx_mod_set_local_mouse_relative_input(PSXModRelativeMouseInput receive) {
+    if (!state().installed() || !receive || receive_relative_) return 0;
+    receive_relative_ = receive;
+    state().set_relative_input();
+    return 1;
+}
+void psx_local_mouse_clear() {
+    state().clear();
+    host_ = {};
+    window_ = nullptr;
+    receive_relative_ = nullptr;
+}
+void psx_local_mouse_take_relative(bool connected, uint16_t buttons, int32_t delta[2]) {
+    delta[0] = delta[1] = 0;
+    if (!receive_relative_) return;
+    host_.connected = connected;
+    host_.buttons = buttons;
+    host_.start = (buttons & 0x0008) == 0;
+    update(now_ns());
+    state().take_relative(delta);
+}
+void psx_local_mouse_deliver_relative(const int32_t delta[2], uint16_t buttons) {
+    if (receive_relative_) receive_relative_(delta[0], delta[1], buttons);
+}
 bool psx_local_mouse_installed() { return state().installed(); }
 void psx_local_mouse_reset() {
     state().reset();

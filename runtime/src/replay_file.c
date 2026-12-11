@@ -1,5 +1,6 @@
 /* Player replay file reader and writer. See replay_file.h. */
 #include "replay_file.h"
+#define REPLAY_MOUSE_RECORD_BYTES (REPLAY_FILE_RECORD_BYTES + 8u)
 #include <stdlib.h>
 #include <string.h>
 
@@ -74,11 +75,15 @@ const char *replay_file_read(FILE *f, ReplayFileInfo *info, ReplayStep *steps, u
     if (!f || !info || !steps || (start = ftell(f)) < 0) return "unseekable replay";
     if (!(s = (ReplayFileInfo *)calloc(1, sizeof *s))) return "out of memory";
     if (fread(h, 1, sizeof h, f) != sizeof h) { free(s); return "short header"; }
-    if (memcmp(h, "PSXRTI3\0", 8) || replay_file_le32(h + 8) != 3) { free(s); return "not a replay file"; }
+    const int mouse = !memcmp(h, "PSXRTI4\0", 8) && replay_file_le32(h + 8) == 4;
+    if (!mouse && (memcmp(h, "PSXRTI3\0", 8) || replay_file_le32(h + 8) != 3)) {
+        free(s);
+        return "not a replay file";
+    }
     record_size = replay_file_le32(h + 12);
     s->frames = replay_file_le32(h + 16);
     ext = replay_file_le32(h + 24);
-    if (record_size != REPLAY_FILE_RECORD_BYTES) error = "record size";
+    if (record_size != (mouse ? REPLAY_MOUSE_RECORD_BYTES : REPLAY_FILE_RECORD_BYTES)) error = "record size";
     else if (!s->frames || s->frames > REPLAY_FILE_MAX_FRAMES) error = "frame count";
     else if (replay_file_le32(h + 20)) error = "flags";
     else if (ext % 4 || ext > REPLAY_FILE_MAX_EXT) error = "extension size";
@@ -242,14 +247,16 @@ const char *replay_file_read(FILE *f, ReplayFileInfo *info, ReplayStep *steps, u
     if (!error && (!checkpoints || last_checkpoint != s->frames)) error = "replay END checkpoint missing";
     /* The records: runs of identical words. */
     for (uint32_t i = 0; !error && i < s->frames; ++i) {
-        unsigned char r[REPLAY_FILE_RECORD_BYTES];
+        unsigned char r[REPLAY_MOUSE_RECORD_BYTES];
         ReplayStep *prev = s->steps ? &steps[s->steps - 1] : NULL;
         uint16_t buttons;
-        if (fread(r, 1, sizeof r, f) != sizeof r) { error = "short record"; break; }
+        if (fread(r, 1, record_size, f) != record_size) { error = "short record"; break; }
         if (replay_file_le32(r) != i + 1 || r[10] > 1 || r[11]) { error = "record sequence/button/reserved"; break; }
         buttons = (uint16_t)(r[4] | (r[5] << 8));
+        const int32_t dx = mouse ? (int32_t)replay_file_le32(r + 12) : 0;
+        const int32_t dy = mouse ? (int32_t)replay_file_le32(r + 16) : 0;
         if (prev && prev->buttons == buttons && !memcmp(prev->axes_ly_lx_ry_rx, r + 6, 4) &&
-            prev->analog_button == r[10]) {
+            prev->analog_button == r[10] && prev->mouse[0] == dx && prev->mouse[1] == dy) {
             ++prev->frames;
             continue;
         }
@@ -257,7 +264,9 @@ const char *replay_file_read(FILE *f, ReplayFileInfo *info, ReplayStep *steps, u
         steps[s->steps].frames = 1;
         steps[s->steps].buttons = buttons;
         memcpy(steps[s->steps].axes_ly_lx_ry_rx, r + 6, 4);
-        steps[s->steps++].analog_button = r[10];
+        steps[s->steps].analog_button = r[10];
+        steps[s->steps].mouse[0] = dx;
+        steps[s->steps++].mouse[1] = dy;
     }
     if (!error && (fgetc(f) != EOF || ferror(f))) error = "trailing bytes or read error";
     if (!error) *info = *s;
@@ -346,9 +355,13 @@ const char *replay_file_write(FILE *f, const ReplayFileOut *o)
     ext += entry_bytes(8) + entry_bytes(REPLAY_FILE_CHECKPOINT_BYTES);
     if (ext > REPLAY_FILE_MAX_EXT) return "extension size";
 
-    memcpy(h, "PSXRTI3\0", 8);
-    put32(h + 8, 3);
-    put32(h + 12, REPLAY_FILE_RECORD_BYTES);
+    int mouse = 0;
+    for (uint32_t i = 0; i < o->frames && !mouse; ++i)
+        mouse = o->words[i].mouse[0] || o->words[i].mouse[1];
+    const uint32_t record_size = mouse ? REPLAY_MOUSE_RECORD_BYTES : REPLAY_FILE_RECORD_BYTES;
+    memcpy(h, mouse ? "PSXRTI4\0" : "PSXRTI3\0", 8);
+    put32(h + 8, mouse ? 4 : 3);
+    put32(h + 12, record_size);
     put32(h + 16, o->frames);
     put32(h + 20, 0);
     put32(h + 24, (uint32_t)ext);
@@ -417,13 +430,17 @@ const char *replay_file_write(FILE *f, const ReplayFileOut *o)
     free(cp);
     if (!ok) return "write checkpoint";
     for (uint32_t i = 0; i < o->frames; ++i) {
-        unsigned char r[REPLAY_FILE_RECORD_BYTES];
+        unsigned char r[REPLAY_MOUSE_RECORD_BYTES];
         put32(r, i + 1);
         r[4] = (unsigned char)o->words[i].buttons;
         r[5] = (unsigned char)(o->words[i].buttons >> 8);
         memcpy(r + 6, o->words[i].axes_ly_lx_ry_rx, 4);
         r[10] = r[11] = 0;
-        if (fwrite(r, 1, sizeof r, f) != sizeof r) return "write record";
+        if (mouse) {
+            put32(r + 12, (uint32_t)o->words[i].mouse[0]);
+            put32(r + 16, (uint32_t)o->words[i].mouse[1]);
+        }
+        if (fwrite(r, 1, record_size, f) != record_size) return "write record";
     }
     return ferror(f) ? "write error" : NULL;
 }

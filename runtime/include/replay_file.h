@@ -16,6 +16,9 @@
  *   records  frame_count records: u32 one-based frame, u16 active-low
  *            buttons, u8 LY,LX,RY,RX, u8 analog button (0/1), u8 0
  * The file size must equal 28 + ext_bytes + frame_count * 12.
+ * Files with relative mouse motion use "PSXRTI4\0", version 4, and 20-byte
+ * records. Two signed little-endian 32-bit deltas (in 1/256 logical pixels)
+ * follow each pad record. Files without motion retain the version 3 layout.
  *
  * Tag bit 31 marks an entry that does not change playback; a reader skips an
  * unknown one. Any other unknown tag is refused, as is an unknown identity or
@@ -140,12 +143,14 @@ typedef struct {
     uint16_t buttons;
     uint8_t axes_ly_lx_ry_rx[4];
     uint8_t analog_button;
+    int32_t mouse[2];
 } ReplayStep;
 
 /* One record as written: active-low buttons and axes LY,LX,RY,RX. */
 typedef struct {
     uint16_t buttons;
     uint8_t axes_ly_lx_ry_rx[4];
+    int32_t mouse[2];
 } ReplayWord;
 
 /* What replay_file_read found. Large entries are located, not loaded:

@@ -126,6 +126,7 @@ static void test_round_trip(void)
     o.code_set = "count=2\ndigest=00ff\nunit=gcc/a.dll\nunit=gcc/b.dll\n";
     size = write_buffer(&o, &buf);
     CHECK(size > 0);
+    CHECK(!memcmp(buf, "PSXRTI3\0", 8));
     error = read_buffer(buf, size);
     CHECK(error == NULL);
     if (!error) {
@@ -246,6 +247,34 @@ static void test_round_trip(void)
     remove("replay_file_test.psxrpl");
 }
 
+static void test_relative_records(void)
+{
+    const ReplayWord words[] = {
+        {0xfbff, {128, 128, 128, 128}, {INT32_MIN, INT32_MAX}},
+        {0xfbff, {128, 128, 128, 128}, {INT32_MIN, INT32_MAX}},
+        {0xfbff, {128, 128, 128, 128}, {-257, 513}},
+        {0xfbff, {128, 128, 128, 128}, {0, 0}},
+    };
+    const ReplayCheckpoint end = {.frame = 4};
+    ReplayIdentity id;
+    identity(&id);
+    const unsigned char cards = 0;
+    const ReplayFileOut out = {.id = &id, .words = words, .frames = 4,
+        .end = &end, .power_on = 1, .cards = &cards};
+    unsigned char *buf = NULL;
+    const size_t size = write_buffer(&out, &buf);
+    CHECK(size > 0);
+    if (!size) return;
+    CHECK(!memcmp(buf, "PSXRTI4\0", 8) && replay_file_le32(buf + 12) == 20);
+    CHECK(read_buffer(buf, size) == NULL && s_info.steps == 3);
+    CHECK(s_steps[0].frames == 2 && s_steps[0].mouse[0] == INT32_MIN &&
+          s_steps[0].mouse[1] == INT32_MAX);
+    CHECK(s_steps[1].mouse[0] == -257 && s_steps[1].mouse[1] == 513);
+    CHECK(s_steps[2].mouse[0] == 0 && s_steps[2].mouse[1] == 0);
+    CHECK(read_buffer(buf, size - 1) != NULL);
+    free(buf);
+}
+
 static void test_identity_check(void)
 {
     ReplayIdentity rec, player;
@@ -361,6 +390,7 @@ static void test_disc_digest(void)
 int main(void)
 {
     test_round_trip();
+    test_relative_records();
     test_identity_check();
     test_disc_digest();
     if (failures) {

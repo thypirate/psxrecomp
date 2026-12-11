@@ -9992,6 +9992,8 @@ static bool drain_host_events() {
 }
 
 static bool local_mouse_live(int override_word) {
+    if (replay_session_state() == REPLAY_LOADING || replay_session_state() == REPLAY_PLAYING)
+        return false;
     PadExtGate g{};
     g.injected_input = override_word >= 0;
     uint8_t axes[4];
@@ -10414,7 +10416,7 @@ extern "C" int replay_host_fast_forward(void) { return g_manual_turbo_latched; }
 extern "C" void replay_host_set_fast_forward(int enabled) { g_manual_turbo_latched = enabled; }
 extern "C" void replay_host_exit(int status, const char *origin) { replay_exit(status, origin); }
 
-static void replay_frame_boundary(int override) {
+static bool replay_frame_boundary(int override, int32_t mouse[2]) {
     if (!replay_frontend_configured()) {
         ReplayFrontendConfig c{};
         c.play_path = g_replay_cli_path ? g_replay_cli_path : std::getenv("PSX_REPLAY_FILE");
@@ -10438,16 +10440,18 @@ static void replay_frame_boundary(int override) {
     live = 0xFFFFu; std::memset(sticks, 0x80, sizeof sticks);
     if (replay_session_state() == REPLAY_LOADING || replay_session_state() == REPLAY_PLAYING)
         replay_live_p1(override, &live, sticks);
-    if (replay_frontend_prepare(live, sticks, &b, out)) {
+    if (replay_frontend_prepare(live, sticks, &b, out, mouse)) {
         g_replay_p1_buttons = b;
         std::memcpy(g_replay_p1_sticks, out, 4);
+        return true;
     }
+    return false;
 }
 
-static void replay_record_sampled_input(void) {
+static void replay_record_sampled_input(const int32_t mouse[2]) {
     uint8_t sticks[4];
     sio_get_pad_sticks(0, sticks);
-    replay_frontend_observe(sio_get_pad_buttons_slot(0), sticks);
+    replay_frontend_observe(sio_get_pad_buttons_slot(0), sticks, mouse);
 }
 
 static bool s_capture_load_pending;
@@ -10751,6 +10755,9 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     if (psx_netplay_active()) {
         psx_netplay_finish_frame();
     } else {
+        /* Relative mouse is deliberately offline-only. Netplay feeds the
+         * synchronized pad frame above; neither local mouse sampling nor the
+         * mod's relative-input callback runs during online/resimulated ticks. */
         /* Offline N-pad: enable multitap only once the game EXE is running.
          * Port comes from game.toml [controller] multitap_port (default Port 1;
          * BPE uses Port 2). Empty tap slots are OK — P1 may be the standalone
@@ -10772,7 +10779,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
          * frame's mod controller source sample (callback runs once). */
         mod_controller_source_begin_frame();
         s_replay_terminal_boundary = false;
-        if (!psx_selfcheck_input_locked()) replay_frame_boundary(override);
+        int32_t mouse[2]{};
+        const bool played = !psx_selfcheck_input_locked() && replay_frame_boundary(override, mouse);
         if (!psx_selfcheck_replay_input()) {
             if (g_headless)
                 sample_headless_pad_into_sio(override);
@@ -10781,7 +10789,17 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             apply_input_override_port2(override_p2);
             env_pad_hold_apply();
         }
-        if (!psx_selfcheck_input_locked()) replay_record_sampled_input();
+        if (!psx_selfcheck_input_locked()) {
+            const uint16_t buttons = sio_get_pad_buttons_slot(0);
+            if (!played && !capture_input_only && replay_session_state() != REPLAY_LOADING) {
+                if (override >= 0)
+                    debug_server_get_mouse_override(mouse);
+                else
+                    psx_local_mouse_take_relative(sio_get_pad_connected(0) != 0, buttons, mouse);
+            }
+            psx_local_mouse_deliver_relative(mouse, buttons);
+            replay_record_sampled_input(mouse);
+        }
         /* Offline vblank boundary: record/replay/compare (PSX_RB_SELFCHECK).
          * Defer opening a window while multitap arming is still pending —
          * the arm writes SIO once, host-latched, and would not replay. */

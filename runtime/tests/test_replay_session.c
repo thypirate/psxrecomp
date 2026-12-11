@@ -264,7 +264,7 @@ static uint32_t run(uint16_t live, int *fed_ok)
     for (int guard = 0; guard < 1000 && replay_session_state() != REPLAY_IDLE; ++guard) {
         uint16_t b = 0;
         uint8_t s[4] = {0, 0, 0, 0};
-        if (replay_session_boundary(guard > 5 ? live : 0xFFFFu, centre, &b, s)) {
+        if (replay_session_boundary(guard > 5 ? live : 0xFFFFu, centre, &b, s, NULL)) {
             if (b != word_at(fed) || s[0] != 0x20 || s[1] != 0x10 || s[2] != 0x40 || s[3] != 0x30) *fed_ok = 0;
             ++fed;
         }
@@ -283,7 +283,7 @@ static uint32_t record(uint32_t frames, int by_shutdown)
         const uint8_t sticks[4] = {(uint8_t)i, 0x80, 0x81, 0x82};
         uint16_t b = 0;
         uint8_t s[4];
-        CHECK(replay_session_boundary(rec_word(i), sticks, &b, s) == 0);
+        CHECK(replay_session_boundary(rec_word(i), sticks, &b, s, NULL) == 0);
         if (replay_session_state() == REPLAY_RECORDING) ++delivered;
         CHECK(!replay_session_owns_p1());
     }
@@ -296,7 +296,7 @@ static uint32_t record(uint32_t frames, int by_shutdown)
         uint8_t s[4];
         replay_session_stop_record();
         CHECK(replay_session_state() == REPLAY_RECORDING);
-        CHECK(replay_session_boundary(0xFFFFu, centre, &b, s) == 0);
+        CHECK(replay_session_boundary(0xFFFFu, centre, &b, s, NULL) == 0);
     }
     CHECK(replay_session_state() == REPLAY_IDLE && !replay_session_owns_p1());
     return delivered;
@@ -312,7 +312,7 @@ static int play_back(const char *path, uint32_t frames)
     for (int guard = 0; guard < 1000 && replay_session_state() != REPLAY_IDLE; ++guard) {
         uint16_t b = 0;
         uint8_t s[4];
-        if (replay_session_boundary(0xFFFFu, centre, &b, s)) {
+        if (replay_session_boundary(0xFFFFu, centre, &b, s, NULL)) {
             if (b != rec_word(fed) || s[0] != (uint8_t)fed || s[1] != 0x80 || s[2] != 0x81 || s[3] != 0x82) ok = 0;
             ++fed;
         }
@@ -351,7 +351,7 @@ int main(void)
     CHECK(s_settings_in == 1 && !strcmp(s_settings, "cd_speed=2\n"));
     CHECK(s_cards_in == 1 && s_cards_mask == 2u && s_card2_first == 0x3C);
     CHECK(!replay_session_owns_p1());
-    CHECK(replay_session_boundary(0xFFFFu, centre, &b, s) == 0); /* load pending */
+    CHECK(replay_session_boundary(0xFFFFu, centre, &b, s, NULL) == 0); /* load pending */
     s_load_result = 1;
     CHECK(run(0xFFFFu, &ok) == FRAMES && ok);
     CHECK(replay_session_last_result() == REPLAY_RESULT_IN_SYNC);
@@ -421,7 +421,7 @@ int main(void)
     write_replay(0, s_digest);
     s_load_result = -1;
     CHECK(replay_session_play_file(REPLAY) == 1);
-    CHECK(replay_session_boundary(0xFFFFu, centre, &b, s) == 0);
+    CHECK(replay_session_boundary(0xFFFFu, centre, &b, s, NULL) == 0);
     CHECK(replay_session_last_result() == REPLAY_RESULT_FAILED && replay_session_state() == REPLAY_IDLE);
 
     reset_host();
@@ -469,7 +469,7 @@ int main(void)
     CHECK(replay_session_state() == REPLAY_ARMING && s_anchor_requests == 1);
     CHECK(frozen() == 0);
     CHECK(replay_session_record_to(REPLAY) == 0); /* one at a time */
-    CHECK(replay_session_boundary(0xFFFFu, centre, &b, s) == 0); /* anchor pending */
+    CHECK(replay_session_boundary(0xFFFFu, centre, &b, s, NULL) == 0); /* anchor pending */
     s_anchor_take = 1;
     CHECK(record(75, 0) == 75);
     CHECK(s_cards_in == 0 && s_cards_out == 0); /* recording never isolates ordinary native saves */
@@ -529,7 +529,7 @@ int main(void)
         if (i == 25) { s_watch('I', "gcc/x/d.dll"); s_watch('I', "gcc/x/e.dll"); }
         if (i == 30) s_watch('R', NULL);   /* a rescan that indexed nothing */
         if (i == 39) replay_session_checkpoint_at_boundary();
-        replay_session_boundary(rec_word(i), sticks, &b, s);
+        replay_session_boundary(rec_word(i), sticks, &b, s, NULL);
     }
     replay_session_shutdown();
     CHECK(!s_watch);
@@ -559,7 +559,7 @@ int main(void)
         CHECK(!strcmp(s_code_trace, "a:gcc/x/b.dll;p:gcc/x/b.dll;a:gcc/x/a.dll;p:gcc/x/a.dll;"));
         s_code_trace[0] = 0;
         for (int guard = 0; guard < 100 && replay_session_state() != REPLAY_IDLE; ++guard) {
-            const int ok = replay_session_boundary(0xFFFFu, centre4, &b, s);
+            const int ok = replay_session_boundary(0xFFFFu, centre4, &b, s, NULL);
             if (fed == 10 && !seen10) {
                 CHECK(!strcmp(s_code_trace, "a:gcc/x/c.dll;l:gcc/x/c.dll;"));
                 seen10 = 1;
@@ -594,7 +594,7 @@ int main(void)
         const uint8_t centre4[4] = {0x80, 0x80, 0x80, 0x80};
         CHECK(replay_session_play_file(REPLAY) == 1);
         for (int guard = 0; guard < 100 && replay_session_state() != REPLAY_IDLE; ++guard)
-            replay_session_boundary(0xFFFFu, centre4, &b, s);
+            replay_session_boundary(0xFFFFu, centre4, &b, s, NULL);
         CHECK(replay_session_last_result() == REPLAY_RESULT_FAILED && !s_admitting && s_captures == 2);
         CHECK(verdict_has("unavailable after local compilation") && verdict_has("\"frames_played\": 10"));
         CHECK(verdict_has("\"code_units_missing_at_start\": 0"));
@@ -613,7 +613,7 @@ int main(void)
     s_anchor_take = 1;
     CHECK(replay_session_record_to(REPLAY));
     for (uint32_t i = 0; i < 3; ++i)
-        replay_session_boundary(rec_word(i), centre, &b, s);
+        replay_session_boundary(rec_word(i), centre, &b, s, NULL);
     s_watch('C', NULL);
     s_watch('L', "gcc/x/from-before-anchor.dll");
     replay_session_checkpoint_at_boundary();
@@ -696,7 +696,7 @@ int main(void)
     s_can_record = 1;
     s_anchor_take = -1;
     CHECK(replay_session_record_to(REPLAY) == 1);
-    CHECK(replay_session_boundary(0xFFFFu, centre, &b, s) == 0 && replay_session_state() == REPLAY_IDLE);
+    CHECK(replay_session_boundary(0xFFFFu, centre, &b, s, NULL) == 0 && replay_session_state() == REPLAY_IDLE);
     s_anchor_take = 1;
     CHECK(replay_session_record_to(REPLAY) == 1);
     replay_session_shutdown(); /* armed, nothing recorded: no file */
@@ -726,10 +726,10 @@ int main(void)
         CHECK(replay_session_record_power_on(REPLAY));
         for (uint32_t i = 0; i < 4; ++i) {
             const uint8_t axes[4] = {(uint8_t)i, 0x80, 0x81, 0x82};
-            CHECK(replay_session_boundary(rec_word(i), axes, &b, s) == 0);
+            CHECK(replay_session_boundary(rec_word(i), axes, &b, s, NULL) == 0);
         }
         if (changed_profile) ++s_input_profile; else s_input_supported = 0;
-        CHECK(replay_session_boundary(0xFFFFu, centre, &b, s) == 0);
+        CHECK(replay_session_boundary(0xFFFFu, centre, &b, s, NULL) == 0);
         CHECK(replay_session_state() == REPLAY_IDLE);
         s_input_supported = 1;
         CHECK(play_back(REPLAY, 4));
@@ -740,7 +740,7 @@ int main(void)
     reset_host(); remove(REPLAY); s_at_power_on = 1;
     CHECK(replay_session_record_power_on(REPLAY));
     s_input_supported = 0;
-    CHECK(replay_session_boundary(0xFFFFu, centre, &b, s) == 0);
+    CHECK(replay_session_boundary(0xFFFFu, centre, &b, s, NULL) == 0);
     CHECK(replay_session_state() == REPLAY_IDLE);
     { FILE *f = fopen(REPLAY, "rb"); CHECK(!f); if (f) fclose(f); }
     CHECK(strstr(s_osd, "recording stopped") != NULL && strstr(s_osd, "Player 2") != NULL);
@@ -754,7 +754,7 @@ int main(void)
     for (uint32_t i = 0; i < 74; ++i) {
         const uint8_t axes[4] = {(uint8_t)i, 0x80, 0x81, 0x82};
         if (i == 70) s_watch('L', "gcc/x/after-checkpoint.dll");
-        replay_session_boundary(rec_word(i), axes, &b, s);
+        replay_session_boundary(rec_word(i), axes, &b, s, NULL);
     }
     s_ram[12345] ^= 1;
     replay_session_on_state_restore();
@@ -770,39 +770,39 @@ int main(void)
         replay_frontend_reset(); replay_frontend_configure(&c);
         for (int i = 0; i < 3; ++i) {
             s_digest[0] = 1;
-            CHECK(replay_frontend_prepare(0xFFFFu, centre, &b, s) == 0);
+            CHECK(replay_frontend_prepare(0xFFFFu, centre, &b, s, NULL) == 0);
             /* SIO input digest changes after sampling. The checkpoint must
              * still describe the completed pre-sample boundary. */
             s_digest[0] = 99;
-            replay_frontend_observe(0xFFFFu, centre);
+            replay_frontend_observe(0xFFFFu, centre, NULL);
         }
         CHECK(replay_frontend_frame() == 2 && replay_session_state() == REPLAY_RECORDING);
         replay_frontend_reset();
         { FILE *f = fopen(REPLAY, "rb"); CHECK(f); if (f) fclose(f); }
         s_digest[0] = 1;
         CHECK(replay_session_play_file(REPLAY));
-        for (int i = 0; i < 3; ++i) replay_session_boundary(0xFFFFu, centre, &b, s);
+        for (int i = 0; i < 3; ++i) replay_session_boundary(0xFFFFu, centre, &b, s, NULL);
         CHECK(replay_session_last_result() == REPLAY_RESULT_IN_SYNC && replay_session_digests_checked() == 1);
         remove(REPLAY);
         c.record_boot = 0;
         replay_frontend_configure(&c);
-        replay_frontend_prepare(0xFFFFu, centre, &b, s); replay_frontend_observe(0xFFFFu, centre);
+        replay_frontend_prepare(0xFFFFu, centre, &b, s, NULL); replay_frontend_observe(0xFFFFu, centre, NULL);
         CHECK(replay_frontend_frame() == 0 && replay_session_state() == REPLAY_IDLE);
         replay_frontend_reset(); c.record_boot = 1;
         replay_frontend_configure(&c);
-        replay_frontend_prepare(0xFFFFu, centre, &b, s); replay_frontend_observe(0xFFFFu, centre);
+        replay_frontend_prepare(0xFFFFu, centre, &b, s, NULL); replay_frontend_observe(0xFFFFu, centre, NULL);
         CHECK(replay_frontend_frame() == 0 && replay_session_state() == REPLAY_RECORDING);
         replay_frontend_shutdown();
-        replay_frontend_prepare(0xFFFFu, centre, &b, s); replay_frontend_observe(0xFFFFu, centre);
+        replay_frontend_prepare(0xFFFFu, centre, &b, s, NULL); replay_frontend_observe(0xFFFFu, centre, NULL);
         CHECK(replay_session_state() == REPLAY_IDLE);
         replay_frontend_reset();
         /* A first-sample refusal is an actual zero-frame completion, not a
          * stuck exit-at-end launch with no output. */
         c.exit_at_end = 1; s_exit = -1;
         replay_frontend_configure(&c);
-        replay_frontend_prepare(0xFFFFu, centre, &b, s);
+        replay_frontend_prepare(0xFFFFu, centre, &b, s, NULL);
         s_input_supported = 0;
-        replay_frontend_observe(0xFFFFu, centre);
+        replay_frontend_observe(0xFFFFu, centre, NULL);
         CHECK(s_exit == 5 && replay_session_state() == REPLAY_IDLE);
         replay_frontend_reset(); s_input_supported = 1;
         /* Explicit timed/anchored recording takes precedence over automatic
@@ -811,12 +811,12 @@ int main(void)
         s_anchor_take = 1;
         replay_frontend_configure(&c);
         for (int i = 0; i < 2; ++i) {
-            replay_frontend_prepare(0xFFFFu, centre, &b, s);
-            replay_frontend_observe(0xFFFFu, centre);
+            replay_frontend_prepare(0xFFFFu, centre, &b, s, NULL);
+            replay_frontend_observe(0xFFFFu, centre, NULL);
             CHECK(replay_session_state() == REPLAY_IDLE);
         }
-        replay_frontend_prepare(0xFFFFu, centre, &b, s);
-        replay_frontend_observe(0xFFFFu, centre);
+        replay_frontend_prepare(0xFFFFu, centre, &b, s, NULL);
+        replay_frontend_observe(0xFFFFu, centre, NULL);
         CHECK(replay_session_state() == REPLAY_RECORDING);
         replay_frontend_reset();
     }

@@ -32,6 +32,8 @@ public:
     void motion(uint64_t t, uint64_t now, double dx, double dy);
     bool wheel(uint64_t t, uint64_t now, double dx, double dy);
     void sample(uint64_t now, uint8_t& rx, uint8_t& ry);
+    void set_relative_input() { relative_ = true; }
+    void take_relative(int32_t delta[2]);
     bool captured() const { return captured_; }
     bool installed() const { return policy_.event != nullptr; }
     MouseControl hold_control() const;
@@ -52,5 +54,7 @@ private:
     bool conflict_noticed_ = false, capture_failure_noticed_ = false;
     bool persistent_ = false;
     bool transitions_ = false, suspended_ = false;
+    bool relative_ = false;
+    double relative_motion_[2]{};
 };
 } // namespace psx

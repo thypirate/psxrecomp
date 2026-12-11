@@ -325,6 +325,31 @@ int main() {
         game.update(now+5*Ms,host);CHECK(!game.captured());
         game.clear();
     }
+    {
+        psx::LocalMousePolicy relative({nullptr,capture,suppress,notice});
+        CHECK(relative.install(&callbacks));
+        relative.set_relative_input();
+        CHECK(relative.persistent_capture(true));
+        auto digital = host;
+        digital.analog = false;
+        digital.native_right = true;
+        const uint64_t now = 22000 * Ms;
+        relative.update(now, digital);
+        CHECK(relative.control(now, now, psx::MouseControl::Left, true, false));
+        relative.motion(now + Ms, now + Ms, 480.5, -12.25);
+        uint8_t rx = 255, ry = 1;
+        relative.sample(now + Ms, rx, ry);
+        CHECK(rx == 255 && ry == 1);
+        int32_t delta[2];
+        relative.take_relative(delta);
+        CHECK(delta[0] == 123008 && delta[1] == -3136);
+        relative.take_relative(delta);
+        CHECK(delta[0] == 0 && delta[1] == 0);
+        relative.motion(now + 2 * Ms, now + 2 * Ms, 2, 1);
+        CHECK(relative.control(now + 3 * Ms, now + 3 * Ms, psx::MouseControl::Escape, true, false));
+        relative.take_relative(delta);
+        CHECK(!relative.captured() && delta[0] == 0 && delta[1] == 0);
+    }
     policy.reset();host.hold_conflict=false;capture_ok=false;CHECK(acquire());CHECK(!policy.captured());
     const unsigned failure_notices=notices;CHECK(acquire());CHECK(notices==failure_notices);
     policy.clear(); CHECK(!policy.installed() && !policy.captured());

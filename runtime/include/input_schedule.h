@@ -11,6 +11,9 @@
  *                               buttons= active-low pad word, hex (0xBFFF = Cross)
  *                               hold   = frames to hold (default 2)
  *                               axes   = four bytes (decimal or 0x hex; 128 is center)
+ *                               optional 'mouse <dx> <dy>' after hold or axes
+ *                               supplies signed deltas in 1/256 logical pixels
+ *                               per frame, repeated for the hold duration.
  *                               '#' starts a comment
  *
  * The anchor is the first PSX_CYC_WATCH hit (e.g. PSX_CYC_WATCH=0x800FB368 for a
@@ -38,6 +41,7 @@ typedef struct {
     uint16_t buttons;
     uint8_t axes[4];
     int has_axes;
+    int32_t mouse[2];
 } InputScheduleStep;
 
 static InputScheduleStep s_isched[INPUT_SCHEDULE_MAX];
@@ -49,19 +53,35 @@ static uint32_t s_isched_analog_applied = 0;
 static const InputScheduleStep *s_isched_active;
 static char     s_isched_error[96] = "";  /* why loading stopped early; "" = no error */
 
-static int input_schedule_parse_axes(char *p, uint8_t axes[4])
+static char *input_schedule_parse_axes(char *p, uint8_t axes[4])
 {
     p += strspn(p, " \t\r\n");
-    if (*p == '#' || !*p) return 0;
     for (int i = 0; i < 4; ++i) {
         char *end;
         const int base = p[0] == '0' && (p[1] == 'x' || p[1] == 'X') ? 16 : 10;
         const unsigned long byte = strtoul(p, &end, base);
-        if (end == p || byte > 255 || *p == '-') return -1;
+        if (end == p || byte > 255 || *p == '-') return NULL;
         axes[i] = (uint8_t)byte;
         p = end + strspn(end, " \t\r\n");
-        if (i < 3 && p == end) return -1;
+        if (i < 3 && p == end) return NULL;
     }
+    return p;
+}
+
+static int input_schedule_parse_mouse(char *p, int32_t delta[2])
+{
+    if (*p == '#' || !*p) return 0;
+    if (strncmp(p, "mouse", 5) || !strspn(p + 5, " \t")) return -1;
+    p += 5;
+    for (unsigned axis = 0; axis < 2; ++axis) {
+        char *end;
+        if (!strspn(p, " \t")) return -1;
+        const long long value = strtoll(p, &end, 10);
+        if (end == p || value < INT32_MIN || value > INT32_MAX) return -1;
+        delta[axis] = (int32_t)value;
+        p = end;
+    }
+    p += strspn(p, " \t\r\n");
     return *p == '#' || !*p ? 1 : -1;
 }
 
@@ -88,14 +108,17 @@ static void input_schedule_read(FILE *f)
             break;
         }
         InputScheduleStep *step = &s_isched[s_isched_count];
-        const int axes = input_schedule_parse_axes(e, step->axes);
-        if (axes < 0 || (axes > 0 && !explicit_hold)) {
+        e += strspn(e, " \t\r\n");
+        const int axes = *e && *e != '#' && *e != 'm';
+        if (axes) e = input_schedule_parse_axes(e, step->axes);
+        const int mouse = e ? input_schedule_parse_mouse(e, step->mouse) : -1;
+        if (mouse < 0 || ((axes || mouse) && !explicit_hold)) {
             snprintf(s_isched_error, sizeof s_isched_error,
-                     "expected hold and four analog bytes at frame %lu", fr);
+                     "expected hold, four analog bytes and/or mouse dx dy at frame %lu", fr);
             break;
         }
 #ifdef INPUT_SCHEDULE_DIGITAL_ONLY
-        if (axes > 0) {
+        if (axes || mouse) {
             snprintf(s_isched_error, sizeof s_isched_error,
                      "analog schedules unsupported by this backend (frame %lu)", fr);
             break;
@@ -150,6 +173,12 @@ static inline int input_schedule_axes(uint8_t axes[4])
     if (!s_isched_active || !s_isched_active->has_axes) return 0;
     memcpy(axes, s_isched_active->axes, 4);
     return 1;
+}
+
+static inline void input_schedule_mouse(int32_t delta[2])
+{
+    delta[0] = s_isched_active ? s_isched_active->mouse[0] : 0;
+    delta[1] = s_isched_active ? s_isched_active->mouse[1] : 0;
 }
 
 /* For status replies: steps loaded, anchor-relative frame (-1 before the

@@ -228,6 +228,7 @@ int debug_server_get_input_override_port2(void);
  * supplied by the file schedule, including an explicit centered stick. */
 #define DEBUG_AXIS_OVERRIDE_SCHEDULE 2
 int debug_server_get_axis_override(unsigned char st[4]);
+void debug_server_get_mouse_override(int32_t delta[2]);
 
 /* Optional debug-only emulated controller identity set by set_input/press:
  * -1 follows normal device selection; otherwise 0=digital, 1=DualShock,

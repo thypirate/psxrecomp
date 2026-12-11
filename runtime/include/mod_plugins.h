@@ -1549,6 +1549,13 @@ typedef struct PSXModMousePolicy {
     void (*sample)(uint64_t now_ns, PSXModMouseOutput* output);
 } PSXModMousePolicy;
 int psx_mod_set_local_mouse_policy(const PSXModMousePolicy* policy);
+/* Use the installed capture policy to deliver signed relative motion once per
+ * offline input frame, in 1/256 logical pixels. This channel is separate from
+ * SIO, and is also fed by input schedules and playable replays. The receiver
+ * must gate each frame using guest state and snapshot any unconsumed motion.
+ * It receives zero on quiet frames and never runs in render passes. */
+typedef void (*PSXModRelativeMouseInput)(int32_t dx, int32_t dy, uint16_t buttons);
+int psx_mod_set_local_mouse_relative_input(PSXModRelativeMouseInput receive);
 /* Optional action-game capture: click once to capture, Escape to release.
  * Later clicks reach the normal bindings. Existing hold-to-look is default. */
 int psx_mod_set_local_mouse_persistent_capture(int enabled);
