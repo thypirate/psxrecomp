@@ -26,6 +26,7 @@ const uint16_t *gpu_get_vram(void) { return cpu_vram; }
 void gpu_timeline_note(uint8_t type,uint32_t path,uint32_t arg) {
     (void)type;(void)path;(void)arg;
 }
+int gl_renderer_render_thread_active(void) { return 0; }
 int gl_renderer_fbo_peek(int x,int y,int w,int h,uint16_t *out) {
     (void)x;(void)y;++peeks;
     if(!gl_available)return 0;

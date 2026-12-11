@@ -11115,12 +11115,14 @@ static void handle_dynres_check(int id, const char *json)
              "\"restored\":%d,\"steps\":%s}", id, (unsigned long long)h0, bad, start, out);
 }
 
-/* {"cmd":"video_set","internal_resolution":N,"supersample":M} - change the
- * session's effective internal resolution (lines, 1 native, -1 match display,
+/* {"cmd":"video_set","internal_resolution":N,"supersample":M,"vsync":V} - change
+ * the session's effective internal resolution (lines, 1 native, -1 match display,
  * -2 auto: match display with dynamic resolution) and/or the supersample
  * (thousandths, 1000..4000) through the live path the Internal Resolution
  * mod's option changes use. Neither is a player setting, so nothing is saved:
  * the next session starts from the mod's choice or the title's baseline.
+ * "vsync" (1 on, 0 off, -1 adaptive, 2 VRR) takes the path the in-game
+ * menu's VSync choice takes, so it is saved like that choice.
  * Invalid values are rejected without applying anything. Returns
  * the restart bits the change still needs (0 = applied live), the requested
  * values, and the values the backend actually applied. */
@@ -11133,8 +11135,13 @@ static void handle_video_set(int id, const char *json)
     const int k_absent = -1000000;
     const int ir = json_get_int(json, "internal_resolution", k_absent);
     const int ss = json_get_int(json, "supersample", k_absent);
-    if (ir == k_absent && ss == k_absent) {
-        send_err(id, "video_set needs internal_resolution and/or supersample");
+    const int vs = json_get_int(json, "vsync", k_absent);
+    if (ir == k_absent && ss == k_absent && vs == k_absent) {
+        send_err(id, "video_set needs internal_resolution, supersample and/or vsync");
+        return;
+    }
+    if (vs != k_absent && (vs < -1 || vs > 2)) {
+        send_err(id, "invalid vsync (1 on, 0 off, -1 adaptive, 2 VRR)");
         return;
     }
     if (ir != k_absent && !(ir == 1 || ir == -1 || ir == -2 || (ir >= 2 && ir <= 8640))) {
@@ -11150,13 +11157,15 @@ static void handle_video_set(int id, const char *json)
     psx_video_current(&v);
     if (ir != k_absent) v.internal_resolution = ir;
     if (ss != k_absent) v.supersample_milli = ss;
+    if (vs != k_absent) v.vsync = vs;
     const unsigned restart = psx_video_apply_live(&v);
     int air = 0, ass = 0, cap = 0, pend = 0;
     psx_video_resolution_applied(&air, &ass, &cap, &pend);
     send_fmt("{\"id\":%d,\"ok\":true,\"restart\":%u,\"internal_resolution\":%d,"
              "\"supersample\":%d,\"applied_internal_resolution\":%d,"
-             "\"applied_supersample\":%d,\"live_capable\":%d,\"restart_pending\":%d}\n",
-             id, restart, v.internal_resolution, v.supersample_milli, air, ass, cap, pend);
+             "\"applied_supersample\":%d,\"live_capable\":%d,\"restart_pending\":%d,"
+             "\"vsync\":%d}\n",
+             id, restart, v.internal_resolution, v.supersample_milli, air, ass, cap, pend, v.vsync);
 }
 
 static void handle_display_timing(int id, const char *json)

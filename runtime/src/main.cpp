@@ -1603,6 +1603,7 @@ static int           g_present_thread_pref = 0;
 static int           g_frame_generation_pref = 0;
 static int           g_present_thread_slots = 3;
 static int           s_render_thread_tried = 0;
+static int           s_render_thread_sync_tried = 0;
 static int           g_video_vsync        = 1;
 static int           g_frame_interpolation = 0; /* retired legacy presentation */
 static int           g_frame_interpolation_fps = 0;
@@ -3971,6 +3972,30 @@ static int host_refresh_matches_guest_cadence(void) {
     return std::fabs(g_host_refresh_hz - guest_hz) <= guest_hz * 0.02;
 }
 
+#if defined(_WIN32) && defined(PSX_SDL3) && !defined(PSX_SDL_NO_RENDER)
+/* The refresh Windows reports for the monitor the window is on now; 0 when
+ * unknown. SDL keeps its own copy of the display mode. In one SF3 session in
+ * 87 at a 165 Hz desktop (20d), SDL reported 60 Hz for the whole run, which
+ * chose the swap pacing and the worker policy for the wrong panel. */
+static double host_os_refresh_hz(SDL_Window *window) {
+    HWND hwnd = (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(window),
+                                             SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
+    if (!hwnd)
+        return 0.0;
+    HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFOEXW info{};
+    info.cbSize = sizeof info;
+    if (!monitor || !GetMonitorInfoW(monitor, &info))
+        return 0.0;
+    DEVMODEW mode{};
+    mode.dmSize = sizeof mode;
+    if (!EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode))
+        return 0.0;
+    /* 0 and 1 mean the hardware default rate, not a number of hertz. */
+    return mode.dmDisplayFrequency > 1 ? (double)mode.dmDisplayFrequency : 0.0;
+}
+#endif
+
 static void refresh_host_display_cadence(int force_log, int force_probe) {
 #ifndef PSX_SDL_NO_RENDER
     if (!sdl_window)
@@ -3997,6 +4022,23 @@ static void refresh_host_display_cadence(int force_log, int force_probe) {
             max_hz = psx_sdl_display_max_refresh(disp_idx);
         }
     }
+#if defined(_WIN32) && defined(PSX_SDL3)
+    /* Windows rounds to whole hertz, so keep SDL's fractional reading (59.94)
+     * unless the two disagree by more than that. */
+    {
+        static double s_logged_os_hz = -1.0;
+        const double os_hz = host_os_refresh_hz(sdl_window);
+        if (os_hz > 0.0 && std::fabs(os_hz - host_hz) > 1.5) {
+            if (os_hz != s_logged_os_hz) {
+                std::printf("psxrecomp: SDL reports %.1f Hz but Windows reports %.1f Hz for "
+                            "this window's display; using %.1f Hz\n", host_hz, os_hz, os_hz);
+                s_logged_os_hz = os_hz;
+            }
+            host_hz = os_hz;
+            if (max_hz < os_hz) max_hz = os_hz;
+        }
+    }
+#endif
     /* Simulated displays (headless tests): PSX_HOST_REFRESH_HZ and
      * PSX_HOST_REFRESH_MAX_HZ override what SDL reports. */
     if (const char* e = std::getenv("PSX_HOST_REFRESH_HZ")) {
@@ -11692,13 +11734,29 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
 }
 
 /* Render thread: start once, then close every frame (after its present,
- * before pacing, so the render thread draws while the guest waits). */
+ * before pacing, so the render thread draws while the guest waits). The
+ * synchronized-swap policy is checked again on every vblank until it has had
+ * its attempt (psx_render_workers_should_start). */
 static void render_thread_vblank(void) {
 #ifndef PSX_SDL_NO_RENDER
-    if (!g_render_thread) return;
-    if (!s_render_thread_tried) {
+    bool async_sync = false;
+#ifdef _WIN32
+    async_sync = g_gl_active && psx_present_async_for_sync(
+        present_effective_swap_interval(), guest_video_standard_hz(), g_host_refresh_hz);
+#endif
+    if (!g_render_thread && !async_sync && !gl_renderer_render_thread_active()) return;
+    if (psx_render_workers_should_start(gl_renderer_render_thread_active(), g_render_thread,
+                                        s_render_thread_tried, async_sync,
+                                        s_render_thread_sync_tried)) {
         s_render_thread_tried = 1;
-        gl_renderer_set_present_thread(g_present_thread, g_present_thread_slots);
+        if (async_sync) {
+            s_render_thread_sync_tried = 1;
+            std::fprintf(stdout, "psxrecomp: synchronized swaps on a %.1f Hz panel: starting the "
+                         "render and present workers at vblank %llu\n", g_host_refresh_hz,
+                         (unsigned long long)s_frame_count);
+        }
+        gl_renderer_set_present_thread(g_present_thread || async_sync,
+            async_sync ? std::max(g_present_thread_slots, 3) : g_present_thread_slots);
         if (g_gl_active && gr_backend() == GR_BACKEND_OPENGL &&
             gl_renderer_render_thread_start(g_render_thread_frames)) {
             /* The NVIDIA policy only becomes eligible once the worker owns

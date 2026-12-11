@@ -1,6 +1,6 @@
 include_guard(GLOBAL)
 option(PSX_SHARED_PRESENT_IMAGES "Share completed temporal images with hold-last" ON)
-option(PSX_GPU_DISPLAY_HISTORY "Retain forensic VRAM history on the GPU until export" OFF)
+option(PSX_GPU_DISPLAY_HISTORY "Retain forensic VRAM history on the GPU until export" "${WIN32}")
 
 # Presentation-only ownership: this does not alter simulation or peer identity.
 function(psxrecomp_present_images target)
