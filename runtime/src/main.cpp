@@ -660,6 +660,15 @@ extern "C" int psx_present_host_late(void) {
 }
 /* Debug server (audio_stats late_vblanks). */
 extern "C" uint64_t psx_present_late_vblanks(void) { return s_late_vblanks; }
+/* Re-anchor wall pacing. The late clock is the pacer's debt seen from the
+ * present path, so it re-anchors with it: re-anchoring only the pacer left the
+ * clock behind by the stall it forgave (a save-state load, a session reset),
+ * and since the pacer never repays a forgiven stall, every later vblank read
+ * as late and Smooth Motion drew no in-betweens until a 12-period stall. */
+static void frame_pacing_reanchor(void) {
+    s_frame_pacer = FramePacer{ 0 };
+    s_late_clock = PsxLateClock{ 0 };
+}
 static int late_present_enabled(void) {
     static int s_enabled = -1;
     if (s_enabled < 0) {
@@ -697,7 +706,7 @@ static void present_session_reset(void) {
     s_fps_last_time = 0;
     s_fps_last_frame = 0;
     s_fps_base_title.clear();
-    s_frame_pacer = FramePacer{ 0 };
+    frame_pacing_reanchor();
     s_turbo_last_present = 0;
     s_fmv_skip_present_skip = 0;
     s_netplay_depth24_present_skip = 0;
@@ -1176,7 +1185,7 @@ extern "C" void psx_frontend_on_savestate_loaded(void) {
     s_force_present_after_load = true;
     /* Re-anchor wall pacing + FPS baseline: admit may have blocked for seconds
      * in the load barrier with next_deadline in the past. */
-    s_frame_pacer = FramePacer{ 0 };
+    frame_pacing_reanchor();
     s_fps_last_time = 0;
     s_fps_last_frame = 0;
     /* Re-anchor guest-cycle→sample budgeting (pump clears queued PCM too). */
