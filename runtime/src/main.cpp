@@ -736,11 +736,18 @@ static void fps_telemetry_toggle(void) {
     s_fps_last_frame = 0;
     if (!enabled && sdl_window && !s_fps_base_title.empty())
         SDL_SetWindowTitle(sdl_window, s_fps_base_title.c_str());
-    if (!enabled)
+    if (!enabled) {
         host_osd_set_status(NULL);
+        host_osd_set_stats(NULL);
+    }
     s_fps_base_title.clear();
-    host_osd_push(enabled ? "FPS readout on" : "FPS readout off", 1500);
+    host_osd_push(enabled ? "Performance display on" : "Performance display off", 1500);
 }
+/* The panel's lines (host_osd_set_stats), built once a second by the
+ * telemetry block in sdl_vblank_present_body. reset: the display was just
+ * turned on, so counts restart from now. */
+static void performance_panel_update(double game_fps, double speed, double display_fps,
+                                     int reset);
 
 /* Hold-to-act host hotkeys must not fire while the game window does not hold
  * keyboard focus.
@@ -10816,6 +10823,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         if (!s_fps_last_time) {
             s_fps_last_time = now;
             s_fps_last_frame = s_frame_count;
+            if (!g_headless) performance_panel_update(0.0, 0.0, 0.0, 1);
             if (sdl_window && s_fps_base_title.empty()) {
                 const char *title = SDL_GetWindowTitle(sdl_window);
                 if (title) s_fps_base_title = title;
@@ -10851,18 +10859,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                 }
                 SDL_SetWindowTitle(sdl_window, title);
             }
-            if (!g_headless) {
-                char osd[96];
-                if (display_fps > 0.0) {
-                    snprintf(osd, sizeof(osd),
-                             "Game %.0f FPS  %.2fx | Display %.0f FPS",
-                             fps, speed, display_fps);
-                } else {
-                    snprintf(osd, sizeof(osd), "Game %.0f FPS  %.2fx",
-                             fps, speed);
-                }
-                host_osd_set_status(osd);
-            }
+            if (!g_headless)
+                performance_panel_update(fps, speed, display_fps, 0);
             if (netplay_timing_on() && s_np_timing_frames > 0) {
                 const double invf = 1000.0 / (double)frequency;
                 const double admit_ms =
@@ -12163,6 +12161,92 @@ static void video_res_set_applied(int ir, int ss) {
     std::lock_guard<std::mutex> lock(g_video_res_applied_mutex);
     g_video_res_applied_ir = ir;
     g_video_res_applied_ss = ss;
+}
+
+/* Performance display panel. Every source is a passive read: the present
+ * cadence ring, the late clock, the audio bridge's counters and the GL
+ * renderer's swap-published draw counts; none takes the GL context. */
+static void performance_panel_update(double game_fps, double speed, double display_fps,
+                                     int reset) {
+    static uint64_t late0, underruns0, prims0, batches0;
+    static Uint64 t0;
+    uint64_t underruns = 0;
+    int fill_ms = -1;
+    if (audio_legacy_mode()) {
+        underruns = g_legacy_underruns;
+    } else if (s_drc_ready) {
+        rab_stats st;
+        rab_get_stats(&s_drc, &st);
+        underruns = st.underrun_events;
+        fill_ms = (int)st.last_fill_ms;
+    }
+    uint64_t prims = 0, batches = 0;
+    if (g_gl_active) gl_renderer_draw_counts(&prims, &batches);
+    const Uint64 now = SDL_GetPerformanceCounter();
+    if (reset) {
+        late0 = s_late_vblanks;
+        underruns0 = underruns;
+        prims0 = prims;
+        batches0 = batches;
+        t0 = now;
+        host_osd_set_status(NULL);
+        host_osd_set_stats("Performance display: measuring...");
+        return;
+    }
+    const Uint64 frequency = SDL_GetPerformanceFrequency();
+    const double seconds = frequency && now > t0 ? (double)(now - t0) / (double)frequency : 0.0;
+
+    PsxPresentCadence cadence{};
+    psx_video_telemetry_cadence(1000, 0, &cadence);
+    char lines[6][72];
+    if (display_fps > 0.0)
+        snprintf(lines[0], sizeof lines[0], "Game %.1f fps  %.2fx   Present %.1f fps  Display %.0f",
+                 game_fps, speed, cadence.fps, display_fps);
+    else
+        snprintf(lines[0], sizeof lines[0], "Game %.1f fps  %.2fx   Present %.1f fps",
+                 game_fps, speed, cadence.fps);
+    if (cadence.valid && cadence.count)
+        snprintf(lines[1], sizeof lines[1], "Frame ms  p50 %.1f  p95 %.1f  p99 %.1f  max %.1f",
+                 cadence.p50_us / 1000.0, cadence.p95_us / 1000.0, cadence.p99_us / 1000.0,
+                 cadence.max_us / 1000.0);
+    else
+        snprintf(lines[1], sizeof lines[1], "Frame ms  -");
+    snprintf(lines[2], sizeof lines[2], "Hitches %u   Late frames %llu", cadence.hitches,
+             (unsigned long long)(s_late_vblanks - late0));
+    if (fill_ms >= 0)
+        snprintf(lines[3], sizeof lines[3], "Audio buffer %d ms   Underruns %llu", fill_ms,
+                 (unsigned long long)(underruns - underruns0));
+    else
+        snprintf(lines[3], sizeof lines[3], "Audio underruns %llu",
+                 (unsigned long long)(underruns - underruns0));
+    const int backend = gr_backend();
+    const char *renderer = backend == GR_BACKEND_OPENGL ? "OpenGL"
+                         : backend == GR_BACKEND_VULKAN ? "Vulkan" : "Software";
+    int applied_ir;
+    {
+        std::lock_guard<std::mutex> lock(g_video_res_applied_mutex);
+        applied_ir = g_video_res_applied_ir;
+    }
+    const char *resolution = psx_ir_label_for(applied_ir);
+    const char *vsync = g_video_vsync == 0 ? "Off" : g_video_vsync == 2 ? "VRR" : "On";
+    const double refresh = g_video_vsync == 2 && g_host_refresh_max_hz > g_host_refresh_hz
+                               ? g_host_refresh_max_hz : g_host_refresh_hz;
+    snprintf(lines[4], sizeof lines[4], "%s  %s  VSync %s  %.0f Hz", renderer,
+             resolution ? resolution : "Game default", vsync, refresh);
+    if (prims && seconds > 0.0)
+        snprintf(lines[5], sizeof lines[5], "Draws %.1fk prims/s  %.2fk batches/s",
+                 (double)(prims - prims0) / seconds / 1000.0,
+                 (double)(batches - batches0) / seconds / 1000.0);
+    else
+        snprintf(lines[5], sizeof lines[5], "Draws -");
+    prims0 = prims;
+    batches0 = batches;
+    t0 = now;
+
+    char text[6 * 72];
+    snprintf(text, sizeof text, "%s\n%s\n%s\n%s\n%s\n%s", lines[0], lines[1], lines[2],
+             lines[3], lines[4], lines[5]);
+    host_osd_set_stats(text);
 }
 
 static void video_res_refresh_capable(void) {

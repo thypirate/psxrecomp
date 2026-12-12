@@ -140,6 +140,12 @@ static int      s_status_dirty = 1;
 static char     s_diagnostic_msg[2][OSD_MAX_CHARS];
 static int      s_diagnostic_active;
 static int      s_diagnostic_dirty = 1;
+/* Performance panel: smaller text, so eight lines stay clear of the picture. */
+#define OSD_STATS_LINES 8
+#define OSD_STATS_SCALE 1
+static char     s_stats_msg[OSD_STATS_LINES * (OSD_MAX_CHARS + 1) + 1];
+static int      s_stats_active;
+static int      s_stats_dirty = 1;
 
 static int      s_volume = 100;          /* host master 0..100 */
 static int      s_vol_pct = 100;         /* last shown bar fill */
@@ -151,7 +157,10 @@ static int      s_needs_clear;
 
 #define OSD_IMG_W  ((OSD_PAD_X * 2 + OSD_MAX_CHARS * OSD_GLYPH_W) * OSD_SCALE)
 #define OSD_IMG_H ((OSD_PAD_Y * 2 + HOST_OSD_LINES * OSD_GLYPH_H + (HOST_OSD_LINES - 1) * OSD_LINE_GAP) * OSD_SCALE)
-static uint32_t s_img[OSD_IMG_W * OSD_IMG_H];
+/* Extra rows below the full-size text when the performance panel is shown. */
+#define OSD_STATS_H (OSD_LINE_GAP * OSD_SCALE + \
+                     OSD_STATS_LINES * (OSD_GLYPH_H + OSD_LINE_GAP) * OSD_STATS_SCALE)
+static uint32_t s_img[OSD_IMG_W * (OSD_IMG_H + OSD_STATS_H)];
 static int      s_img_w;
 static int      s_img_h;
 
@@ -251,6 +260,83 @@ static void rasterize_diagnostic_text(const char *msg) {
         }
         ++ci;
     }
+    s_img_dirty = 0;
+}
+
+static void draw_glyph(unsigned char ch, int x0, int y0, int scale) {
+    if (ch < 32 || ch > 126) ch = '?';
+    const uint8_t *g = FONT8X8[ch - 32];
+    for (int row = 0; row < OSD_GLYPH_H; row++) {
+        for (int col = 0; col < OSD_GLYPH_W; col++) {
+            if (!(g[row] & (1u << col))) continue;
+            for (int dy = 0; dy < scale; dy++) {
+                for (int dx = 0; dx < scale; dx++) {
+                    const int x = x0 + col * scale + dx, y = y0 + row * scale + dy;
+                    if ((unsigned)x < (unsigned)s_img_w && (unsigned)y < (unsigned)s_img_h)
+                        s_img[y * s_img_w + x] = 0xFFFFFFFFu;
+                }
+            }
+        }
+    }
+}
+
+/* Count newline-separated lines (at most max_lines) and the widest one. */
+static int text_extent(const char *msg, int max_lines, int *widest) {
+    int lines = 0, columns = 0, n = 0;
+    if (msg && msg[0]) {
+        lines = 1;
+        for (const char *p = msg; *p; ++p) {
+            if (*p == '\n') {
+                if (lines == max_lines) break;
+                if (columns > n) n = columns;
+                columns = 0;
+                ++lines;
+            } else if (columns < OSD_MAX_CHARS) {
+                ++columns;
+            }
+        }
+        if (columns > n) n = columns;
+    }
+    *widest = n;
+    return lines;
+}
+
+static void draw_lines(const char *msg, int max_lines, int y, int scale, int gap) {
+    int ci = 0, line = 0;
+    for (const char *p = msg; *p && line < max_lines; ++p) {
+        if (*p == '\n') { ci = 0; ++line; continue; }
+        if (ci >= OSD_MAX_CHARS) continue;
+        draw_glyph((unsigned char)*p, (OSD_PAD_X * OSD_SCALE) + ci * OSD_GLYPH_W * scale,
+                   y + line * (OSD_GLYPH_H + gap) * scale, scale);
+        ++ci;
+    }
+}
+
+/* Toast/status and diagnostic rows at full size, then the performance panel's
+ * lines at OSD_STATS_SCALE underneath. */
+static void rasterize_panel(const char *top, const char *stats) {
+    int top_n = 0, stats_n = 0;
+    const int top_lines = text_extent(top, 3, &top_n);
+    const int stats_lines = text_extent(stats, OSD_STATS_LINES, &stats_n);
+    const int top_w = (OSD_PAD_X * 2 + top_n * OSD_GLYPH_W) * OSD_SCALE;
+    const int stats_w = OSD_PAD_X * 2 * OSD_SCALE + stats_n * OSD_GLYPH_W * OSD_STATS_SCALE;
+    const int top_h = top_lines * OSD_GLYPH_H * OSD_SCALE;
+    const int split = top_lines && stats_lines ? OSD_LINE_GAP * OSD_SCALE : 0;
+    const int stats_h = stats_lines
+        ? (stats_lines * (OSD_GLYPH_H + OSD_LINE_GAP) - OSD_LINE_GAP) * OSD_STATS_SCALE : 0;
+    s_img_w = top_w > stats_w ? top_w : stats_w;
+    s_img_h = OSD_PAD_Y * 2 * OSD_SCALE + top_h + split + stats_h;
+    if (s_img_w < 1) s_img_w = 1;
+    if (s_img_h < 1) s_img_h = 1;
+    if (s_img_w > OSD_IMG_W) s_img_w = OSD_IMG_W;
+    if (s_img_h > OSD_IMG_H + OSD_STATS_H) s_img_h = OSD_IMG_H + OSD_STATS_H;
+
+    for (int i = 0; i < s_img_w * s_img_h; i++)
+        s_img[i] = 0xFF202020u;
+    if (top_lines) draw_lines(top, 3, OSD_PAD_Y * OSD_SCALE, OSD_SCALE, 0);
+    if (stats_lines)
+        draw_lines(stats, OSD_STATS_LINES, OSD_PAD_Y * OSD_SCALE + top_h + split,
+                   OSD_STATS_SCALE, OSD_LINE_GAP);
     s_img_dirty = 0;
 }
 
@@ -439,6 +525,21 @@ void host_osd_set_diagnostics(const char *first,const char *second) {
 #endif
 }
 
+void host_osd_set_stats(const char *text) {
+#if !HOST_OSD_VISUAL
+    (void)text;
+#else
+    char next[sizeof s_stats_msg];
+    snprintf(next, sizeof next, "%s", text ? text : "");
+    if (!strcmp(next, s_stats_msg)) return;
+    memcpy(s_stats_msg, next, sizeof next);
+    const int active = next[0] != '\0';
+    if (s_stats_active && !active) s_needs_clear = 1;
+    s_stats_active = active;
+    s_stats_dirty = 1;
+#endif
+}
+
 void host_osd_show_volume(int percent, int duration_ms) {
 #if !HOST_OSD_VISUAL
     (void)percent;
@@ -476,7 +577,8 @@ int host_osd_needs_present(void) {
 #if !HOST_OSD_VISUAL
     return 0;
 #else
-    if (msg_visible() || s_status_active || s_diagnostic_active || vol_visible()) return 1;
+    if (msg_visible() || s_status_active || s_diagnostic_active || s_stats_active ||
+        vol_visible()) return 1;
     return s_needs_clear;
 #endif
 }
@@ -489,22 +591,23 @@ int host_osd_image(const uint32_t **pixels, int *w, int *h) {
     return 0;
 #else
     const int show_msg = msg_visible();
-    if (!show_msg && !s_status_active && !s_diagnostic_active) {
+    if (!show_msg && !s_status_active && !s_diagnostic_active && !s_stats_active) {
         if (pixels) *pixels = NULL;
         if (w) *w = 0;
         if (h) *h = 0;
         return 0;
     }
-    if(s_img_dirty || s_status_dirty || s_diagnostic_dirty) {
+    if(s_img_dirty || s_status_dirty || s_diagnostic_dirty || s_stats_dirty) {
         char text[3*OSD_MAX_CHARS+3];
         const char *main=show_msg?s_msg:(s_status_active?s_status_msg:"");
         snprintf(text,sizeof text,"%.63s%s%s%s%s",main,
             main[0] && s_diagnostic_msg[0][0]?"\n":"",s_diagnostic_msg[0],
             (main[0] || s_diagnostic_msg[0][0]) && s_diagnostic_msg[1][0]?"\n":"",
             s_diagnostic_msg[1]);
-        if (s_diagnostic_active) rasterize_diagnostic_text(text);
+        if (s_stats_active) rasterize_panel(text, s_stats_msg);
+        else if (s_diagnostic_active) rasterize_diagnostic_text(text);
         else rasterize_text(main);
-        s_status_dirty=s_diagnostic_dirty=0;
+        s_status_dirty=s_diagnostic_dirty=s_stats_dirty=0;
     }
     if (pixels) *pixels = s_img;
     if (w) *w = s_img_w;
@@ -538,7 +641,8 @@ void host_osd_present_done(void) {
 #if !HOST_OSD_VISUAL
     return;
 #else
-    if (!s_active && !s_status_active && !s_diagnostic_active && !s_vol_active) s_needs_clear = 0;
+    if (!s_active && !s_status_active && !s_diagnostic_active && !s_stats_active &&
+        !s_vol_active) s_needs_clear = 0;
 #endif
 }
 

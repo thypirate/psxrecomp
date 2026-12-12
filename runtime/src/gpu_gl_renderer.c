@@ -10293,8 +10293,19 @@ static void gl_swap_with_osd(void) {
 }
 
 /* The swap itself (and its accounting). */
+/* Performance display (main.cpp): the counters below live on the GL owner's
+ * thread; each swap publishes them so the emulation thread can read them
+ * without acquiring the context from the render worker. */
+static _Atomic uint64_t s_stat_prims, s_stat_batches;
+void gl_renderer_draw_counts(uint64_t *prims, uint64_t *batches) {
+    if (prims) *prims = atomic_load(&s_stat_prims);
+    if (batches) *batches = atomic_load(&s_stat_batches);
+}
+
 static void gl_swap_now(int generated) {
     (void)generated;
+    atomic_store(&s_stat_prims, s_scene_prims);
+    atomic_store(&s_stat_batches, s_batch_total);
     /* Dynamic resolution's ledger: time blocked in the swap is the driver's
      * vsync wait unless the frame was late (main.cpp). Keep one owned swap. */
 #ifdef GL_PRESENT_TEST_HOOK

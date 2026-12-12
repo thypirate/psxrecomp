@@ -25,6 +25,10 @@ void host_osd_set_status(const char *msg);
 /* Independent diagnostic rows; NULL/empty clears a row. Host presentation
  * only, retaining runtime toasts/status and leaving guest VRAM untouched. */
 void host_osd_set_diagnostics(const char *first, const char *second);
+/* Performance panel (the Performance display hotkey): up to 8 newline-separated
+ * lines, drawn below the toast/status and diagnostic rows at half their text
+ * size. NULL/empty clears it. Host presentation only. */
+void host_osd_set_stats(const char *text);
 
 /* Right-side vertical volume bar (percent clamped 0..100). */
 void host_osd_show_volume(int percent, int duration_ms);
