@@ -191,6 +191,7 @@ static inline void glcap_forget(void) { s_glcap_blend = s_glcap_stencil = -1; }
 #define PSXGL_FUNC_ADD              0x8006
 #define PSXGL_FUNC_REVERSE_SUBTRACT 0x800B
 #define PSXGL_CONSTANT_ALPHA        0x8003
+#define PSXGL_CONSTANT_COLOR        0x8001
 #define PSXGL_UNPACK_ROW_LENGTH     0x0CF2
 #define PSXGL_PACK_ROW_LENGTH       0x0D02
 #define PSXGL_SRC1_ALPHA            0x8589
@@ -6439,6 +6440,73 @@ static void present_set_scanline(GLint uOn, GLint uStr, GLint uLines,
                          s_present_uScanLines, s_present_uScanScale,        \
                          (pitch), (disp), (oh))
 
+/* ---- Side fills (gl_renderer_set_side_fill, psx_mod_set_side_fill) ----------
+ * A 4:3 screen in a wide view (force_4_3: movies, menus) is pillarboxed. The
+ * bars can show the screen's own image instead of black: mirrored at each
+ * edge, its edge columns stretched outwards, or repeated. They are drawn at
+ * SIDE_FILL_DIM brightness, after the picture, from the same texture and UV
+ * space it was drawn from, so the picture, guest VRAM and every capture of
+ * them are untouched. A bar wider than the picture (4:3 on 32:9) continues
+ * the pattern piece by piece. */
+static _Atomic int s_side_fill = GL_SIDE_FILL_BLACK;
+#define SIDE_FILL_DIM 0.5f
+
+void gl_renderer_set_side_fill(int mode) {
+    if (mode < GL_SIDE_FILL_BLACK || mode > GL_SIDE_FILL_REPEAT) mode = GL_SIDE_FILL_BLACK;
+    atomic_store(&s_side_fill, mode);
+}
+
+/* Fill wanted for a present of this kind with picture rect starting at lx. */
+static int side_fill_mode(int force_4_3, int lx) {
+    if (!force_4_3 || lx <= 0 || gl_renderer_has_bezel()) return GL_SIDE_FILL_BLACK;
+    return atomic_load(&s_side_fill);
+}
+
+/* Window column x, as a picture-relative position s = (x - lx) / lw (0 at
+ * the picture's left edge, 1 at its right), lies in piece n = floor(s); the
+ * picture itself is piece 0. Returns the texture fraction across the picture
+ * (0 = its left texel, 1 = its right) that the fill shows there. */
+static float side_fill_frac(int mode, int n, float s) {
+    switch (mode) {
+    case GL_SIDE_FILL_MIRROR: return (n & 1) ? (float)(n + 1) - s : s - (float)n;
+    case GL_SIDE_FILL_REPEAT: return s - (float)n;
+    default:                  return n < 0 ? 0.0f : 1.0f;   /* stretch the edge column */
+    }
+}
+
+/* Draw both bars. The present program and the picture's texture must be bound
+ * and uv[] is the picture's u_uv_rect (u0, v0, u1, v1). Leaves the program and
+ * texture bound, blending off. */
+static void side_fill_bars(int mode, int ww, int lx, int ly, int lw, int lh,
+                           const float uv[4]) {
+    if (mode == GL_SIDE_FILL_BLACK || lw <= 0 || lh <= 0) return;
+    present_set_sharp(0, 0, 0, 0, 0);
+    PRESENT_SCANLINE(0, 0, 0);
+    glEnable(GL_BLEND);
+    p_glBlendEquationSeparate(PSXGL_FUNC_ADD, PSXGL_FUNC_ADD);
+    p_glBlendColor(SIDE_FILL_DIM, SIDE_FILL_DIM, SIDE_FILL_DIM, 1.0f);
+    p_glBlendFuncSeparate(PSXGL_CONSTANT_COLOR, GL_ZERO, GL_ONE, GL_ZERO);
+    p_glBindVertexArray(s_present_vao);
+    for (int side = 0; side < 2; side++) {
+        const int end = side ? ww : lx;
+        for (int x0 = side ? lx + lw : 0; x0 < end;) {
+            const int d = x0 - lx;
+            const int n = d >= 0 ? d / lw : -((-d + lw - 1) / lw);   /* floor(d / lw) */
+            int x1 = lx + (n + 1) * lw;
+            if (x1 > end) x1 = end;
+            const float f0 = side_fill_frac(mode, n, (float)(x0 - lx) / (float)lw);
+            const float f1 = side_fill_frac(mode, n, (float)(x1 - lx) / (float)lw);
+            glViewport(x0, ly, x1 - x0, lh);
+            p_glUniform4f(s_present_uUvRect, uv[0] + f0 * (uv[2] - uv[0]), uv[1],
+                          uv[0] + f1 * (uv[2] - uv[0]), uv[3]);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            x0 = x1;
+        }
+    }
+    p_glBindVertexArray(0);
+    glDisable(GL_BLEND);
+}
+
 
 /* Display aspect for the present letterbox. Default 4:3 (native). When a wide
  * aspect is configured the 4:3 frame is stretched into it — paired with the
@@ -7421,27 +7489,27 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
     /* CPU present texture holds exactly the display rect, so v_uv spans it and
      * pitch == display height == src_h. */
     PRESENT_SCANLINE(src_h, src_h, lh);
+    float cuv[4] = { 0.f, 0.f, 1.f, 1.f };   /* the picture's u_uv_rect, for side fills */
     if (enhanced) {
         /* Texel 2*n of the intermediate lies at source pixel center n.
          * Preserve the same source sampling coordinates as the old path. */
         const float u = 0.25f / (float)src_w, v = 0.25f / (float)src_h;
-        p_glUniform4f(s_present_uUvRect, u, v, uv_x1 - 3.f * u, 1.f - 3.f * v);
+        cuv[0] = u; cuv[1] = v; cuv[2] = uv_x1 - 3.f * u; cuv[3] = 1.f - 3.f * v;
     } else if (crop) {
         /* Cropped present keeps left-aligned content; still inset so linear
          * AA does not blend the cut column with undefined border texels. */
         float u0 = (src_w > 0) ? (0.5f / (float)src_w) : 0.f;
         float v0 = (src_h > 0) ? (0.5f / (float)src_h) : 0.f;
-        p_glUniform4f(s_present_uUvRect, u0, v0, uv_x1 - u0, 1.f - v0);
+        cuv[0] = u0; cuv[1] = v0; cuv[2] = uv_x1 - u0; cuv[3] = 1.f - v0;
     } else if (src_w > 0 && src_h > 0) {
         /* Half-texel UV inset for both nearest and linear. Corner-mapped
          * UV=1.0 grazes past the last texel (driver-dependent border sample);
          * with GL_LINEAR that also blends an edge stripe into the image.
          * Matches present_target_quad / MotK present UV edge-bleed fix. */
         float u0 = 0.5f / (float)src_w, v0 = 0.5f / (float)src_h;
-        p_glUniform4f(s_present_uUvRect, u0, v0, 1.f - u0, 1.f - v0);
-    } else {
-        p_glUniform4f(s_present_uUvRect, 0.f, 0.f, 1.f, 1.f);
+        cuv[0] = u0; cuv[1] = v0; cuv[2] = 1.f - u0; cuv[3] = 1.f - v0;
     }
+    p_glUniform4f(s_present_uUvRect, cuv[0], cuv[1], cuv[2], cuv[3]);
     const int chroma = s_fmv_chroma && s_present_d24 && !enhanced;
     if (chroma) {
         /* present_set_sharp only sets the source size for filtered modes; the
@@ -7453,7 +7521,11 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
     p_glBindVertexArray(s_present_vao); glDrawArrays(GL_TRIANGLES, 0, 3);
     fmv_gpu_end(timer);
     if (chroma) p_glUniform1i(s_present_uChroma, 0);
-    p_glBindVertexArray(0); p_glUseProgram(0);
+    p_glBindVertexArray(0);
+    /* A cropped picture is left-aligned in its rect: its bars stay black. */
+    side_fill_bars(crop ? GL_SIDE_FILL_BLACK : side_fill_mode(force_4_3, lx),
+                   ww, lx, ly, lw, lh, cuv);
+    p_glUseProgram(0);
     pres_record(GL_PRES_CPU, 0, 0, src_w, src_h, lx, ly, lw, lh);
     hold_capture_drawable();
     latency_ring_mark(LAT_SWAP_BEGIN);
@@ -10332,6 +10404,34 @@ static void gl_swap_now(int generated) {
  * output). Only used for S > 1 sources, so native presents never change. */
 #define PRESENT_AREA_MIN_RATIO 1.25f
 
+/* The UV rect (u0, v0, u1, v1) present_target_quad samples for content rect
+ * x,y,w,h of a tex_w x tex_h texture (v_flip=1 orientation). */
+static void target_quad_uv(float tex_w, float tex_h, int x, int y, int w, int h,
+                           int src_scale, float uv[4]) {
+    float in = src_scale > 1 ? 0.5f / (float)src_scale : 0.5f;
+    uv[0] = ((float)x + in) / tex_w;
+    uv[1] = ((float)y + in) / tex_h;
+    uv[2] = ((float)(x + w) - in) / tex_w;
+    uv[3] = ((float)(y + h) - in) / tex_h;
+}
+
+/* Side fills (side_fill_bars) for a picture present_target_quad has just drawn
+ * with these arguments and v_flip=1: same texture, filtering and gamma. */
+static void present_side_fill_quad(int mode, GLuint tex, float tex_w, float tex_h,
+                                   int x, int y, int w, int h, int ww,
+                                   int lx, int ly, int lw, int lh, int src_scale) {
+    float uv[4];
+    if (mode == GL_SIDE_FILL_BLACK) return;
+    target_quad_uv(tex_w, tex_h, x, y, w, h, src_scale, uv);
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
+    p_glActiveTexture(PSXGL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    p_glUseProgram(s_present_prog);
+    p_glUniform1i(s_present_uTex, 0);
+    side_fill_bars(mode, ww, lx, ly, lw, lh, uv);
+    p_glUseProgram(0);
+}
+
 /* tex_w/tex_h and x/y/w/h are in the texture's NATIVE units; src_scale is how
  * many texels one native unit spans (the internal scale for the hr FBO and the
  * wide surfaces, 1 for textures that hold native or already-composed pixels).
@@ -10390,11 +10490,9 @@ static void present_target_quad(GLuint tex, float tex_w, float tex_h,
      * native unit; the old 0.5 native units cropped (S-1)/2 texels per edge
      * (about 4 px at 9x) and zoomed the image. src_scale <= 1: unchanged. */
     {
-        float in = src_scale > 1 ? 0.5f / (float)src_scale : 0.5f;
-        u0 = ((float)x + in) / tex_w;
-        v0 = ((float)y + in) / tex_h;
-        u1 = ((float)(x + w) - in) / tex_w;
-        v1 = ((float)(y + h) - in) / tex_h;
+        float uv[4];
+        target_quad_uv(tex_w, tex_h, x, y, w, h, src_scale, uv);
+        u0 = uv[0]; v0 = uv[1]; u1 = uv[2]; v1 = uv[3];
     }
     /* PRESENT_VS always samples with mix(v0,v1,1-p.y). For CPU/FBO guest
      * bands that is the correct PSX top-down → GL mapping (v_flip=1). For a
@@ -10508,6 +10606,9 @@ int gl_renderer_present_hold_last(void) {
         present_target_quad(s_hold_image.tex, s_hold_image.w, s_hold_image.h,
                             0, 0, s_hold_image.w, s_hold_image.h, s_hold_linear,
                             lx, ly, lw, lh, 1, 1, 1);
+        present_side_fill_quad(side_fill_mode(s_hold_force_4_3, lx), s_hold_image.tex,
+                               s_hold_image.w, s_hold_image.h, 0, 0, s_hold_image.w,
+                               s_hold_image.h, ww, lx, ly, lw, lh, 1);
         local_pair_present_shared(&lx, &ly, &lw, &lh);
         /* Upgrade to drawable after letterboxing once. Live+interp leaves
          * HOLD_NATIVE (no Swap on main); drawable path is the soak-proven
@@ -10620,6 +10721,8 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
         }
         present_target_quad(src_tex, tw, th,
                             src_x, src_y, w, h, linear, lx, ly, lw, lh, 1, 1, src_scale);
+        present_side_fill_quad(side_fill_mode(force_4_3, lx), src_tex, tw, th,
+                               src_x, src_y, w, h, ww, lx, ly, lw, lh, src_scale);
         postfx_note_source(src_fbo, src_tex, tw, th, src_x, src_y, w, h);
     }
     pres_record(geometry?GL_PRES_GEOMETRY:GL_PRES_VRAM, disp_x, disp_y, w, h, lx, ly, lw, lh);

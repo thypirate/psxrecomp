@@ -1227,6 +1227,23 @@ int psx_mod_pgxp_wide_projection_marked(uint32_t addr, uint32_t word);
 void psx_mod_set_widescreen_band_extension(int enabled);
 
 /*
+ * Side fills for 4:3 screens in a wide view (movies, menus: the presents the
+ * runtime pillarboxes at 4:3 while a wider display aspect is set). The bars
+ * show the screen's own image, dimmed: mirrored at the edges, its edge columns
+ * stretched, or repeated; black is the original. Only the bars change. OpenGL
+ * renderer; bezel artwork, when a mod sets one, takes precedence.
+ * Returns 0 for an unknown mode. Call from activation; reset to black at
+ * every mod/session reset.
+ */
+enum {
+    PSX_MOD_SIDE_FILL_BLACK = 0,
+    PSX_MOD_SIDE_FILL_MIRROR = 1,
+    PSX_MOD_SIDE_FILL_STRETCH = 2,
+    PSX_MOD_SIDE_FILL_REPEAT = 3
+};
+int psx_mod_set_side_fill(int mode);
+
+/*
  * Title-owned load window for host load acceleration. The generic detector
  * ignores loads while the drive is in XA mode (a title streaming music over a
  * loading screen never qualifies). A game that knows its own loading screen

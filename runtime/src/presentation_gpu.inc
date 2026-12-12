@@ -264,6 +264,9 @@ static uint64_t presentation_display_tick(void *user, uint64_t now) {
     present_target_quad(s_pgpu_color, VRAM_W, VRAM_H, crop[0], crop[1], crop[2],
                         crop[3], s_display_sample.linear, lx, ly, lw, lh, 1, 1,
                         s_pgpu_scale);
+    present_side_fill_quad(side_fill_mode(s_display_sample.force_4_3, lx), s_pgpu_color,
+                           VRAM_W, VRAM_H, crop[0], crop[1], crop[2], crop[3], ww,
+                           lx, ly, lw, lh, s_pgpu_scale);
     psx_host_hud_draw(ww, wh);
     psx_host_overlay_draw(ww, wh);
     if (rt_now_ns() >= slot.expires_ns || rt_has_pending_records() ||

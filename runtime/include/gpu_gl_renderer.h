@@ -202,6 +202,15 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
  * Returns 0 only if a texture could not be created. */
 int  gl_renderer_set_bezel(const void *rgba, int w, int h);
 int  gl_renderer_has_bezel(void);
+/* Side fills: what the side bars around a 4:3 screen shown in a wide view
+ * (force_4_3 presents: movies, menus) contain. Black is the original
+ * pillarbox; the others draw the screen's own image into the bars, dimmed so
+ * the eye stays on the picture. Only the bars change: the picture, guest VRAM
+ * and every capture are untouched. Bezel art, when set, takes precedence.
+ * Takes effect at the next present; safe to call from any thread. */
+enum { GL_SIDE_FILL_BLACK = 0, GL_SIDE_FILL_MIRROR = 1, GL_SIDE_FILL_STRETCH = 2,
+       GL_SIDE_FILL_REPEAT = 3 };
+void gl_renderer_set_side_fill(int mode);
 /* Post-process anti-aliasing of the composed game image ([video]
  * antialiasing_mode, PSX_AA_MODE). Off by default; OSD and bezel are not
  * filtered and guest VRAM is never touched. Takes effect at the next present;

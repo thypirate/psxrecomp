@@ -2078,6 +2078,17 @@ extern "C" int psx_mod_set_load_acceleration(
 extern "C" void psx_mod_set_widescreen_band_extension(int enabled) {
     gpu_ws_set_band_extension(enabled);
 }
+
+extern "C" int psx_mod_set_side_fill(int mode) {
+    static_assert(PSX_MOD_SIDE_FILL_BLACK == GL_SIDE_FILL_BLACK &&
+                  PSX_MOD_SIDE_FILL_MIRROR == GL_SIDE_FILL_MIRROR &&
+                  PSX_MOD_SIDE_FILL_STRETCH == GL_SIDE_FILL_STRETCH &&
+                  PSX_MOD_SIDE_FILL_REPEAT == GL_SIDE_FILL_REPEAT,
+                  "mod side-fill modes mirror the renderer's");
+    if (mode < PSX_MOD_SIDE_FILL_BLACK || mode > PSX_MOD_SIDE_FILL_REPEAT) return 0;
+    gl_renderer_set_side_fill(mode);
+    return 1;
+}
 static PSXModLoadPredicate g_mod_load_predicate = nullptr;
 extern "C" void psx_mod_set_load_predicate(PSXModLoadPredicate predicate) {
     g_mod_load_predicate = predicate;
@@ -22862,6 +22873,7 @@ int main(int argc, char** argv) {
         g_mod_load_release_frames = -1;
         g_mod_load_predicate = nullptr;
         gpu_ws_set_band_extension(0);
+        gl_renderer_set_side_fill(GL_SIDE_FILL_BLACK);
         g_mod_disc_speed_divisor = -1;
         g_mod_disc_instant_rate = -1;
         g_turbo_audio_sink_enabled = g_turbo_audio_sink_config_enabled;
