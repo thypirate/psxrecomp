@@ -1,6 +1,8 @@
 include_guard(GLOBAL)
 option(PSX_SHARED_PRESENT_IMAGES "Share completed temporal images with hold-last" ON)
-option(PSX_GPU_DISPLAY_HISTORY "Retain forensic VRAM history on the GPU until export" "${WIN32}")
+# ON on every platform: the CPU path reads all of VRAM back every frame and waits for the GPU, which on macOS
+# (M1, SF3 1440p 16:9 Smooth 60) cut 60 fps to 41-57. The GPU path is plain GL (blit into a pooled R16UI image).
+option(PSX_GPU_DISPLAY_HISTORY "Retain forensic VRAM history on the GPU until export" ON)
 
 # Presentation-only ownership: this does not alter simulation or peer identity.
 function(psxrecomp_present_images target)
