@@ -9297,6 +9297,32 @@ static void handle_gl_ws_ablate(int id, const char *json)
     send_fmt("{\"id\":%d,\"ok\":true,\"mode\":%d}", id, gl_renderer_get_ws_ablate());
 }
 
+/* gl_fast_paths: how often the renderer's GPU shortcuts ran (gpu_gl_renderer.c):
+ * native-wide mirrors replayed into the reveal margins only (PSX_GL_WIDE_MARGINS=0
+ * turns it off). */
+static void handle_gl_fast_paths(int id, const char *json)
+{
+    (void)json;
+    extern void gl_renderer_fast_path_counts(uint64_t *wide_margin_cmds);
+    uint64_t m = 0; gl_renderer_fast_path_counts(&m);
+    send_fmt("{\"id\":%d,\"ok\":true,\"wide_margin_cmds\":%llu}", id, (unsigned long long)m);
+}
+
+/* pgpu_stats: presentation-provider (Smooth Motion in-between) render totals:
+ * renders, triangles, draw calls, images drawn on the per-triangle stencil path,
+ * depth clears, triangles drawn one by one, of them semi-transparent. */
+static void handle_pgpu_stats(int id, const char *json)
+{
+    (void)json;
+    extern void psx_presentation_gpu_stats(uint64_t out[7]);
+    uint64_t v[7]; psx_presentation_gpu_stats(v);
+    send_fmt("{\"id\":%d,\"ok\":true,\"renders\":%llu,\"tris\":%llu,\"draws\":%llu,"
+             "\"stencil_images\":%llu,\"depth_clears\":%llu,\"single_tris\":%llu,\"semi_tris\":%llu}", id,
+             (unsigned long long)v[0], (unsigned long long)v[1], (unsigned long long)v[2],
+             (unsigned long long)v[3], (unsigned long long)v[4], (unsigned long long)v[5],
+             (unsigned long long)v[6]);
+}
+
 static void handle_gl_interp(int id, const char *json)
 {
     (void)json;
@@ -17067,6 +17093,8 @@ static const CmdEntry s_commands[] = {
     { "bloom",             handle_bloom },
     { "dithering",         handle_dithering },
     { "gl_ws_ablate",      handle_gl_ws_ablate },
+    { "gl_fast_paths",     handle_gl_fast_paths },
+    { "pgpu_stats",        handle_pgpu_stats },
     { "gl_interp",         handle_gl_interp },
     { "render_pass_stats", handle_render_pass_stats },
     { "openxr_stats", handle_openxr_stats },

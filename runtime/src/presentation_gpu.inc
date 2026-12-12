@@ -511,7 +511,9 @@ static int pgpu_depth_jump(PgpuDepth *d,const PsxPresentationTriangle *t) {
     const int jump=d->used && s_pgxp_depth_threshold>0.0f && avg-d->last>=s_pgxp_depth_threshold;
     d->last=avg;return jump;
 }
+static uint64_t s_pgpu_st_depth_clears;
 static void pgpu_depth_clear(void) {
+    ++s_pgpu_st_depth_clears;
     glDisable(GL_SCISSOR_TEST);glDepthMask(GL_TRUE);glClearDepth(1.0);
     glClear(GL_DEPTH_BUFFER_BIT);glDepthMask(GL_FALSE);
 }
@@ -555,6 +557,13 @@ static void pgpu_texture_vertices(float *vertices,const PsxPresentationTriangle 
         out[20]=(float)m->texture_window;out[26]=m->filter;
     }
 }
+/* In-between cost counters (debug server pgpu_stats). */
+static uint64_t s_pgpu_st_renders,s_pgpu_st_tris,s_pgpu_st_draws,s_pgpu_st_stencil_images,
+    s_pgpu_st_single_tris,s_pgpu_st_semi_tris;
+void psx_presentation_gpu_stats(uint64_t out[7]) {
+    out[0]=s_pgpu_st_renders;out[1]=s_pgpu_st_tris;out[2]=s_pgpu_st_draws;out[3]=s_pgpu_st_stencil_images;
+    out[4]=s_pgpu_st_depth_clears;out[5]=s_pgpu_st_single_tris;out[6]=s_pgpu_st_semi_tris;
+}
 static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
     const PsxPresentationMaterial *mat,uint32_t materials,int strict) {
     GL_RT_SYNC("presentation_render");
@@ -582,6 +591,7 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
     int needs_stencil=strict;
     for(uint32_t i=0;i<count && !needs_stencil;++i)
         needs_stencil=(mat[tri[i].resource].flags&PSX_PRESENTATION_MASK_CHECK)!=0;
+    ++s_pgpu_st_renders;s_pgpu_st_tris+=count;s_pgpu_st_stencil_images+=needs_stencil?1:0;
     // The depth buffer starts clear, as the native one after a present or a
     // new drawing area; untouched while no triangle asks for depth.
     PgpuDepth dstate={0,0.0f};
@@ -635,12 +645,13 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
             if(!needs_stencil && m->semi<0) {
                 glDisable(GL_BLEND);glDisable(GL_STENCIL_TEST);
                 if(depth)depth_mesh_begin(depth,(GLsizei)(batch*3),s_pgpu_tex_zbias,s_pgpu_semipass);
-                p_glUniform1i(s_pgpu_semipass,0);glDrawArrays(GL_TRIANGLES,0,(GLsizei)(batch*3));
+                p_glUniform1i(s_pgpu_semipass,0);glDrawArrays(GL_TRIANGLES,0,(GLsizei)(batch*3));++s_pgpu_st_draws;
                 if(depth)depth_mesh_end(depth,(GLsizei)(batch*3),s_pgpu_tex_zbias,s_pgpu_semipass);
                 i+=batch-1;continue;
             }
             // Explicit STP classes keep the private stencil exact, including
             // destination masking, without deferred native-stencil state.
+            ++s_pgpu_st_single_tris;s_pgpu_st_semi_tris+=m->semi>=0;s_pgpu_st_draws+=2;
             glDisable(GL_BLEND);mask_stencil_ex(mask,check);
             if(depth)depth_mesh_begin(depth,3,s_pgpu_tex_zbias,s_pgpu_semipass);
             p_glUniform1i(s_pgpu_semipass,1);glDrawArrays(GL_TRIANGLES,0,3);
@@ -657,6 +668,7 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
                 out[5]=depth ? -pgpu_depth_code(v->depth,mask,(m->flags&PSX_PRESENTATION_DITHER)!=0)
                              : (float)mask+((m->flags&PSX_PRESENTATION_DITHER)?262144.0f:0);
             }
+            ++s_pgpu_st_draws;
             p_glUseProgram(s_pgpu_geo_prog);
             p_glBindVertexArray(s_pgpu_geo_vao);p_glBindBuffer(PSXGL_ARRAY_BUFFER,s_pgpu_geo_vbo);
             p_glBufferData(PSXGL_ARRAY_BUFFER,sizeof vertices,vertices,PSXGL_STREAM_DRAW);

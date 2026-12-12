@@ -4321,6 +4321,7 @@ typedef struct {
     int     wdx;             /* its x shift (wide_dx()) */
     float   wscale, wcenter; /* its backdrop stretch (wide_bd_scale) */
     int     wsx, wsy, wsw, wsh;  /* its wide-surface scissor (native px) */
+    uint8_t wmargins;        /* mirror only the reveal margins (centre canonical) */
     uint8_t depth;           /* PGXP depth mode (depth_apply) */
 } HiCmd;
 static int s_hq_depth_cur = 0;   /* depth mode of the batch being queued */
@@ -4396,6 +4397,19 @@ static void hiw_wide_set(HiCmd *c, int gate) {
         c->wsw = g_wide_w - view_pad_left - view_pad_right;
         wide_band_rows(&c->wsy, &c->wsh);
     }
+    /* While the centre is canonical, every reader of the wide surface (present,
+     * pass capture, dumps, the dynamic-resolution rescale) takes its centre
+     * columns from the hr surface (wide_blit_center), so a mirror drawn there is
+     * overwritten unread. Replay such a mirror into the two margins only: at
+     * 16:9 that is a quarter of the width, and the centre was most of the
+     * mirror's fill (SF3 PGXP 1440p on an M1: the mirror pushed 16:9 under 60). */
+    static int margins_on = -1;   /* PSX_GL_WIDE_MARGINS=0: mirror the full width, as before */
+    if (margins_on < 0) {
+        const char *e = getenv("PSX_GL_WIDE_MARGINS");
+        margins_on = !(e && e[0] == '0');
+    }
+    c->wmargins = (uint8_t)(margins_on && !s_hiw && wide_center_is_canonical() &&
+                            g_wide_off > 0 && g_wide_w > 2 * g_wide_off);
 }
 
 /* Queue a textured batch for the window, and its native-wide mirror when
@@ -4430,6 +4444,11 @@ static int hiw_enqueue_geo(const float *verts, int nverts, int semi, int mask,
 /* Replay the queued native-wide mirrors, in order, into their wide surfaces:
  * the state wide_target_begin sets (full-width scissor, the draw area's rows,
  * the S sample-grid shift) plus each entry's shift and backdrop stretch. */
+static uint64_t s_wide_margin_cmds = 0;   /* mirrors replayed into the margins only */
+/* Debug server gl_fast_paths: how often each GPU shortcut ran. */
+void gl_renderer_fast_path_counts(uint64_t *wide_margin_cmds) {
+    *wide_margin_cmds = s_wide_margin_cmds;
+}
 static void hiw_replay_wide(void) {
     int S = s_out_scale, any = 0, cur = 0;
     GLuint bound = 0;
@@ -4455,7 +4474,18 @@ static void hiw_replay_wide(void) {
             bound = c->wfbo;
             cur = 0;
         }
-        glScissor(c->wsx * S, c->wsy * S, c->wsw * S, c->wsh * S);
+        /* The command's scissor, or its parts in the two reveal margins. */
+        int rx[2], rw[2], nr = 0;
+        if (c->wmargins) {
+            const int x1 = c->wsx + c->wsw, cl = g_wide_off, cr = g_wide_w - g_wide_off;
+            const int lx1 = x1 < cl ? x1 : cl, rx0 = c->wsx > cr ? c->wsx : cr;
+            if (lx1 > c->wsx) { rx[nr] = c->wsx; rw[nr] = lx1 - c->wsx; nr++; }
+            if (x1 > rx0)     { rx[nr] = rx0;    rw[nr] = x1 - rx0;     nr++; }
+            s_wide_margin_cmds++;
+        } else {
+            rx[0] = c->wsx; rw[0] = c->wsw; nr = 1;
+        }
+        if (!nr || c->wsh <= 0) continue;
         if (c->kind == HQ_TEX) {
             if (cur != HQ_TEX) {
                 p_glUseProgram(s_tex_prog);
@@ -4470,9 +4500,12 @@ static void hiw_replay_wide(void) {
             p_glUniform1i(s_uMaskset, c->mask);
             p_glBufferData(PSXGL_ARRAY_BUFFER, (ptrdiff_t)((size_t)c->vcount * TEXV * sizeof(float)),
                            s_hq_v + c->vfirst, PSXGL_STREAM_DRAW);
-            depth_apply_ex(c->depth, 1, c->vcount);
-            tex_draw_passes_ex(c->vcount, c->semi, c->mask, c->check, 0, -1);
-            depth_restore_ex(c->depth, 1, c->vcount);
+            for (int r = 0; r < nr; r++) {
+                glScissor(rx[r] * S, c->wsy * S, rw[r] * S, c->wsh * S);
+                depth_apply_ex(c->depth, 1, c->vcount);
+                tex_draw_passes_ex(c->vcount, c->semi, c->mask, c->check, 0, -1);
+                depth_restore_ex(c->depth, 1, c->vcount);
+            }
         } else {
             if (cur != HQ_GEO) {
                 p_glUseProgram(s_geo_prog);
@@ -4483,13 +4516,16 @@ static void hiw_replay_wide(void) {
             p_glUniform1f(s_geo_uXoff, (float)c->wdx);
             p_glUniform1f(s_geo_uXscale, c->wscale);
             p_glUniform1f(s_geo_uXcenter, c->wcenter);
-            if (c->semi >= 0) apply_psx_blend(c->semi); else glDisable(GL_BLEND);
-            mask_stencil_ex(c->mask, c->check);
             p_glBufferData(PSXGL_ARRAY_BUFFER, (ptrdiff_t)((size_t)c->vcount * 6 * sizeof(float)),
                            s_hq_v + c->vfirst, PSXGL_STREAM_DRAW);
-            depth_apply_ex(c->depth, 0, c->vcount);
-            BCLS_DRAW(c->semi, c->depth, c->mask, c->check, -1, glDrawArrays(GL_TRIANGLES, 0, c->vcount));
-            depth_restore_ex(c->depth, 0, c->vcount);
+            for (int r = 0; r < nr; r++) {
+                glScissor(rx[r] * S, c->wsy * S, rw[r] * S, c->wsh * S);
+                if (c->semi >= 0) apply_psx_blend(c->semi); else glDisable(GL_BLEND);
+                mask_stencil_ex(c->mask, c->check);
+                depth_apply_ex(c->depth, 0, c->vcount);
+                BCLS_DRAW(c->semi, c->depth, c->mask, c->check, -1, glDrawArrays(GL_TRIANGLES, 0, c->vcount));
+                depth_restore_ex(c->depth, 0, c->vcount);
+            }
         }
     }
     if (!any) return;
