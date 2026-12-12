@@ -4857,6 +4857,31 @@ static void sdl_audio_pump(bool discard_output = false) {
  *     re-trigger within a few frames; without the debounce the mute would
  *     flicker audibly), then resume pumping with a rising ramp applied
  *     across the first ~50 ms of samples (sdl_audio_pump above). */
+/* PSX_X_AUDIO_FAST_RESUME (OFF by default): after an underrun the bridge
+ * normally stays silent until its ring is back at the full target (180 ms),
+ * so a short producer stall costs at least ~200 ms of silence. ON = after an
+ * underrun only, resume (with the bridge's usual 3 ms fade-in) once a small
+ * reserve is buffered, and refill toward the target while playing. Startup and
+ * a depleted turbo sink still prime at the full target. Value: 0/off, 1/on
+ * (= 30 ms), or a reserve in ms (10..1000; at or above the target it has no
+ * effect). A bad value means OFF. The active reserve is reported by the
+ * audio_stats TCP command (out.fast_resume_ms). */
+static double audio_fast_resume_from_env(void) {
+    const char *v = getenv("PSX_X_AUDIO_FAST_RESUME");
+    if (!v || !*v) return 0.0;
+    std::string s(v);
+    for (char &c : s) c = (char)std::tolower((unsigned char)c);
+    if (s == "0" || s == "off" || s == "false" || s == "no") return 0.0;
+    if (s == "1" || s == "on" || s == "true" || s == "yes") return 30.0;
+    char *end = nullptr;
+    const double ms = std::strtod(v, &end);
+    if (end == v || *end || !(ms >= 10.0 && ms <= 1000.0)) return 0.0;
+    return ms;
+}
+extern "C" double psx_audio_fast_resume_ms(void) {
+    return s_drc_ready ? s_drc.cfg.fast_resume_ms : 0.0;
+}
+
 /* Bridge/legacy output health, surfaced through the audio_stats TCP command
  * (debug_server.c) — no stderr probe; rule 3. */
 extern "C" int psx_audio_out_stats(double *fill_ms, double *target_ms,
@@ -23533,6 +23558,7 @@ session_reboot:
                 cfg.source_rate = 44100.0;            /* SPU render rate */
                 cfg.host_rate   = (double)have.freq;  /* actual device rate */
                 cfg.target_ms   = (double)resolved_audio_buffer_ms;
+                cfg.fast_resume_ms = audio_fast_resume_from_env();
                 if (rab_init(&s_drc, &cfg) == 0) { s_drc_ready = true; ++audio_bridge_inits; }
             }
             g_audio_host_rate = have.freq;
