@@ -461,8 +461,11 @@ static int build_module(const BmToolchain *tk, const char *dump_path,
     int rc;
     const char *compiler = tk->has_gcc ? "gcc" : "tcc";
     snprintf(flavor, sizeof(flavor), "%d", (int)PSX_OVERLAY_FLAVOR);
+    /* -u: unbuffered. Into a pipe Python's stdout is block-buffered, so every
+     * stage line arrived when the builder exited and the progress callback sat
+     * at its first value for the whole ~2.5-minute build. */
     if (!append_q(cmd, sizeof(cmd), tk->python) ||
-        !append_s(cmd, sizeof(cmd), " ") || !append_q(cmd, sizeof(cmd), tk->builder) ||
+        !append_s(cmd, sizeof(cmd), " -u ") || !append_q(cmd, sizeof(cmd), tk->builder) ||
         !append_s(cmd, sizeof(cmd), " --dump ") || !append_q(cmd, sizeof(cmd), dump_path) ||
         !append_s(cmd, sizeof(cmd), " --toolchain ") || !append_q(cmd, sizeof(cmd), tk->dir) ||
         !append_s(cmd, sizeof(cmd), " --stem ") || !append_s(cmd, sizeof(cmd), stem) ||

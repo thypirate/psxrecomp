@@ -242,6 +242,7 @@ extern "C" void psx_game_codegen_forward_if_built(int argc, char** argv);
 #endif
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cerrno>
 #include <mutex>
 #include <thread>
@@ -3574,6 +3575,155 @@ static std::string bios_accepted_images() {
     return s.empty() ? std::string("(this build ships its own BIOS)") : s;
 }
 
+/* First build of a BIOS module at launch (validate_bios_for_launch below).
+ * It takes about 2.5 minutes on a fast PC. A modal box used to announce it,
+ * then nothing was on screen while the compiler ran. Now the build runs on a
+ * worker thread (the launcher's ae_bios_prepare job runs the same acquire on a
+ * worker) and the main thread keeps a small window up with the builder's stage,
+ * a bar from the fraction psx_bios_module reports, and the elapsed time.
+ * Unattended starts get no window, as they got no box. */
+struct BiosBuildProgress {
+    std::mutex mu;
+    float pct = 0.0f;
+};
+
+static void bios_build_progress_cb(void* ctx, float pct, const char* msg) {
+    (void)msg;   /* stage lines map to pct; other builder lines are noise here */
+    BiosBuildProgress* p = static_cast<BiosBuildProgress*>(ctx);
+    if (pct < 0.0f) return;
+    std::lock_guard<std::mutex> lk(p->mu);
+    p->pct = pct;
+}
+
+/* Stage names for the fractions psx_bios_module.c's report_line gives. ASCII
+ * only: SDL's debug font has no other glyphs. */
+static const char* bios_build_stage(float pct) {
+    if (pct < 0.15f) return "Reading your BIOS image";
+    if (pct < 0.30f) return "Recompiling your BIOS";
+    if (pct < 0.90f) return "Compiling (the long step)";
+    if (pct < 1.00f) return "Checking the result";
+    return "Ready";
+}
+
+#if !defined(PSX_SDL_NO_RENDER)
+static void bios_build_fill(SDL_Renderer* r, int x, int y, int w, int h) {
+#if defined(PSX_SDL3)
+    const SDL_FRect rc = {(float)x, (float)y, (float)w, (float)h};
+#else
+    const SDL_Rect rc = {x, y, w, h};
+#endif
+    SDL_RenderFillRect(r, &rc);
+}
+#endif
+
+static const PsxBiosBackend* bios_module_build_with_window(
+        const std::string& dump, const char* image_id, char* err, size_t err_cap) {
+    const bool show = !frontend_unattended();
+    const bool had_video = SDL_WasInit(SDL_INIT_VIDEO) != 0;
+    bool video = had_video;
+    if (show && !had_video) video = SDL_InitSubSystem(SDL_INIT_VIDEO) == 0;
+    if (!show || !video) {
+        return psx_bios_module_acquire(dump.c_str(), s_bios_exe_dir.c_str(),
+                                       /*allow_build=*/1, err, err_cap);
+    }
+
+    /* Layout in a 320x72 logical space, scaled to the window's pixels. */
+    const int LW = 320, LH = 72, WIN_SCALE = 2;
+    SDL_Window* win = SDL_CreateWindow("Preparing your BIOS",
+        SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+        LW * WIN_SCALE, LH * WIN_SCALE, 0);
+    SDL_Renderer* ren = nullptr;
+#if !defined(PSX_SDL_NO_RENDER)
+    if (win) ren = SDL_CreateRenderer(win, -1, 0);
+#endif
+
+    BiosBuildProgress prog;
+    std::atomic<bool> done{false};
+    const PsxBiosBackend* result = nullptr;
+    psx_bios_module_set_progress(bios_build_progress_cb, &prog);
+    std::thread worker([&] {
+        result = psx_bios_module_acquire(dump.c_str(), s_bios_exe_dir.c_str(),
+                                         /*allow_build=*/1, err, err_cap);
+        done.store(true);
+    });
+
+    const auto t0 = std::chrono::steady_clock::now();
+    const std::string heading = std::string("Preparing your BIOS (") +
+        (image_id ? image_id : "BIOS") + ")";
+    int last_title_sec = -1;
+    while (!done.load()) {
+        /* Drain events so the window stays responsive. Closing it does not
+         * stop the build: the compiler cannot be abandoned half way. */
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) {}
+        float pct;
+        {
+            std::lock_guard<std::mutex> lk(prog.mu);
+            pct = prog.pct;
+        }
+        const double secs = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - t0).count();
+        const int isec = (int)secs;
+        char elapsed[64];
+        std::snprintf(elapsed, sizeof(elapsed), "%d:%02d elapsed. Once only.",
+                      isec / 60, isec % 60);
+        if (win && isec != last_title_sec) {
+            char title[128];
+            std::snprintf(title, sizeof(title), "Preparing your BIOS - %d%% - %d:%02d",
+                          (int)(pct * 100.0f + 0.5f), isec / 60, isec % 60);
+            SDL_SetWindowTitle(win, title);
+            last_title_sec = isec;
+        }
+#if !defined(PSX_SDL_NO_RENDER)
+        if (ren) {
+            int ow = 0, oh = 0;
+#if defined(PSX_SDL3)
+            SDL_GetRenderOutputSize(ren, &ow, &oh);
+            SDL_SetRenderScale(ren, ow > 0 ? (float)ow / LW : 1.0f,
+                               oh > 0 ? (float)oh / LH : 1.0f);
+#else
+            SDL_GetRendererOutputSize(ren, &ow, &oh);
+            SDL_RenderSetScale(ren, ow > 0 ? (float)ow / LW : 1.0f,
+                               oh > 0 ? (float)oh / LH : 1.0f);
+#endif
+            SDL_SetRenderDrawColor(ren, 24, 26, 30, 255);
+            SDL_RenderClear(ren);
+            /* Bar track, filled part, and a block sliding through the rest so
+             * the long compile step visibly moves. */
+            const int bx = 12, by = 34, bw = LW - 24, bh = 10;
+            const int fill = (int)(bw * (pct < 0.02f ? 0.02f : pct > 1.0f ? 1.0f : pct));
+            SDL_SetRenderDrawColor(ren, 52, 56, 64, 255);
+            bios_build_fill(ren, bx, by, bw, bh);
+            SDL_SetRenderDrawColor(ren, 70, 150, 230, 255);
+            bios_build_fill(ren, bx, by, fill, bh);
+            const int rest = bw - fill, block = 24;
+            if (rest > block) {
+                const int off = (int)(secs * 60.0) % (rest - block);
+                SDL_SetRenderDrawColor(ren, 90, 98, 112, 255);
+                bios_build_fill(ren, bx + fill + off, by, block, bh);
+            }
+#if defined(PSX_SDL3) && SDL_VERSION_ATLEAST(3, 2, 0)
+            SDL_SetRenderDrawColor(ren, 230, 232, 236, 255);
+            SDL_RenderDebugText(ren, (float)bx, 8.0f, heading.c_str());
+            SDL_RenderDebugText(ren, (float)bx, 20.0f, bios_build_stage(pct));
+            SDL_SetRenderDrawColor(ren, 150, 156, 166, 255);
+            SDL_RenderDebugText(ren, (float)bx, 52.0f, elapsed);
+#endif
+            SDL_RenderPresent(ren);
+        }
+#endif
+        SDL_Delay(33);
+    }
+    worker.join();
+    psx_bios_module_set_progress(nullptr, nullptr);
+#if !defined(PSX_SDL_NO_RENDER)
+    if (ren) SDL_DestroyRenderer(ren);
+#endif
+    if (win) SDL_DestroyWindow(win);
+    if (!had_video) SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    return result;
+}
+
 /* Identity-gate a player-chosen BIOS and activate its backend on success. */
 static bool validate_bios_for_launch(const std::filesystem::path& path) {
     uint32_t crc = 0; uint64_t size = 0;
@@ -3582,22 +3732,20 @@ static bool validate_bios_for_launch(const std::filesystem::path& path) {
 
     /* Not linked, but this build can build it from the player's dump
      * (docs/BIOS_SELECTION.md, "player-side backend build"). A cached
-     * module loads silently; a first build is announced, since it can take
-     * a minute with gcc, and its failure explained before falling through
-     * to the ordinary mismatch/fallback path. */
+     * module loads silently; a first build shows a progress window
+     * (bios_module_build_with_window), and its failure is explained before
+     * falling through to the ordinary mismatch/fallback path. */
     if (bios_module_supported_here() &&
         psx_bios_module_known_id(crc, (uint32_t)size)) {
         const std::string dump = path.string();
         char err[256] = {0};
-        if (!psx_bios_module_is_cached(dump.c_str(), s_bios_exe_dir.c_str())) {
-            launcher_info("Preparing your BIOS",
-                std::string(psx_bios_module_known_id(crc, (uint32_t)size)) +
-                " is not part of this build, so it will be compiled from your "
-                "own image now. This happens once and can take a minute; the "
-                "game starts when it finishes.");
-        }
-        const PsxBiosBackend* m = psx_bios_module_acquire(
-            dump.c_str(), s_bios_exe_dir.c_str(), /*allow_build=*/1, err, sizeof(err));
+        const PsxBiosBackend* m =
+            psx_bios_module_is_cached(dump.c_str(), s_bios_exe_dir.c_str())
+                ? psx_bios_module_acquire(dump.c_str(), s_bios_exe_dir.c_str(),
+                                          /*allow_build=*/1, err, sizeof(err))
+                : bios_module_build_with_window(
+                      dump, psx_bios_module_known_id(crc, (uint32_t)size),
+                      err, sizeof(err));
         if (m) return psx_bios_activate(m) != 0;
         launcher_warning("BIOS Not Prepared",
             std::string("Could not build a backend for this BIOS: ") + err +
