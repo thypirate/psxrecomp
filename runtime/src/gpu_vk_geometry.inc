@@ -359,7 +359,8 @@ static int vk_geometry_source(int x, int y, int w, int h, int force_4_3, int cro
     s_geometry.have_display = !force_4_3;
     int selected[4] = {0};
     if (!repeated || force_4_3 || !vk_geometry_output_ready(s_geometry.output) ||
-        !s_geometry_provider(s_geometry_provider_user, x, y, w, h, repeated, selected) ||
+        !s_geometry_provider(s_geometry_provider_user, x, y, w, h,
+                             psx_present_host_late() ? 2 : 1, selected) ||
         selected[0] < 0 || selected[1] < 0 || selected[2] != w || selected[3] != h ||
         selected[0] > VRAM_W - w || selected[1] > VRAM_H - h) return 0;
     memcpy(crop, selected, sizeof selected);

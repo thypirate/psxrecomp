@@ -642,6 +642,31 @@ static uint64_t s_fps_last_frame = 0;
 static std::string s_fps_base_title;
 static int      s_fps_telemetry_enabled = -1; /* -1 = unread env */
 static FramePacer s_frame_pacer = { 0 };
+/* Late presentation. The guest advances one vblank per present, so a GPU that
+ * cannot draw every frame in time slows the game, and its sound with it, until
+ * the audio output runs dry (SF3 on an M1 at 16:9 with Smooth Motion: 50 fps,
+ * the music cutting out). s_late_clock compares presented guest vblanks with
+ * wall time (present_sync.h); while the guest is a whole period or more behind,
+ * a presentation provider is told so (repeated == 2, presentation_gpu.h) and
+ * keeps the native frame instead of drawing an optional in-between, until the
+ * guest has caught up. Native frames are always presented.
+ * PSX_LATE_PRESENT=0 turns it off for A/B runs. */
+static PsxLateClock s_late_clock = { 0 };
+static std::atomic<int> s_present_late{0};
+static uint64_t s_late_vblanks = 0;   /* vblanks presented while late */
+extern "C" int psx_present_host_late(void) {
+    return s_present_late.load(std::memory_order_relaxed);
+}
+/* Debug server (audio_stats late_vblanks). */
+extern "C" uint64_t psx_present_late_vblanks(void) { return s_late_vblanks; }
+static int late_present_enabled(void) {
+    static int s_enabled = -1;
+    if (s_enabled < 0) {
+        const char *e = std::getenv("PSX_LATE_PRESENT");
+        s_enabled = !(e && e[0] == '0' && e[1] == '\0');
+    }
+    return s_enabled;
+}
 /* Turbo-through-loads presents: wall-clock time of the last one. */
 static uint64_t s_turbo_last_present = 0;
 static int      s_fmv_skip_present_skip = 0;
@@ -11300,6 +11325,23 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         if (sim != 0u && sim != 0xffffffffu &&
             sim > s_netplay_present_sim_watermark)
             s_netplay_present_sim_watermark = sim;
+    }
+
+    /* Late presentation (s_late_clock): measured here, after the wall-clock
+     * pacer and before this vblank's present. Netplay and self-check resims
+     * keep their own cadence and never count as late. */
+    {
+        int late = 0;
+        if (!psx_netplay_active() && !psx_selfcheck_resim_active() &&
+            late_present_enabled() && g_frame_period_ms > 0.0) {
+            const uint64_t freq = SDL_GetPerformanceFrequency();
+            const uint64_t period =
+                (uint64_t)((double)freq * (g_frame_period_ms / 1000.0));
+            late = psx_late_clock_tick(&s_late_clock, SDL_GetPerformanceCounter(),
+                                       period, 12u) >= 1u;
+        }
+        if (late) ++s_late_vblanks;
+        s_present_late.store(late, std::memory_order_relaxed);
     }
 
     /* ---- Display from our VRAM ---- */

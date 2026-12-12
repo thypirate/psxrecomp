@@ -7605,6 +7605,7 @@ extern int psx_audio_out_stats(double *fill_ms, double *target_ms,
                                int *legacy, int *host_rate);
 /* Active PSX_X_AUDIO_FAST_RESUME reserve in ms (main.cpp); 0 = off. */
 extern double psx_audio_fast_resume_ms(void);
+extern uint64_t psx_present_late_vblanks(void);
 
 static void handle_audio_stats(int id, const char *json)
 {
@@ -7632,7 +7633,8 @@ static void handle_audio_stats(int id, const char *json)
              "\"fill_ms\":%.1f,\"target_ms\":%.1f,\"underruns\":%llu,"
              "\"overflow_drops\":%llu,"
              "\"correction\":%.5f,\"fast_resume_ms\":%.1f},"
-             "\"spu_out\":{\"queued\":%u,\"drops\":%llu}}",
+             "\"spu_out\":{\"queued\":%u,\"drops\":%llu},"
+             "\"late_vblanks\":%llu}",
              id,
              (unsigned long long)st.tap_frames[0],
              (unsigned long long)st.tap_nonzero[0],
@@ -7659,7 +7661,8 @@ static void handle_audio_stats(int id, const char *json)
              (unsigned long long)overflow_drops,
              correction, psx_audio_fast_resume_ms(),
              spu_output_available(),
-             (unsigned long long)spu_output_overflow_drops());
+             (unsigned long long)spu_output_overflow_drops(),
+             (unsigned long long)psx_present_late_vblanks());
 }
 
 static void handle_audio_wav(int id, const char *json)

@@ -47,4 +47,35 @@ static inline int psx_render_workers_should_start(int active, int configured,
     return sync && !sync_tried;
 }
 
+/* Guest time against wall time, one tick per presented guest vblank. The
+ * guest advances one vblank per present, so when presenting is slower than
+ * the guest's period (a GPU that cannot draw every frame in time), the game
+ * and its sound run slower than real time and the audio output runs dry.
+ * The clock reports how many whole periods the guest is behind, so the
+ * presentation can drop optional work until it catches up.
+ *
+ * No credit is banked: a guest paced slightly faster than its period (a 60 Hz
+ * panel and a 59.94 Hz guest) never builds up a lead that would hide a later
+ * slowdown. Debt beyond max_periods (a pause, a menu, a fast-forward that
+ * skipped the ticks) is forgiven and the clock starts over. */
+typedef struct PsxLateClock {
+    unsigned long long next; /* when the next vblank is due; 0 = not started */
+} PsxLateClock;
+
+static inline unsigned psx_late_clock_tick(PsxLateClock *c, unsigned long long now,
+                                           unsigned long long period,
+                                           unsigned max_periods) {
+    if (!period)
+        return 0;
+    if (c->next == 0 || now >= c->next + period * max_periods) {
+        c->next = now + period;
+        return 0;
+    }
+    const unsigned long long due = c->next;
+    c->next = due + period;
+    if (c->next > now + period)
+        c->next = now + period;
+    return now > due ? (unsigned)((now - due) / period) : 0u;
+}
+
 #endif

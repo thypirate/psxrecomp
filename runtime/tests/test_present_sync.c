@@ -32,6 +32,14 @@ static void check_workers(int active, int configured, int configured_tried, int 
     }
 }
 
+static void check_late(PsxLateClock *c, unsigned long long now, unsigned expected) {
+    const unsigned actual = psx_late_clock_tick(c, now, 1000, 12);
+    if (actual != expected) {
+        fprintf(stderr, "late(%llu): got %u expected %u\n", now, actual, expected);
+        ++failures;
+    }
+}
+
 int main(void) {
     const double panels[] = {60, 75, 120, 144, 165, 240};
     for (unsigned i = 0; i < sizeof panels / sizeof panels[0]; ++i) {
@@ -66,6 +74,44 @@ int main(void) {
     check_workers(1, 0, 1, 1, 0, 0); /* already running */
     check_workers(1, 1, 0, 1, 0, 0);
     check_workers(0, 1, 1, 1, 0, 1); /* configured start failed, synchronized swaps retry once */
-    puts(failures ? "present sync FAILED" : "present sync and worker pacing passed (60 cases)");
+    {
+        /* Late clock, period 1000 ticks, debt forgiven beyond 12 periods. */
+        PsxLateClock c = {0};
+        unsigned long long t = 5000;
+        check_late(&c, t, 0);                 /* first tick starts the clock */
+        for (int i = 0; i < 100; ++i) {       /* on time */
+            t += 1000;
+            check_late(&c, t, 0);
+        }
+        for (int i = 0; i < 100; ++i) {       /* a 60 Hz panel pacing a 59.94 Hz guest: no credit */
+            t += 999;
+            check_late(&c, t, 0);
+        }
+        t += 2400;                            /* one slow present */
+        check_late(&c, t, 1);
+        t += 500;                             /* faster presents repay the debt */
+        check_late(&c, t, 0);
+        t += 500;
+        check_late(&c, t, 0);
+        unsigned seen = 0;                    /* sustained 50/60 speed: the debt grows */
+        for (int i = 0; i < 30; ++i) {
+            t += 1200;
+            seen = psx_late_clock_tick(&c, t, 1000, 12);
+        }
+        if (seen < 4) {
+            fprintf(stderr, "late clock: sustained slowness gave %u periods\n", seen);
+            ++failures;
+        }
+        t += 20000;                           /* a pause: debt forgiven, clock restarts */
+        check_late(&c, t, 0);
+        t += 1000;
+        check_late(&c, t, 0);
+        PsxLateClock z = {0};
+        if (psx_late_clock_tick(&z, 100, 0, 12) != 0) { /* unknown period */
+            fprintf(stderr, "late clock: zero period reported late\n");
+            ++failures;
+        }
+    }
+    puts(failures ? "present sync FAILED" : "present sync, worker pacing and late clock passed (70 cases)");
     return failures ? 1 : 0;
 }

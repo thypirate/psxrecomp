@@ -75,7 +75,11 @@ uint64_t psx_presentation_gpu_output_version(void);
 int psx_presentation_gpu_output_ready(uint64_t output_version);
 /* Optional title producer, invoked on the GL owner at the ordinary native
  * present boundary. repeated means the same native display region was shown
- * last time. Select an already prepared, GPU-ready private target; output_crop
+ * last time. repeated is 2 when the host is also late: the guest is a whole
+ * frame or more behind wall time because presenting is too slow. Count the
+ * vblank, but keep the native display (return zero) instead of drawing
+ * optional work, so the guest and its sound catch up to real time.
+ * Select an already prepared, GPU-ready private target; output_crop
  * is x,y,width,height in that target. Never execute guest code, read mutable
  * guest state, wait for a scene, or shift the native presentation deadline.
  * A zero result keeps the ordinary native display. Register before starting
@@ -83,6 +87,9 @@ int psx_presentation_gpu_output_ready(uint64_t output_version);
 typedef int (*PsxPresentationProvider)(void *user,int display_x,int display_y,
     int width,int height,int repeated,int output_crop[4]);
 void psx_presentation_gpu_set_provider(PsxPresentationProvider provider,void *user);
+/* Nonzero while the guest is a whole frame or more behind wall time (main.cpp
+ * s_late_clock). The renderers pass it to the provider as repeated == 2. */
+int psx_present_host_late(void);
 /* Inside a provider call: nonzero when the present is native-wide (OpenGL).
  * The output is then wide_width columns, with native display column 0 at
  * column offset (native x maps to x - display_x + offset; geometry past the

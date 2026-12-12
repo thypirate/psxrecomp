@@ -296,7 +296,9 @@ static int presentation_gpu_source(int x,int y,int w,int h,int wide_w,int wide_o
     const int out_w=wide_w>0?wide_w:w;
     if(!s_pgpu_provider || !pgpu_available() || psx_openxr_session_active() || out_w>VRAM_W)return 0;
     s_pgpu_wide_w=wide_w>0?wide_w:0;s_pgpu_wide_off=wide_w>0?wide_off:0;
-    const int provided=s_pgpu_provider(s_pgpu_provider_user,x,y,w,h,repeated,crop);
+    /* repeated == 2: the host is late (presentation_gpu.h); keep the native frame. */
+    const int late=repeated && psx_present_host_late();
+    const int provided=s_pgpu_provider(s_pgpu_provider_user,x,y,w,h,late?2:repeated,crop);
     s_pgpu_wide_w=s_pgpu_wide_off=0;
     if(!provided || !s_pgpu_output ||
         crop[0]<0 || crop[1]<0 || crop[2]!=out_w || crop[3]!=h ||
