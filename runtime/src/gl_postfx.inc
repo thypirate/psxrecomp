@@ -39,7 +39,15 @@
  * them, even when they are additive (which `mask` keeps lit for bloom).
  * A see-through 2D wash (one covering 1/32 of the drawing area or more, or a
  * textured polygon: fades, fog, light pools) keeps the mark instead
- * (bcls_wash in gpu_gl_renderer.c). */
+ * (bcls_wash in gpu_gl_renderer.c).
+ *
+ * A Smooth motion in-between drawn by the presentation GPU
+ * (presentation_gpu.inc) writes its own `mask3d` marks from the producer's
+ * per-triangle mark flags (PSX_PRESENTATION_MARK_*), so it is read fresh like
+ * a native surface. Before, it reused the last native frame's: moving 2D
+ * (a rotating scope reticle) took the 3D look on pixels the old frame had 3D
+ * under, and pulsed at the game's frame rate. That surface keeps no `mask`
+ * marks, so `mask` still reuses the last native one there. */
 /* The GL-free preset parser is compiled into this translation unit (every
  * build and GL fixture that compiles the renderer gets it with no extra
  * source); runtime/tests/test_postfx_chain.c builds it alone. */
@@ -88,6 +96,9 @@ static GLuint s_mask_src_fbo = 0, s_mask_src_rb = 0;
 static int    s_mask_src_tw = 0, s_mask_src_th = 0;
 static int    s_mask_src[4];                /* x0,y0,x1,y1 in source FBO px (y0 = top) */
 static int    s_mask_src_valid = 0, s_mask_ok = 0;
+/* The source is the presentation GPU's in-between surface: it holds `mask3d`
+ * marks only (presentation_gpu.inc), so `mask` and `depth` keep the last. */
+static int    s_mask_src_m3d_only = 0;
 /* Native-wide: the centre's marks come from the hr surface (its copy into
  * the wide surface is colour only). */
 static GLuint s_mask_ctr_fbo = 0, s_mask_ctr_rb = 0;
@@ -102,8 +113,10 @@ static GLint  s_mmap_uUv = -1, s_mmap_uS = -1, s_mmap_uSrc = -1, s_mmap_uDst = -
  * depth-stencil blit is needed (one costs the CPU milliseconds on macOS). */
 typedef struct { GLuint rb, tex, fbo; int w, h; } PfxSurfMask;
 static PfxSurfMask s_smask[2];
-/* `mask3d` (stencil bit 2, "3D on top"): the same, in its own textures. */
-static PfxSurfMask s_smask3d[2];
+/* `mask3d` (stencil bit 2, "3D on top"): the same, in its own textures.
+ * Slot 2: the presentation GPU's in-between surface, which alternates with
+ * the native surface every present (no texture reallocation each time). */
+static PfxSurfMask s_smask3d[3];
 static GLuint s_mask3d_tex = 0, s_mask3d_fbo = 0;
 static int    s_mask3d_w = 0, s_mask3d_h = 0, s_mask3d_ok = 0;
 /* `depth`: each surface's depth-stencil renderbuffer is blitted into a depth
@@ -271,7 +284,8 @@ static GLuint pfx_surface_rb(GLuint fbo) {
     if (fbo == s_hr_fbo) return s_hr_rb;
     for (int i = 0; i < s_hiw_n; i++) if (s_hiw_t[i].fbo == fbo) return s_hiw_t[i].rb;
     const int wi = wide_index(fbo);
-    return wi >= 0 ? s_wide_rb[wi] : 0;
+    if (wi >= 0) return s_wide_rb[wi];
+    return presentation_gpu_marks_rb(fbo);
 }
 /* A displayed rect of a surface in that surface's px (y0 = top row). */
 static void pfx_rect_px(GLuint tex, float tex_w, float tex_h, int x, int y, int w, int h, int out[4],
@@ -312,6 +326,7 @@ static void postfx_note_source(GLuint fbo, GLuint tex, float tex_w, float tex_h,
     if ((!s_bcls_on && !s_pfx_depth_on) || !fbo || !tex || tex_w <= 0.0f || tex_h <= 0.0f) return;
     s_mask_src_rb = pfx_surface_rb(fbo);
     if (!s_mask_src_rb) return;
+    s_mask_src_m3d_only = presentation_gpu_marks_rb(fbo) != 0;
     pfx_rect_px(tex, tex_w, tex_h, x, y, w, h, s_mask_src, &s_mask_src_tw, &s_mask_src_th);
     s_mask_src_fbo = fbo;
     s_mask_src_valid = 1;
@@ -433,7 +448,13 @@ static int pfx_mask_build(int m3d, int fresh, int lw, int lh) {
         pfx_fbo_attach(fbo, *tex);
         *w = lw; *h = lh; *ok = 0;
     }
-    if (fresh && s_mask_src_valid) {
+    if (fresh && s_mask_src_valid && s_mask_src_m3d_only) {
+        if (m3d) {
+            pfx_surf_mask(&sm[2], bit, s_mask_src_rb, s_mask_src_tw, s_mask_src_th, s_mask_src);
+            pfx_mask_map(&sm[2], *fbo, s_mask_src, 0, lw, lh);
+            *ok = 1;
+        }
+    } else if (fresh && s_mask_src_valid) {
         pfx_surf_mask(&sm[0], bit, s_mask_src_rb, s_mask_src_tw, s_mask_src_th, s_mask_src);
         if (s_mask_ctr_valid)
             pfx_surf_mask(&sm[1], bit, s_mask_ctr_rb, s_mask_ctr_tw, s_mask_ctr_th, s_mask_ctr);
@@ -508,7 +529,7 @@ static int pfx_depth_build(int fresh, int lw, int lh) {
         pfx_fbo_attach(&s_depth_fbo, s_depth_tex);
         s_depth_w = lw; s_depth_h = lh; s_depth_ok = 0;
     }
-    if (fresh && s_mask_src_valid) {
+    if (fresh && s_mask_src_valid && !s_mask_src_m3d_only) {
         pfx_surf_depth(0, s_mask_src_fbo, s_mask_src_rb, s_mask_src_tw, s_mask_src_th);
         if (s_mask_ctr_valid)
             pfx_surf_depth(1, s_mask_ctr_fbo, s_mask_ctr_rb, s_mask_ctr_tw, s_mask_ctr_th);

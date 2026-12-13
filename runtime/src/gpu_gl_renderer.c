@@ -4169,6 +4169,9 @@ static int bcls_prim_wash(int semi, const int *xs, const int *ys, int n) {
         }                                                                     \
     } while (0)
 
+/* presentation_gpu.inc: the in-between surface's depth-stencil renderbuffer
+ * when fbo is that surface and it carries `mask3d` marks, else 0. */
+static GLuint presentation_gpu_marks_rb(GLuint fbo);
 #include "gl_postfx.inc"
 
 /* tb_mask / check are the batch's set-mask and the mask-check state it was

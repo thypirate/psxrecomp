@@ -24,6 +24,8 @@ static uint64_t s_pgpu_next_id = 1;
 static GLuint s_pgpu_tex_prog, s_pgpu_geo_prog, s_pgpu_tex_vao, s_pgpu_geo_vao;
 static GLuint s_pgpu_tex_vbo, s_pgpu_geo_vbo, s_pgpu_color, s_pgpu_fbo, s_pgpu_stencil;
 static int s_pgpu_output,s_pgpu_ready,s_pgpu_init_failed;
+/* The completed output carries `mask3d` marks (stencil bit 2, gl_postfx.inc). */
+static int s_pgpu_marks;
 static int s_pgpu_scale;
 static GLint s_pgpu_maskset,s_pgpu_semimode,s_pgpu_semipass,s_pgpu_tex_zbias,s_pgpu_geo_zbias;
 static PsxPresentationProvider s_pgpu_provider;
@@ -562,6 +564,29 @@ static void pgpu_texture_vertices(float *vertices,const PsxPresentationTriangle 
         out[20]=(float)m->texture_window;out[26]=m->filter;
     }
 }
+/* `mask3d` marks of the n triangles just drawn from the bound buffer (vertex
+ * 0 = t[0]), as the native draws' BCLS_DRAW mark passes 3 and 4: stencil bit
+ * 2 set under a PSX_PRESENTATION_MARK_3D triangle's fragments, kept under a
+ * PSX_PRESENTATION_MARK_KEEP one's, cleared under any other's. The colour
+ * draw's discards apply (transparent texels mark nothing); its blend, depth
+ * test and mask check do not, as in the native passes. Runs of one kind share
+ * a draw. The next draw sets its own colour, blend and stencil state. */
+static void pgpu_marks(const PsxPresentationTriangle *t,uint32_t n,int tex) {
+    const uint32_t kinds=PSX_PRESENTATION_MARK_3D|PSX_PRESENTATION_MARK_KEEP;
+    glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);glDisable(GL_BLEND);glDisable(GL_DEPTH_TEST);
+    glEnable(GL_STENCIL_TEST);glStencilMask(0x04);glStencilOp(GL_KEEP,GL_KEEP,GL_REPLACE);
+    if(tex)p_glUniform1i(s_pgpu_semipass,0);
+    for(uint32_t j=0;j<n;) {
+        const uint32_t kind=t[j].flags&kinds;uint32_t run=1;
+        while(j+run<n && (t[j+run].flags&kinds)==kind)++run;
+        if(!(kind&PSX_PRESENTATION_MARK_KEEP)) {
+            glStencilFunc(GL_ALWAYS,(kind&PSX_PRESENTATION_MARK_3D)?0x04:0x00,0xFF);
+            glDrawArrays(GL_TRIANGLES,(GLint)(j*3),(GLsizei)(run*3));
+        }
+        j+=run;
+    }
+    glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+}
 /* In-between cost counters (debug server pgpu_stats). */
 static uint64_t s_pgpu_st_renders,s_pgpu_st_tris,s_pgpu_st_draws,s_pgpu_st_stencil_images,
     s_pgpu_st_single_tris,s_pgpu_st_semi_tris;
@@ -593,6 +618,9 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
      * Units 0..2 are restored by pgpu_state_restore. */
     p_glActiveTexture(PSXGL_TEXTURE0+2);glBindTexture(GL_TEXTURE_2D,s_up_tex);
     p_glActiveTexture(PSXGL_TEXTURE0);
+    // `mask3d` marks while a post-effect chain reads them; the clear above
+    // starts them at 0 (2D), as a native frame's fill does.
+    const int marks=s_bcls_on && s_bcls_m3d;
     int needs_stencil=strict;
     for(uint32_t i=0;i<count && !needs_stencil;++i)
         needs_stencil=(mat[tri[i].resource].flags&PSX_PRESENTATION_MASK_CHECK)!=0;
@@ -652,6 +680,7 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
                 if(depth)depth_mesh_begin(depth,(GLsizei)(batch*3),s_pgpu_tex_zbias,s_pgpu_semipass);
                 p_glUniform1i(s_pgpu_semipass,0);glDrawArrays(GL_TRIANGLES,0,(GLsizei)(batch*3));++s_pgpu_st_draws;
                 if(depth)depth_mesh_end(depth,(GLsizei)(batch*3),s_pgpu_tex_zbias,s_pgpu_semipass);
+                if(marks)pgpu_marks(&tri[i],batch,1);
                 i+=batch-1;continue;
             }
             // Explicit STP classes keep the private stencil exact, including
@@ -664,6 +693,7 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
             mask_stencil_ex(1,check);p_glUniform1i(s_pgpu_semipass,2);
             glDrawArrays(GL_TRIANGLES,0,3);
             if(depth)depth_mesh_end(depth,3,s_pgpu_tex_zbias,s_pgpu_semipass);
+            if(marks)pgpu_marks(&tri[i],1,1);
         } else {
             float vertices[18];
             for(unsigned j=0;j<3;++j) {
@@ -682,8 +712,10 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
             if(depth)depth_mesh_begin(depth,3,s_pgpu_geo_zbias,-1);
             glDrawArrays(GL_TRIANGLES,0,3);
             if(depth)depth_mesh_end(depth,3,s_pgpu_geo_zbias,-1);
+            if(marks)pgpu_marks(&tri[i],1,0);
         }
     }
+    s_pgpu_marks=marks;
     if(s_pgpu_output_fence && p_glDeleteSync)p_glDeleteSync(s_pgpu_output_fence);
     s_pgpu_output_fence=p_glFenceSync?p_glFenceSync(0x9117,0):NULL;
     ++s_pgpu_output_version;s_pgpu_output=1;pgpu_state_restore(&saved);return 1;
@@ -720,6 +752,9 @@ int psx_presentation_gpu_read_rgba(uint8_t *out,size_t capacity,int x,int y,int 
     if(fbo)p_glDeleteFramebuffers(1,&fbo);if(tex)glDeleteTextures(1,&tex);
     pgpu_state_restore(&saved);return 1;
 }
+static GLuint presentation_gpu_marks_rb(GLuint fbo) {
+    return fbo && fbo==s_pgpu_fbo && s_pgpu_output && s_pgpu_marks ? s_pgpu_stencil : 0;
+}
 static void presentation_gpu_shutdown(void) {
     presentation_display_cancel();
     if(s_pgpu_history_preserve)s_pgpu_history_preserve();
@@ -747,7 +782,7 @@ static void presentation_gpu_shutdown(void) {
     memset(s_pgpu_history,0,sizeof s_pgpu_history);
     s_pgpu_tex_prog=s_pgpu_geo_prog=s_pgpu_tex_vao=s_pgpu_geo_vao=0;
     s_pgpu_tex_vbo=s_pgpu_geo_vbo=s_pgpu_color=s_pgpu_fbo=s_pgpu_stencil=0;
-    s_pgpu_output=s_pgpu_ready=s_pgpu_init_failed=s_pgpu_scale=0;++s_pgpu_raw_epoch;
+    s_pgpu_output=s_pgpu_ready=s_pgpu_init_failed=s_pgpu_scale=s_pgpu_marks=0;++s_pgpu_raw_epoch;
     s_pgpu_output_fence=NULL;pgpu_client_wait=NULL;++s_pgpu_output_version;
     pgpu_stencil_func=NULL;pgpu_stencil_mask=NULL;pgpu_stencil_op=NULL;
 }

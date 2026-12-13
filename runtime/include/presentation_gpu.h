@@ -62,11 +62,21 @@ void psx_presentation_gpu_release(uint64_t version);
  * followed by the true depth write. Both modes share the native SZ clear
  * threshold. The private depth buffer starts clear. A triangle carrying
  * PSX_PRESENTATION_DEPTH_CLEAR clears it again if depth was used (e.g. a fill).
- * OpenGL only. */
+ * OpenGL only.
+ * Mark flags: what the OpenGL renderer's `mask3d` mark ("3D on top", read by
+ * post-effect chains; gl_postfx.inc) does under a triangle's pixels. The
+ * producer classifies each triangle as the native draw of its primitive is:
+ * PSX_PRESENTATION_MARK_3D sets the mark (a PGXP 3D triangle),
+ * PSX_PRESENTATION_MARK_KEEP leaves it (a see-through 2D wash: bcls_wash),
+ * neither clears it (2D: HUD, text, lines, fills). So a post-effect reads the
+ * in-between's own marks instead of the last native frame's, under which
+ * moving 2D drew as 3D or the other way round. */
 enum {
     PSX_PRESENTATION_DEPTH = 8,
     PSX_PRESENTATION_DEPTH_CLEAR = 16,
-    PSX_PRESENTATION_SCENE_DEPTH = 32
+    PSX_PRESENTATION_SCENE_DEPTH = 32,
+    PSX_PRESENTATION_MARK_3D = 64,
+    PSX_PRESENTATION_MARK_KEEP = 128
 };
 int psx_presentation_gpu_render(const PsxPresentationTriangle *triangles,
     uint32_t count, const PsxPresentationMaterial *materials, uint32_t material_count);
