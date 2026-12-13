@@ -4034,6 +4034,25 @@ static int ws_is_fb_base(uint32_t bx) {
     for (int i = 0; i < ws_fb_n; i++) if (ws_fb_base[i] == bx) return 1;
     return 0;
 }
+/* The framebuffer a draw area draws into: its own x when that is a display
+ * buffer's origin, or, during a vertical split screen, the buffer whose right
+ * half it is exactly. The right half starts mid-frame, so its x is no display
+ * origin; drawing into the back buffer (not the displayed one) it had no wide
+ * target at all, and its view stopped at the 4:3 edge while the left half's
+ * spill filled the right margin (Syphon Filter 2 two-player arenas). */
+static int ws_draw_area_fb_base(uint32_t *base) {
+    if (ws_is_fb_base(draw_area_left)) {
+        if (base) *base = draw_area_left;
+        return 1;
+    }
+    const uint32_t half = (uint32_t)ws_disp_w() / 2u;
+    if (half && draw_area_left >= half && draw_area_right + 1u == draw_area_left + half &&
+        ws_is_fb_base(draw_area_left - half) && ws_vertical_split_active()) {
+        if (base) *base = draw_area_left - half;
+        return 1;
+    }
+    return 0;
+}
 
 static void split_trace_reset(GpuVerticalSplitTrace *trace) {
     memset(trace, 0, sizeof(*trace));
@@ -4137,8 +4156,8 @@ static void ws_nw_sync_target(void) {
         return;
     }
     uint32_t base = draw_area_left;
-    if (ws_is_fb_base(base)) gr_wide_set_target((int)base);
-    else                     gr_wide_disable_target();
+    if (ws_draw_area_fb_base(&base)) gr_wide_set_target((int)base);
+    else                             gr_wide_disable_target();
 }
 
 static void ws_clear_all_reveal_margins(void) {
@@ -5561,7 +5580,7 @@ static inline int32_t draw_area_wide_x_margin(void) {
     if (!ws_native_wide_active()) return 0;
     if (ws_local_viewport_draw_target(&local_base)) return (int32_t)ws_nw_offset();
     if (ws_display_viewport_draw_target(NULL)) return (int32_t)ws_nw_offset();
-    if (!ws_is_fb_base(draw_area_left)) return 0;
+    if (!ws_draw_area_fb_base(NULL)) return 0;
     return (int32_t)ws_nw_offset();
 }
 

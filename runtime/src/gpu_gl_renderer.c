@@ -3628,11 +3628,35 @@ static void wide_band_rows(int *out_sy, int *out_sh) {
     if (sh < 0) sh = 0;
     *out_sy = sy; *out_sh = sh;
 }
+/* Native-wide split screen: a draw area that is exactly the left or the right
+ * half of the canonical frame (vertical two-player split) keeps its inner edge
+ * in the wide surface. The full-width X scissor above let each half's geometry
+ * past its draw area spill over the other half's side, and whichever half drew
+ * last owned the shared margin: in Syphon Filter 2's two-player arenas the
+ * right margin showed the left player's view, so the right player's view
+ * stopped at the 4:3 edge. Only the frame's outer edges widen; a draw area
+ * spanning the frame (or any other shape) is left as it was. x0/x1: wide-local
+ * native columns, [x0, x1). ax1/ax2: the draw area's inclusive VRAM columns. */
+static void wide_split_cols(int ax1, int ax2, int *x0, int *x1) {
+    const int native_w = g_wide_w - 2 * g_wide_off;
+    if (native_w < 2 || (native_w & 1)) return;
+    const int half = native_w / 2;
+    const int l = ax1 - g_wide_cur_base, r = ax2 + 1 - g_wide_cur_base;
+    const int dx = g_wide_off + view_shift;   /* base-relative VRAM -> wide-local */
+    if (l == 0 && r == half) {                /* left half: stop at the split */
+        if (*x1 > r + dx) *x1 = r + dx;
+    } else if (l == half && r == native_w) {  /* right half: start at the split */
+        if (*x0 < l + dx) *x0 = l + dx;
+    }
+    if (*x1 < *x0) *x1 = *x0;
+}
 static void wide_band_scissor_x(int x, int w) {
     int sy, sh;
     wide_band_rows(&sy, &sh);
+    int x1 = x + w;
+    wide_split_cols(s_area_x1, s_area_x2, &x, &x1);
     glEnable(GL_SCISSOR_TEST);
-    glScissor(x * s_out_scale, sy * s_out_scale, w * s_out_scale, sh * s_out_scale);
+    glScissor(x * s_out_scale, sy * s_out_scale, (x1 - x) * s_out_scale, sh * s_out_scale);
 }
 static void wide_band_scissor(void) { wide_band_scissor_x(0, g_wide_w); }
 static void wide_target_begin(int dx, GLint uXoff, GLint uXhalf) {
@@ -4400,6 +4424,11 @@ static void hiw_wide_set(HiCmd *c, int gate) {
         c->wsx = view_pad_left;
         c->wsw = g_wide_w - view_pad_left - view_pad_right;
         wide_band_rows(&c->wsy, &c->wsh);
+    }
+    {   /* a split-screen half stays on its own side (wide_split_cols) */
+        int x0 = c->wsx, x1 = c->wsx + c->wsw;
+        wide_split_cols(c->ax0, c->ax1, &x0, &x1);
+        c->wsx = x0; c->wsw = x1 - x0;
     }
     /* While the centre is canonical, every reader of the wide surface (present,
      * pass capture, dumps, the dynamic-resolution rescale) takes its centre
