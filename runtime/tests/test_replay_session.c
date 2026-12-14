@@ -44,6 +44,32 @@ int replay_host_identity(ReplayIdentity *id, char *why, size_t cap)
     *id = s_player;
     return 1;
 }
+/* Nonzero: the disc digest is still being taken when a recording starts. */
+static unsigned s_identity_ticket;
+static int s_identity_complete_ok = 1, s_identity_completes;
+int replay_host_identity_deferred(ReplayIdentity *id, unsigned *ticket, char *why, size_t cap)
+{
+    (void)why; (void)cap;
+    *id = s_player;
+    if (s_identity_ticket) {
+        id->disc_digest_kind = 0;
+        memset(id->disc_digest, 0, sizeof id->disc_digest);
+    }
+    *ticket = s_identity_ticket;
+    return 1;
+}
+int replay_host_identity_complete(ReplayIdentity *id, unsigned ticket, char *why, size_t cap)
+{
+    s_identity_completes++;
+    CHECK(ticket != 0 && ticket == s_identity_ticket);
+    if (!s_identity_complete_ok) {
+        snprintf(why, cap, "cannot read the disc image");
+        return 0;
+    }
+    id->disc_digest_kind = s_player.disc_digest_kind;
+    memcpy(id->disc_digest, s_player.disc_digest, sizeof id->disc_digest);
+    return 1;
+}
 void replay_host_product(char *out, size_t cap) { snprintf(out, cap, "%s", s_player_product); }
 int replay_host_at_power_on(void) { return s_at_power_on; }
 int replay_host_load_anchor(const void *data, size_t size)
@@ -251,6 +277,7 @@ static void reset_host(void)
     s_code_count = 2;
     s_code_trace[0] = 0;
     s_input_supported = 1; s_input_profile = 7;
+    s_identity_ticket = 0; s_identity_complete_ok = 1; s_identity_completes = 0;
     s_osd[0] = 0;
     remove(VERDICT);
 }
@@ -687,6 +714,44 @@ int main(void)
     CHECK(record(40, 1) == 40);
     CHECK(s_cards_in == 0 && s_cards_out == 0);
     CHECK(play_back(REPLAY, 40) && s_cards_in == 1 && s_cards_mask == 2u && s_card2_first == 0x77);
+
+    /* The disc digest is still being taken when the power-on recording
+     * starts: it starts at once (no wait at the first frame) and the file
+     * gets the digest when it is written, then plays back. */
+    for (int by_shutdown = 0; by_shutdown < 2; ++by_shutdown) {
+        reset_host();
+        remove(REPLAY);
+        s_at_power_on = 1;
+        s_identity_ticket = 7;
+        CHECK(replay_session_record_power_on(REPLAY) == 1 && replay_session_state() == REPLAY_RECORDING);
+        CHECK(s_identity_completes == 0);
+        CHECK(record(40, by_shutdown) == 40);
+        CHECK(s_identity_completes == 1);
+        s_identity_ticket = 0;
+        CHECK(play_back(REPLAY, 40));
+    }
+    /* A digest that fails after the start: nothing is written. */
+    reset_host();
+    remove(REPLAY);
+    s_at_power_on = 1;
+    s_identity_ticket = 7;
+    s_identity_complete_ok = 0;
+    CHECK(replay_session_record_power_on(REPLAY) == 1);
+    CHECK(record(40, 1) == 40 && s_identity_completes == 1);
+    { FILE *f = fopen(REPLAY, "rb"); CHECK(!f); if (f) fclose(f); }
+    CHECK(strstr(s_osd, "Replay not saved") != NULL && strstr(s_osd, "cannot read the disc image") != NULL);
+    /* An anchored recording takes the same path. */
+    reset_host();
+    remove(REPLAY);
+    s_identity_ticket = 9;
+    s_anchor_take = 0;
+    CHECK(replay_session_record_to(REPLAY) == 1 && replay_session_state() == REPLAY_ARMING);
+    CHECK(replay_session_boundary(0xFFFFu, centre, &b, s, NULL) == 0); /* anchor pending */
+    s_anchor_take = 1;
+    CHECK(s_identity_completes == 0);
+    CHECK(record(75, 0) == 75 && s_identity_completes == 1);
+    s_identity_ticket = 0;
+    CHECK(play_back(REPLAY, 75));
 
     /* Refusals: the host cannot record; the anchor cannot be saved. */
     reset_host();

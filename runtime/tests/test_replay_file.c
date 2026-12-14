@@ -387,12 +387,114 @@ static void test_disc_digest(void)
     remove("replay_missing.cue");
 }
 
+/* A data track big enough that the worker is still reading it when the
+ * caller asks (a few hundred ms), so the deferred and stop paths run. */
+#define BIG_TRACK_BYTES (48u << 20)
+static void write_big_track(const char *path, unsigned seed)
+{
+    static uint8_t block[1u << 16];
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL);
+    if (!f) return;
+    for (unsigned i = 0; i < BIG_TRACK_BYTES / sizeof block; ++i) {
+        for (unsigned k = 0; k < sizeof block; ++k) block[k] = (uint8_t)(k * 13u + i * 7u + seed);
+        CHECK(fwrite(block, 1, sizeof block, f) == sizeof block);
+    }
+    fclose(f);
+}
+
+/* The digest taken on the worker thread: the same value as the synchronous
+ * digest, the deferred identity and its completion, stale tickets, a stop in
+ * the middle (product change and shutdown), and a failure that is retried. */
+static void test_disc_digest_worker(void)
+{
+    const char *cue = "FILE \"replay_big.bin\" BINARY\n  TRACK 01 MODE2/2352\n"
+                      "FILE \"replay_small.bin\" BINARY\n  TRACK 02 AUDIO\n";
+    uint8_t want[32], want_other[32], got[32];
+    uint32_t kind = 0, other_kind = 0;
+    ReplayIdentity id, full;
+    unsigned ticket = 0, pending_seen = 0;
+    char why[160];
+
+    write_big_track("replay_big.bin", 1);
+    write_big_track("replay_other.bin", 2);
+    write_file("replay_small.bin", "audio track");
+    write_file("replay_big.cue", cue);
+    CHECK(replay_identity_disc_digest("replay_big.cue", &kind, want) == NULL && kind == REPLAY_DISC_DIGEST_CUE);
+    CHECK(replay_identity_disc_digest("replay_other.bin", &other_kind, want_other) == NULL);
+
+    for (int round = 0; round < 3; ++round) {
+        replay_identity_set_product("SLUS-00000", "replay_big.cue", "bios/SCPH1001.BIN");
+        if (round == 1) replay_identity_prefetch();
+        CHECK(replay_identity_current_deferred(&id, 1, 1, &ticket, why, sizeof why) == 1);
+        CHECK(!strcmp(id.disc_serial, "SLUS-00000") && !strcmp(id.boot_mode, "hle"));
+        if (ticket) {
+            ++pending_seen;
+            CHECK(id.disc_digest_kind == 0);
+            /* The synchronous digest of another image while the worker reads:
+             * no shared buffers between the two. */
+            CHECK(replay_identity_disc_digest("replay_other.bin", &kind, got) == NULL);
+            CHECK(kind == other_kind && !memcmp(got, want_other, 32));
+        }
+        CHECK(replay_identity_complete(&id, ticket, why, sizeof why) == 1);
+        CHECK(id.disc_digest_kind == REPLAY_DISC_DIGEST_CUE && !memcmp(id.disc_digest, want, 32));
+        CHECK(replay_identity_current(&full, 1, 1, why, sizeof why) == 1 && !memcmp(&full, &id, sizeof id));
+        /* Taken once per product: now complete at once. */
+        CHECK(replay_identity_current_deferred(&full, 1, 1, &ticket, why, sizeof why) == 1 && ticket == 0);
+        CHECK(!memcmp(&full, &id, sizeof id));
+    }
+    CHECK(pending_seen > 0);
+
+    /* A ticket from before a product change never completes with the new
+     * product's digest. */
+    replay_identity_set_product("SLUS-00000", "replay_big.cue", "bios/SCPH1001.BIN");
+    CHECK(replay_identity_current_deferred(&id, 1, 1, &ticket, why, sizeof why) == 1);
+    if (ticket) {
+        const unsigned stale = ticket;
+        replay_identity_set_product("SLUS-00000", "replay_other.bin", "bios/SCPH1001.BIN");
+        CHECK(replay_identity_complete(&id, stale, why, sizeof why) == 0 && strstr(why, "disc changed"));
+        CHECK(replay_identity_current(&full, 1, 1, why, sizeof why) == 1);
+        CHECK(full.disc_digest_kind == REPLAY_DISC_DIGEST_FILE && !memcmp(full.disc_digest, want_other, 32));
+    }
+
+    /* Stopped in the middle (quit while the worker reads), then asked again:
+     * the digest is taken from the start and is right. */
+    replay_identity_set_product("SLUS-00000", "replay_big.cue", "bios/SCPH1001.BIN");
+    replay_identity_prefetch();
+    replay_identity_shutdown();
+    replay_identity_shutdown();
+    CHECK(replay_identity_current(&full, 1, 1, why, sizeof why) == 1);
+    CHECK(full.disc_digest_kind == REPLAY_DISC_DIGEST_CUE && !memcmp(full.disc_digest, want, 32));
+
+    /* A missing image fails (at once or at completion) and is read again on
+     * the next request, as the synchronous digest was. */
+    remove("replay_small.bin");
+    replay_identity_set_product("SLUS-00000", "replay_big.cue", "bios/SCPH1001.BIN");
+    if (replay_identity_current_deferred(&id, 1, 1, &ticket, why, sizeof why))
+        CHECK(replay_identity_complete(&id, ticket, why, sizeof why) == 0);
+    CHECK(!strcmp(why, "cannot read a cue track"));
+    CHECK(replay_identity_current(&full, 1, 1, why, sizeof why) == 0);
+    write_file("replay_small.bin", "audio track");
+    CHECK(replay_identity_current(&full, 1, 1, why, sizeof why) == 1 && !memcmp(full.disc_digest, want, 32));
+
+    /* No serial or BIOS: refused before any digest is taken. */
+    replay_identity_set_product("", "replay_big.cue", "bios/SCPH1001.BIN");
+    CHECK(replay_identity_current_deferred(&id, 1, 1, &ticket, why, sizeof why) == 0);
+    replay_identity_shutdown();
+
+    remove("replay_big.bin");
+    remove("replay_other.bin");
+    remove("replay_small.bin");
+    remove("replay_big.cue");
+}
+
 int main(void)
 {
     test_round_trip();
     test_relative_records();
     test_identity_check();
     test_disc_digest();
+    test_disc_digest_worker();
     if (failures) {
         fprintf(stderr, "replay_file_test: %d failure(s)\n", failures);
         return 1;

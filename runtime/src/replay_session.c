@@ -729,6 +729,9 @@ static int s_stop_requested;
 static ReplayWord *s_words;
 static uint32_t s_frames, s_rec_steps;
 static ReplayIdentity s_rec_id;
+/* Nonzero while s_rec_id still waits for its disc digest (taken on a worker
+ * thread so that a power-on recording does not hold the first frame). */
+static unsigned s_rec_id_ticket;
 static char s_rec_settings[REPLAY_FILE_SETTINGS_MAX + 1];
 static char s_rec_product[REPLAY_FILE_PRODUCT_MAX + 1];
 static char s_rec_code_set[REPLAY_FILE_CODE_SET_MAX + 1];
@@ -755,6 +758,7 @@ static void free_recording(void)
     free(s_rec_digests); s_rec_digests = NULL; s_rec_digest_count = 0;
     free(s_rec_cards); s_rec_cards = NULL; s_rec_cards_mask = 0;
     s_rec_power_on = 0;
+    s_rec_id_ticket = 0;
     s_rec_code_set[0] = 0;
     replay_host_code_watch(NULL);
     free(s_rec_code_log); s_rec_code_log = NULL;
@@ -868,7 +872,7 @@ static int begin_recording(const char *path, int power_on)
     if (!replay_host_can_record(why, sizeof why)) return refuse_record(why);
     if (!replay_host_recording_input_contract(&s_input_profile, why, sizeof why)) return refuse_record(why);
     memset(&s_rec_id, 0, sizeof s_rec_id);
-    if (!replay_host_identity(&s_rec_id, why, sizeof why)) return refuse_record(why);
+    if (!replay_host_identity_deferred(&s_rec_id, &s_rec_id_ticket, why, sizeof why)) return refuse_record(why);
     s_words = (ReplayWord *)malloc(REPLAY_FILE_MAX_FRAMES * sizeof *s_words);
     s_rec_digests = (uint32_t (*)[5])malloc(REC_DIGEST_CAP * sizeof *s_rec_digests);
     s_rec_cards = (uint8_t *)calloc(2, REPLAY_FILE_CARD_BYTES);
@@ -914,9 +918,16 @@ void replay_session_stop_record(void)
  * the reason; a file this call created is removed on failure. */
 static const char *write_recording(const char *path)
 {
+    static char why[256];
     const char *error = NULL;
     FILE *f = NULL;
-    if (!create_exclusive(path, &f)) error = "the file already exists or cannot be created";
+    /* The disc digest the recording began with; waits only if it is still
+     * being taken (a recording stopped in its first seconds). */
+    if (s_rec_id_ticket) {
+        if (!replay_host_identity_complete(&s_rec_id, s_rec_id_ticket, why, sizeof why)) error = why;
+        else s_rec_id_ticket = 0;
+    }
+    if (!error && !create_exclusive(path, &f)) error = "the file already exists or cannot be created";
     if (!error) {
         ReplayFileOut o;
         memset(&o, 0, sizeof o);
