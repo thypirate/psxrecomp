@@ -7,6 +7,7 @@ Shared cache matches Retro / retcomm-toolchains install.sh:
   plus latest → current <tag> (pointer only; never a pack extract target)
 
 Overrides: RETCOMM_TOOLCHAIN_CACHE, RETCOMM_DATA_HOME, RETCOMM_TOOLCHAIN_DIR.
+PSXRECOMP_TOOLCHAIN_READONLY=1 changes no pack and moves no pointer.
 Legacy …/psxrecomp/toolchains/… is still searched and migrated on ensure.
 """
 
@@ -94,13 +95,137 @@ def clear_project_toolchain_stamp(project_root: Optional[Path]) -> None:
         pass
 
 
+def toolchain_readonly() -> bool:
+    """PSXRECOMP_TOOLCHAIN_READONLY=1: change no pack and move no pointer.
+
+    The same switch as the C setup host's. Its deferred rebuild runs
+    ``ensure-toolchain`` here, so a host started read-only must not have its
+    Python half delete, rename, prune or install a pack, move ``latest`` or
+    write the user's PATH. A pack that is there is still found and used.
+    """
+    e = (os.environ.get("PSXRECOMP_TOOLCHAIN_READONLY") or "").strip()
+    return bool(e) and e != "0"
+
+
+def _readonly_skip(what: str, path: Optional[Path] = None, log=None) -> bool:
+    """True under the read-only switch, after saying what was left undone."""
+    if not toolchain_readonly():
+        return False
+    msg = (
+        "toolchain read-only (PSXRECOMP_TOOLCHAIN_READONLY): not done: "
+        + what
+        + (f": {path}" if path is not None else "")
+    )
+    if log:
+        log(msg)
+    else:
+        print(msg, file=sys.stderr)
+    return True
+
+
+def _is_link(path: Path) -> bool:
+    """A symlink or a Windows junction: a pointer, not a pack."""
+    try:
+        if path.is_symlink():
+            return True
+        isjunction = getattr(os.path, "isjunction", None)  # Python 3.12+
+        if isjunction is not None:
+            return isjunction(path)
+        st = os.lstat(path)
+        return getattr(st, "st_reparse_tag", 0) == 0xA0000003  # MOUNT_POINT
+    except OSError:
+        return False
+
+
+def _remove_pointer_only(path: Path) -> bool:
+    """Remove a link itself (or a pointer file), never what it points at."""
+    try:
+        if _is_link(path) or path.is_file():
+            path.unlink()
+            return True
+    except OSError:
+        pass
+    return False
+
+
+# The order of every change to a pack folder, as in the C setup host: a folder
+# that may be in use is never removed first. shutil.rmtree(ignore_errors=True)
+# on a pack a build or a shell is using removes everything but the open files
+# and leaves a half pack. Instead the folder is renamed aside to a dot-name (no
+# lookup reads dot-names); on Windows a folder with an open file cannot be
+# renamed, so a pack in use stays whole. Only after the replacement is in
+# place is the aside folder removed.
+_ASIDE_PREFIX = ".old-"
+
+
+def _set_dir_aside(path: Path) -> Optional[Path]:
+    """Rename *path* to ``.old-<pid>[.<n>]-<name>`` beside it.
+
+    None when it cannot be renamed (a file in it is open): nothing has
+    changed then.
+    """
+    for n in range(100):
+        tag = f"{os.getpid()}.{n}" if n else f"{os.getpid()}"
+        aside = path.parent / f"{_ASIDE_PREFIX}{tag}-{path.name}"
+        if aside.exists() or aside.is_symlink():
+            continue
+        try:
+            path.rename(aside)
+            return aside
+        except OSError:
+            return None
+    return None
+
+
+def _restore_dir_aside(aside: Optional[Path], path: Path) -> None:
+    if aside is None:
+        return
+    try:
+        aside.rename(path)
+    except OSError:
+        pass
+
+
+def _remove_dir_aside(aside: Optional[Path]) -> None:
+    """Remove a folder set aside. What cannot be removed stays under its
+    dot-name, where no lookup reads it."""
+    if aside is not None:
+        shutil.rmtree(aside, ignore_errors=True)
+
+
+def _make_dir_link(link: Path, target: Path) -> bool:
+    """Make *link* point at the folder *target*: a symlink, else on Windows
+    a junction (a symlink needs admin or developer mode there, a junction
+    does not)."""
+    try:
+        link.symlink_to(target, target_is_directory=True)
+        return True
+    except OSError:
+        pass
+    if not sys_platform_is_windows():
+        return False
+    try:
+        subprocess.run(
+            ["cmd.exe", "/c", "mklink", "/J", str(link), str(target)],
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return _is_link(link) and link.is_dir()
+
+
 def prune_old_toolchain_tags(keep_pack: Path, log=None) -> int:
     """Delete sibling versioned ``<tag>/`` dirs under the managed install root.
 
     Keeps *keep_pack* (and anything under it), ``latest/``, and dot-dirs
     (staging). Returns the number of removed entries. No-op when *keep_pack*
     is outside ``preferred_install_root()`` (e.g. ``RETCOMM_TOOLCHAIN_DIR``).
+    A tag in use (a file in it is open) cannot be set aside and stays whole.
     """
+    if _readonly_skip("prune old toolchain tags", log=log):
+        return 0
     keep = unwrap_pack_root(Path(keep_pack).expanduser())
     try:
         cache_root = preferred_install_root()
@@ -133,10 +258,15 @@ def prune_old_toolchain_tags(keep_pack: Path, log=None) -> int:
         if log:
             log(f"Removing old toolchain install: {child}")
         try:
-            if child.is_symlink() or child.is_file():
+            if _is_link(child) or child.is_file():
                 child.unlink(missing_ok=True)
             else:
-                shutil.rmtree(child, ignore_errors=True)
+                aside = _set_dir_aside(child)
+                if aside is None:
+                    if log:
+                        log(f"Old toolchain {child} is in use; kept")
+                    continue
+                _remove_dir_aside(aside)
             removed += 1
         except OSError as exc:
             if log:
@@ -145,35 +275,37 @@ def prune_old_toolchain_tags(keep_pack: Path, log=None) -> int:
 
 
 def heal_broken_toolchain_pointers(log=None) -> None:
-    """Remove unusable ``latest`` pointers so ensure can reinstall cleanly.
+    """Remove ``latest`` pointers that point at nothing, before a reinstall.
 
-    Does not delete versioned ``<tag>/`` packs — only broken ``latest``
-    symlinks/directories that lack a runnable bin/cmake. Sibling tags are
-    pruned after a successful install via ``prune_old_toolchain_tags``.
+    Nothing that holds a pack is removed here, as in the C setup host: one
+    failed check does not prove that a pack is broken, and a build or a shell
+    may be using it. Only a link (symlink, junction) or a pointer file with no
+    pack behind it is removed, and only the link. A real ``latest`` folder is
+    left as it is: a pack that fails its check is reported, and the install
+    that follows moves ``latest`` in the safe order (``_set_latest_pointer``).
+    Sibling tags are pruned after a successful install via
+    ``prune_old_toolchain_tags``.
     """
     for base in shared_cache_roots():
         latest = base / "latest"
         try:
-            present = latest.exists() or latest.is_symlink()
+            present = latest.exists() or _is_link(latest)
         except OSError:
             present = False
         if not present:
             continue
         root = unwrap_pack_root(latest)
-        if pack_root_looks_usable(root) and toolchain_bin_runs(root / "bin"):
+        if pack_root_looks_usable(root):
+            if not toolchain_bin_runs(root / "bin", log=log) and log:
+                log(f"Toolchain at {root} failed its check; kept")
+            continue
+        if not (_is_link(latest) or latest.is_file()):
+            continue   # a real folder without a pack: no lookup reads it
+        if _readonly_skip("remove a latest pointer that points at nothing", latest, log):
             continue
         if log:
             log(f"Removing broken toolchain pointer: {latest}")
-        try:
-            if latest.is_symlink() or latest.is_file():
-                latest.unlink(missing_ok=True)
-            elif latest.is_dir():
-                shutil.rmtree(latest, ignore_errors=True)
-            else:
-                latest.unlink(missing_ok=True)
-        except OSError as exc:
-            if log:
-                log(f"Could not remove broken toolchain pointer: {exc}")
+        _remove_pointer_only(latest)
 
 
 def unwrap_pack_root(path: Path) -> Path:
@@ -236,21 +368,29 @@ def _dedupe_paths(paths: list[Path]) -> list[Path]:
 
 
 def retcomm_data_homes() -> list[Path]:
-    """Candidate …/retcomm data roots (RETCOMM_DATA_HOME, XDG, ~/.local/share)."""
+    """Candidate …/retcomm data roots (RETCOMM_DATA_HOME, XDG, ~/.local/share).
+
+    On Windows %LOCALAPPDATA%/retcomm comes right after RETCOMM_DATA_HOME, in
+    the C setup host's order (collect_toolchain_cache_bases), so both install
+    into and move ``latest`` in the same cache. With ~/.local/share first, the
+    deferred rebuild's ``ensure-toolchain`` took the pack the host handed over
+    from %LOCALAPPDATA% and replaced ~/.local/share/…/latest, a folder that
+    is not the host's, with it on every Generate & rebuild.
+    """
     homes: list[Path] = []
     env = (os.environ.get("RETCOMM_DATA_HOME") or "").strip()
     if env:
         homes.append(Path(env).expanduser())
+    if sys_platform_is_windows():
+        local = os.environ.get("LOCALAPPDATA")
+        if local:
+            homes.append(Path(local) / "retcomm")
     xdg = (os.environ.get("XDG_DATA_HOME") or "").strip()
     if xdg:
         homes.append(Path(xdg).expanduser() / "retcomm")
     # Always also try the conventional home path — install.sh may have used it
     # even when XDG_DATA_HOME is set to something else (or vice versa).
     homes.append(Path.home() / ".local" / "share" / "retcomm")
-    if sys_platform_is_windows():
-        local = os.environ.get("LOCALAPPDATA")
-        if local:
-            homes.append(Path(local) / "retcomm")
     return _dedupe_paths(homes)
 
 
@@ -397,6 +537,8 @@ def _best_pack_under(base: Path, min_version: str = "") -> Optional[Path]:
 
 def migrate_legacy_psxrecomp_cache(log=None) -> None:
     """Copy legacy psxrecomp cache into retcomm when retcomm has no usable pack."""
+    if toolchain_readonly():
+        return
     retcomm = next((r for r in shared_cache_roots() if "retcomm" in r.parts), None)
     legacy = next((r for r in shared_cache_roots() if "psxrecomp" in r.parts), None)
     if retcomm is None or legacy is None or not legacy.is_dir():
@@ -653,10 +795,17 @@ def _is_under(child: Path, parent: Path) -> bool:
 
 
 def _set_latest_pointer(cache_root: Path, pack_root: Path) -> Path:
-    """Ensure cache_root/latest points at *pack_root* (symlink, else copy).
+    """Ensure cache_root/latest points at *pack_root* (symlink or junction,
+    else copy).
 
     The C setup host unpacks cmake-clang-v1 *into* ``…/latest`` as a real
     directory. Do not delete that tree to create a self-pointer (WinError 3).
+
+    A real ``latest`` folder is a pack that shells and builds may be using
+    (install.sh and the copy fallback below both make one). It is never
+    removed first: it is set aside, the new pointer is made, and only then is
+    the aside folder removed. A folder in use cannot be set aside on Windows
+    and stays as it is; if no pointer can be made, it is put back.
     """
     latest = cache_root / "latest"
     root = unwrap_pack_root(pack_root)
@@ -670,15 +819,28 @@ def _set_latest_pointer(cache_root: Path, pack_root: Path) -> Path:
             unwrap_pack_root(latest)
         ) else root
 
-    if latest.exists() or latest.is_symlink():
-        if latest.is_dir() and not latest.is_symlink():
-            shutil.rmtree(latest, ignore_errors=True)
-        else:
-            latest.unlink(missing_ok=True)
+    aside: Optional[Path] = None
+    if _is_link(latest) or latest.is_file():
+        _remove_pointer_only(latest)
+    elif latest.is_dir():
+        aside = _set_dir_aside(latest)
+        if aside is None:
+            raise OSError(f"latest is in use; left as it is: {latest}")
+    if _make_dir_link(latest, root):
+        _remove_dir_aside(aside)
+        return latest
+    if latest.exists() or _is_link(latest):
+        _restore_dir_aside(aside, latest)
+        raise OSError(f"latest could not be replaced: {latest}")
     try:
-        latest.symlink_to(root, target_is_directory=True)
-    except OSError:
         shutil.copytree(root, latest)
+    except OSError:
+        # The copy that did not finish is ours; the folder that was there
+        # goes back.
+        shutil.rmtree(latest, ignore_errors=True)
+        _restore_dir_aside(aside, latest)
+        raise
+    _remove_dir_aside(aside)
     return latest
 
 
@@ -782,6 +944,9 @@ def register_toolchain_user_env(pack_root: Path, log=None) -> Path:
     root = unwrap_pack_root(pack_root)
     if not pack_root_looks_usable(root):
         raise RuntimeError(f"toolchain pack unusable for PATH register: {pack_root}")
+    if _readonly_skip("move the latest pointer and write the user PATH", root, log):
+        activate_toolchain_bin(root / "bin", log=None)
+        return root
     cache_root = preferred_install_root()
     cache_root.mkdir(parents=True, exist_ok=True)
     try:
@@ -861,6 +1026,10 @@ def install_from_zip(
     zip_path = zip_path.expanduser().resolve()
     if not zip_path.is_file():
         raise FileNotFoundError(f"toolchain zip not found: {zip_path}")
+    if _readonly_skip("install a toolchain pack", zip_path, log):
+        raise RuntimeError(
+            "Toolchain is read-only (PSXRECOMP_TOOLCHAIN_READONLY); not installed."
+        )
     staging = preferred_install_root() / ".staging-offline"
     root = unpack_zip_to(zip_path, staging)
     if not pack_satisfies_min(root, min_version):
@@ -872,13 +1041,32 @@ def install_from_zip(
     dest_tag = _install_tag_for_root(root, tag)
     dest = preferred_install_root() / dest_tag
     if dest.resolve() != root.resolve():
+        # The installed tag may be in use: set it aside, never remove it
+        # first (see _set_dir_aside).
+        aside: Optional[Path] = None
+        if _is_link(dest) or dest.is_file():
+            _remove_pointer_only(dest)
+        elif dest.exists():
+            aside = _set_dir_aside(dest)
         if dest.exists():
-            shutil.rmtree(dest, ignore_errors=True)
-        shutil.move(str(root), str(dest))
-        root = unwrap_pack_root(dest)
-        # Drop empty staging parent left behind by a nested unzip layout.
-        if staging.exists() and staging != dest:
+            # In use: the installed pack stays and the new one is dropped.
             shutil.rmtree(staging, ignore_errors=True)
+            if not pack_root_looks_usable(unwrap_pack_root(dest)):
+                raise RuntimeError(f"Toolchain {dest} is in use and could not be replaced.")
+            if log:
+                log(f"Toolchain {dest} is in use; kept the installed pack")
+            root = unwrap_pack_root(dest)
+        else:
+            try:
+                shutil.move(str(root), str(dest))
+            except OSError:
+                _restore_dir_aside(aside, dest)
+                raise
+            _remove_dir_aside(aside)
+            root = unwrap_pack_root(dest)
+            # Drop empty staging parent left behind by a nested unzip layout.
+            if staging.exists() and staging != dest:
+                shutil.rmtree(staging, ignore_errors=True)
     # latest pointer + idempotent user login PATH (same as zip install.sh).
     register_toolchain_user_env(root, log=log)
     # Drop prior versioned <tag>/ installs now that the new pack is active.
@@ -912,6 +1100,10 @@ def download_latest_pack(
 ) -> Path:
     import urllib.error
 
+    if _readonly_skip("download and install a toolchain pack", log=log):
+        raise RuntimeError(
+            "Toolchain is read-only (PSXRECOMP_TOOLCHAIN_READONLY); not downloaded."
+        )
     art = artifact or host_artifact()
     asset = _ASSET.get(art)
     if not asset:
