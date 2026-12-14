@@ -109,6 +109,12 @@ void replay_session_on_state_restore(void);
 void replay_host_osd(const char *text, int ms);
 /* The identity of the running product (replay_identity_current). */
 int replay_host_identity(ReplayIdentity *id, char *why, size_t cap);
+/* The same identity without waiting for the disc digest, which is taken on a
+ * worker thread (replay_identity_current_deferred): a recording starts at
+ * once and replay_host_identity_complete fills the digest before the file is
+ * written. *ticket is 0 when `id` is already complete. */
+int replay_host_identity_deferred(ReplayIdentity *id, unsigned *ticket, char *why, size_t cap);
+int replay_host_identity_complete(ReplayIdentity *id, unsigned ticket, char *why, size_t cap);
 /* "key=value\n" lines naming this product: exe_sha256, codegen, bios_crc32,
  * renderer, platform. */
 void replay_host_product(char *out, size_t cap);

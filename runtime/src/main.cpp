@@ -4738,11 +4738,17 @@ static const char* netplay_start_failure(int nrc, const PsxNetplayConfig& cfg) {
     return why;
 }
 
+static void replay_product_hash_join(void);
+
 static void shutdown_runtime(void) {
     psx_capture_finish();
     if (s_replay_terminal_boundary)
         replay_session_checkpoint_at_boundary();
     replay_frontend_shutdown();   /* puts the player's settings and cards back */
+    /* A quit in the first seconds: stop the replay hash workers (the
+     * recording above has its digest by now). */
+    replay_identity_shutdown();
+    replay_product_hash_join();
     psx_local_mouse_clear();
     /* (sljit removed 2026-07-15: overlay_compile_worker_stop joined the
      * off-thread JIT worker here; the worker no longer exists.) */
@@ -10361,6 +10367,28 @@ extern "C" int replay_host_identity(ReplayIdentity *id, char *why, size_t cap) {
     return replay_identity_current(id, psx_bios_hle_enabled(), psx_bios_hle_boot_skip_enabled(), why, cap);
 }
 
+extern "C" int replay_host_identity_deferred(ReplayIdentity *id, unsigned *ticket, char *why, size_t cap) {
+    return replay_identity_current_deferred(id, psx_bios_hle_enabled(), psx_bios_hle_boot_skip_enabled(),
+                                            ticket, why, cap);
+}
+
+extern "C" int replay_host_identity_complete(ReplayIdentity *id, unsigned ticket, char *why, size_t cap) {
+    return replay_identity_complete(id, ticket, why, cap);
+}
+
+/* Whether the cold-session replay frontend will play or record: the same
+ * inputs replay_frame_boundary configures it from. */
+static bool replay_boot_record_wanted(void) {
+    const char *boot = std::getenv("PSX_REPLAY_RECORD_BOOT");
+    return boot && std::strcmp(boot, "0") == 0
+        ? false : replay_recording_requested() || (boot && std::strcmp(boot, "1") == 0);
+}
+
+static bool replay_identity_expected(void) {
+    const char *play = g_replay_cli_path ? g_replay_cli_path : std::getenv("PSX_REPLAY_FILE");
+    return (play && *play) || std::getenv("PSX_REPLAY_RECORD_FILE") || replay_boot_record_wanted();
+}
+
 static std::filesystem::path replay_exe_file(void) {
 #ifdef _WIN32
     wchar_t buf[MAX_PATH * 4];
@@ -10374,10 +10402,13 @@ static std::filesystem::path replay_exe_file(void) {
 #endif
 }
 
-/* SHA-256 of the exe and CRC-32 of the BIOS image, once per process. */
-static void replay_product_hash(void) {
-    if (s_replay_product_hashed) return;
-    s_replay_product_hashed = true;
+/* SHA-256 of the exe and CRC-32 of the BIOS image, once per process. The
+ * exe is tens of MB, so when a replay is expected the hash is taken on a
+ * worker thread from the session start (replay_product_hash_start) and the
+ * first frame does not wait for it. */
+static std::thread *s_replay_product_worker = nullptr;
+
+static void replay_product_hash_compute(void) {
     std::vector<uint8_t> buf(1u << 20);
     std::ifstream exe(replay_exe_file(), std::ios::binary);
     if (exe) {
@@ -10401,6 +10432,35 @@ static void replay_product_hash(void) {
         s_replay_bios_crc32 = crc ^ 0xFFFFFFFFu;
         s_replay_bios_crc_ok = bios.eof();
     }
+}
+
+/* Waits for the worker; its results are read only after this. Also runs at
+ * exit so no hash outlives the C runtime's file teardown. */
+static void replay_product_hash_join(void) {
+    if (!s_replay_product_worker) return;
+    s_replay_product_worker->join();
+    delete s_replay_product_worker;
+    s_replay_product_worker = nullptr;
+}
+
+static void replay_product_hash_start(void) {
+    static bool exit_hooked = false;
+    replay_product_hash_join();
+    if (!exit_hooked) exit_hooked = std::atexit(replay_product_hash_join) == 0;
+    s_replay_product_hashed = true;
+    try {
+        s_replay_product_worker = new std::thread(replay_product_hash_compute);
+    } catch (...) {
+        s_replay_product_worker = nullptr;
+        s_replay_product_hashed = false;   /* replay_product_hash takes it on this thread */
+    }
+}
+
+static void replay_product_hash(void) {
+    replay_product_hash_join();
+    if (s_replay_product_hashed) return;
+    s_replay_product_hashed = true;
+    replay_product_hash_compute();
 }
 
 extern "C" void replay_host_product(char *out, size_t cap) {
@@ -10689,9 +10749,7 @@ static bool replay_frame_boundary(int override, int32_t mouse[2]) {
         c.play_path = g_replay_cli_path ? g_replay_cli_path : std::getenv("PSX_REPLAY_FILE");
         c.verdict_path = g_replay_cli_verdict ? g_replay_cli_verdict : std::getenv("PSX_REPLAY_VERDICT");
         c.record_path = std::getenv("PSX_REPLAY_RECORD_FILE");
-        const char *boot = std::getenv("PSX_REPLAY_RECORD_BOOT");
-        c.record_boot = boot && std::strcmp(boot, "0") == 0
-            ? false : replay_recording_requested() || (boot && std::strcmp(boot, "1") == 0);
+        c.record_boot = replay_boot_record_wanted();
         const char *exit = std::getenv("PSX_REPLAY_EXIT_AT_END");
         c.exit_at_end = exit && std::strcmp(exit, "1") == 0;
         const char *fast = std::getenv("PSX_REPLAY_FAST");
@@ -23610,12 +23668,20 @@ session_reboot:
             std::fprintf(stdout, "psxrecomp: disc region %s (serial %s)\n",
                          ident.region.c_str(), ident.detected_serial.c_str());
         /* The disc and BIOS a replay is played against. */
+        replay_product_hash_join();
         replay_identity_set_product(ident.detected_serial.c_str(), disc_path_str.c_str(),
                                     bios_path_str.c_str());
         s_replay_serial = ident.detected_serial;
         s_replay_bios_file = bios_path_str;
         s_replay_product_hashed = s_replay_bios_crc_ok = false;
         s_replay_exe_sha256.clear();
+        /* The disc digest and the exe hash read hundreds of MB: start both on
+         * worker threads now, when this session will play or record a
+         * replay, instead of at the first frame. */
+        if (replay_identity_expected()) {
+            replay_identity_prefetch();
+            replay_product_hash_start();
+        }
     }
     gpu_set_power_on_video_mode(power_on_pal);
     sync_guest_cadence_to_video_standard();
