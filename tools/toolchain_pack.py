@@ -14,6 +14,7 @@ Legacy …/psxrecomp/toolchains/… is still searched and migrated on ensure.
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import platform
 import re
@@ -844,7 +845,49 @@ def _set_latest_pointer(cache_root: Path, pack_root: Path) -> Path:
     return latest
 
 
-def _register_user_path_windows(bin_dir: Path, pack_root: Path, log=None) -> None:
+def _path_entry_key(entry: str) -> str:
+    """A user PATH entry as a comparable string: variables expanded, case,
+    slashes and a trailing slash ignored. Never resolved: ``latest`` is a
+    junction to a ``<tag>`` folder, and resolving would make the two equal."""
+    s = ntpath.expandvars(entry.strip().strip('"'))
+    s = s.replace("/", "\\").rstrip("\\")
+    return ntpath.normcase(ntpath.normpath(s)) if s else ""
+
+
+def _retcomm_pack_roots(cache_root: Optional[Path] = None) -> list[Path]:
+    """The …/retcomm/toolchains/<PACK_ID> folders whose ``<tag>/bin`` a
+    registration may have put on the user PATH."""
+    roots = [home / "toolchains" / PACK_ID for home in retcomm_data_homes()]
+    if cache_root is not None and any(p.lower() == "retcomm" for p in cache_root.parts):
+        roots.append(cache_root)
+    return _dedupe_paths(roots)
+
+
+def _is_versioned_pack_bin(entry: str, pack_roots: list[Path]) -> bool:
+    """True for ``<pack root>/<tag>/bin`` with a tag other than ``latest``:
+    an entry an earlier registration made for one version of this pack."""
+    key = _path_entry_key(entry)
+    if not key:
+        return False
+    head, name = ntpath.split(key)
+    root, tag = ntpath.split(head)
+    if name != "bin" or not tag or tag == "latest":
+        return False
+    return any(root == _path_entry_key(str(r)) for r in pack_roots)
+
+
+def _register_user_path_windows(
+    bin_dir: Path, pack_root: Path, log=None, stale_roots: Optional[list[Path]] = None
+) -> None:
+    """Put *bin_dir* once on the user PATH and *pack_root* in
+    RETCOMM_TOOLCHAIN_DIR (HKCU\\Environment).
+
+    An entry ``<root>/<tag>/bin`` under one of *stale_roots* (this pack's
+    retcomm cache folders) is taken out: it is one an earlier registration
+    made for a versioned folder, and now ``latest/bin`` stands for it. Every
+    other entry stays as it was, in its place. Each value keeps its kind
+    (REG_EXPAND_SZ or REG_SZ) and is written only when it changes.
+    """
     try:
         import winreg  # type: ignore
     except ImportError:
@@ -852,32 +895,59 @@ def _register_user_path_windows(bin_dir: Path, pack_root: Path, log=None) -> Non
             log("Could not import winreg; skipped persistent user PATH")
         return
     bin_s = str(bin_dir)
+    bin_key = _path_entry_key(bin_s)
+    stale_roots = stale_roots or []
+    changed = False
     try:
         with winreg.OpenKey(
             winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_READ | winreg.KEY_SET_VALUE
         ) as key:
             try:
-                raw, _ = winreg.QueryValueEx(key, "Path")
+                raw, kind = winreg.QueryValueEx(key, "Path")
             except FileNotFoundError:
-                raw = ""
-            parts = [p.rstrip("\\/") for p in str(raw).split(";") if p.strip()]
-            if bin_s.rstrip("\\/") not in parts and all(
-                p.lower() != bin_s.rstrip("\\/").lower() for p in parts
-            ):
-                parts.append(bin_s)
-                winreg.SetValueEx(key, "Path", 0, winreg.REG_EXPAND_SZ, ";".join(parts))
+                raw, kind = "", winreg.REG_EXPAND_SZ
+            if kind not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
+                kind = winreg.REG_EXPAND_SZ
+            parts = [p for p in str(raw or "").split(";") if p.strip()]
+            kept = []
+            first_stale = -1
+            for p in parts:
+                if _path_entry_key(p) != bin_key and _is_versioned_pack_bin(p, stale_roots):
+                    if first_stale < 0:
+                        first_stale = len(kept)
+                    if log:
+                        log(f"Removed from user PATH (a versioned pack folder): {p}")
+                    continue
+                kept.append(p)
+            if not any(_path_entry_key(p) == bin_key for p in kept):
+                # In the place of the entry it stands for, else at the end.
+                kept.insert(first_stale if first_stale >= 0 else len(kept), bin_s)
                 if log:
                     log(f"Added to user PATH: {bin_s}")
             elif log:
                 log(f"Already on user PATH: {bin_s}")
-            winreg.SetValueEx(
-                key, "RETCOMM_TOOLCHAIN_DIR", 0, winreg.REG_EXPAND_SZ, str(pack_root)
-            )
+            if kept != parts:
+                winreg.SetValueEx(key, "Path", 0, kind, ";".join(kept))
+                changed = True
+            try:
+                old_dir, dir_kind = winreg.QueryValueEx(key, "RETCOMM_TOOLCHAIN_DIR")
+            except FileNotFoundError:
+                old_dir, dir_kind = None, winreg.REG_EXPAND_SZ
+            if dir_kind not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
+                dir_kind = winreg.REG_EXPAND_SZ
+            if old_dir != str(pack_root):
+                winreg.SetValueEx(key, "RETCOMM_TOOLCHAIN_DIR", 0, dir_kind, str(pack_root))
+                changed = True
     except OSError as exc:
         if log:
             log(f"Could not update user PATH: {exc}")
         return
-    # Broadcast env change (best-effort).
+    if changed:
+        _broadcast_environment_change()
+
+
+def _broadcast_environment_change() -> None:
+    """Tell running programs that the user environment changed (best-effort)."""
     try:
         import ctypes
 
@@ -964,10 +1034,22 @@ def register_toolchain_user_env(pack_root: Path, log=None) -> Path:
     bin_dir = usable / "bin"
     if not bin_looks_usable(bin_dir):
         bin_dir = root / "bin"
-    if sys_platform_is_windows():
-        _register_user_path_windows(bin_dir, usable, log=log)
+    # The user-level registration names the stable ``latest`` pointer, never
+    # a <tag> folder. A setup host hands over the versioned folder (its
+    # project stamp names <tag>/bin) while ``latest`` is a junction to that
+    # same folder; _set_latest_pointer then returns the folder it was given,
+    # and HKCU RETCOMM_TOOLCHAIN_DIR and a second user PATH entry named the
+    # <tag>, which a later pack version would leave behind. This process
+    # keeps using *usable*.
+    stable = cache_root / "latest"
+    if not pack_root_looks_usable(stable):
+        if log:
+            log(f"No usable {stable}; user PATH and RETCOMM_TOOLCHAIN_DIR left as they are")
+    elif sys_platform_is_windows():
+        _register_user_path_windows(
+            stable / "bin", stable, log=log, stale_roots=_retcomm_pack_roots(cache_root))
     else:
-        _register_user_path_unix(cache_root, usable, log=log)
+        _register_user_path_unix(cache_root, stable, log=log)
     # Session PATH for this process (idempotent).
     activate_toolchain_bin(bin_dir if bin_looks_usable(bin_dir) else root / "bin", log=None)
     if log:
