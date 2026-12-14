@@ -29,6 +29,12 @@ cases:
   * an install over an installed tag in use keeps the installed pack;
   * with PSXRECOMP_TOOLCHAIN_READONLY=1 the pointer, heal, install and prune
     change nothing.
+
+RegisterLatest runs the real registry writer against an in-memory
+HKCU\\Environment: the user PATH and RETCOMM_TOOLCHAIN_DIR name ``latest``
+when a versioned pack is handed over, an entry an earlier registration made
+for a <tag>/bin of this pack is replaced, every other entry stays in its
+place, and each value keeps its kind.
 """
 
 from pathlib import Path
@@ -222,6 +228,183 @@ class KeepPack(unittest.TestCase):
             self.assertEqual(tree(self.win_cache), snapshot)
             self.assertTrue(old.is_dir() and latest.is_dir())
         self.assertEqual(self.writes, [])
+
+
+REG_SZ, REG_EXPAND_SZ = 1, 2   # the values of winreg's constants
+
+
+class FakeWinreg:
+    """HKCU\\Environment in memory; SetValueEx calls are recorded."""
+
+    HKEY_CURRENT_USER = object()
+    KEY_READ, KEY_SET_VALUE = 0x20019, 0x0002
+    REG_SZ, REG_EXPAND_SZ = REG_SZ, REG_EXPAND_SZ
+
+    def __init__(self, values):
+        self.values = dict(values)   # name -> (value, kind)
+        self.sets = []
+
+    class _Key:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def OpenKey(self, root, sub, reserved=0, access=0):
+        assert root is self.HKEY_CURRENT_USER and sub == "Environment"
+        return self._Key()
+
+    def QueryValueEx(self, key, name):
+        if name not in self.values:
+            raise FileNotFoundError(name)
+        return self.values[name]
+
+    def SetValueEx(self, key, name, reserved, kind, value):
+        self.sets.append((name, kind, value))
+        self.values[name] = (value, kind)
+
+
+class RegisterLatest(unittest.TestCase):
+    """The user-level registration names ``latest``, never a <tag> folder.
+
+    The setup host's project stamp names …/cmake-clang-v1/<tag>/bin, so the
+    deferred rebuild's ``ensure-toolchain`` hands the versioned folder to
+    register_toolchain_user_env while ``latest`` is a junction to it. The
+    registration then wrote HKCU RETCOMM_TOOLCHAIN_DIR = …/<tag> and added a
+    second user PATH entry …/<tag>/bin beside …/latest/bin. Here the real
+    _register_user_path_windows runs against an in-memory registry.
+    """
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="tc-register-latest-")).resolve()
+        self.home = self.tmp / "home"
+        self.local = self.tmp / "localappdata"
+        self.home.mkdir()
+        self.local.mkdir()
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("RETCOMM_", "PSXRECOMP_", "XDG_"))
+               and k not in ("TOOLCHAIN_DIR", "BPE_TOOLCHAIN_DIR")}
+        env.update(USERPROFILE=str(self.home), HOME=str(self.home),
+                   LOCALAPPDATA=str(self.local))
+        self.cache = self.local / "retcomm" / "toolchains" / "cmake-clang-v1"
+        self.latest_bin = str(self.cache / "latest" / "bin")
+        self.tag_bin = str(self.cache / "1.0.14" / "bin")
+        self.reg = FakeWinreg({})
+        self.broadcasts = []
+        self.patches = [
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.dict(sys.modules, {"winreg": self.reg}),
+            mock.patch.object(tp, "sys_platform_is_windows", return_value=True),
+            mock.patch.object(tp, "_broadcast_environment_change",
+                              side_effect=lambda: self.broadcasts.append(1)),
+            mock.patch.object(tp, "_register_user_path_unix",
+                              side_effect=AssertionError("unix writer on Windows")),
+            mock.patch.object(tp, "activate_toolchain_bin", return_value=None),
+            mock.patch.object(tp.Path, "home", return_value=self.home),
+        ]
+        for p in self.patches:
+            p.start()
+        self.pack = make_pack(self.cache / "1.0.14", "1.0.14", "pack.txt")
+
+    def tearDown(self):
+        for p in reversed(self.patches):
+            p.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def link_latest(self):
+        if not tp._make_dir_link(self.cache / "latest", self.pack):
+            self.skipTest("cannot make a directory link here")
+
+    def path_entries(self):
+        return self.reg.values["Path"][0].split(";")
+
+    def test_versioned_start_pack_registers_latest(self):
+        """The reported case: latest is a junction to the folder handed over."""
+        self.link_latest()
+        self.reg.values["Path"] = ("C:\\Windows\\a;" + self.latest_bin, REG_EXPAND_SZ)
+        self.reg.values["RETCOMM_TOOLCHAIN_DIR"] = (str(self.cache / "latest"), REG_SZ)
+        tp.register_toolchain_user_env(self.pack)
+        self.assertEqual(self.reg.sets, [], "nothing to change, nothing written")
+        self.assertEqual(self.path_entries(), ["C:\\Windows\\a", self.latest_bin])
+        self.assertEqual(self.reg.values["RETCOMM_TOOLCHAIN_DIR"],
+                         (str(self.cache / "latest"), REG_SZ))
+        self.assertEqual(self.broadcasts, [])
+
+    def test_first_registration_names_latest(self):
+        """No latest yet, empty registry: the pointer is made and named."""
+        tp.register_toolchain_user_env(self.pack)
+        self.assertTrue(tp.pack_root_looks_usable(self.cache / "latest"))
+        self.assertEqual(self.path_entries(), [self.latest_bin])
+        self.assertEqual(self.reg.values["RETCOMM_TOOLCHAIN_DIR"],
+                         (str(self.cache / "latest"), REG_EXPAND_SZ))
+        self.assertNotIn("1.0.14", " ".join(v for _, _, v in self.reg.sets))
+        self.assertEqual(self.broadcasts, [1])
+
+    def test_existing_versioned_entry_is_replaced(self):
+        """What the bug left: <tag>/bin beside latest/bin, RETCOMM at <tag>."""
+        self.link_latest()
+        self.reg.values["Path"] = (
+            "C:\\Windows\\a;" + self.latest_bin + ";C:\\b;" + self.tag_bin, REG_EXPAND_SZ)
+        self.reg.values["RETCOMM_TOOLCHAIN_DIR"] = (str(self.pack), REG_SZ)
+        tp.register_toolchain_user_env(self.pack)
+        self.assertEqual(self.path_entries(), ["C:\\Windows\\a", self.latest_bin, "C:\\b"])
+        self.assertEqual(self.reg.values["RETCOMM_TOOLCHAIN_DIR"],
+                         (str(self.cache / "latest"), REG_SZ))
+        # Only the <tag> entry: latest/bin takes its place when it was missing,
+        # and an entry written with %LOCALAPPDATA% or / is the same entry.
+        self.reg.values["Path"] = (
+            "C:\\a;%LOCALAPPDATA%\\retcomm\\toolchains\\cmake-clang-v1\\1.0.13\\bin\\;"
+            "C:\\b;" + self.tag_bin.replace("\\", "/").upper(), REG_EXPAND_SZ)
+        tp.register_toolchain_user_env(self.pack)
+        self.assertEqual(self.path_entries(), ["C:\\a", self.latest_bin, "C:\\b"])
+        # Run again: nothing more is written.
+        before = list(self.reg.sets)
+        tp.register_toolchain_user_env(self.pack)
+        self.assertEqual(self.reg.sets, before)
+
+    def test_unrelated_entries_kept_in_order(self):
+        self.link_latest()
+        others = [
+            "%SystemRoot%\\system32",
+            "C:\\Tools\\trailing\\",
+            # The same flavor outside the retcomm cache: not this registration's.
+            "D:\\toolchains\\cmake-clang-v1\\1.0.14\\bin",
+            # Another flavor under the retcomm cache.
+            str(self.local / "retcomm" / "toolchains" / "other-v2" / "1.0" / "bin"),
+            # Not a bin folder of a tag.
+            str(self.cache / "1.0.14" / "python"),
+            str(self.cache / "1.0.14"),
+            # The legacy psxrecomp cache.
+            str(self.local / "psxrecomp" / "toolchains" / "cmake-clang-v1" / "1.0.9" / "bin"),
+            str(self.home / ".local" / "share" / "retcomm" / "toolchains" /
+                "cmake-clang-v1" / "latest" / "bin"),
+        ]
+        stale = str(self.home / ".local" / "share" / "retcomm" / "toolchains" /
+                    "cmake-clang-v1" / "1.0.12" / "bin")
+        raw = ";".join(others[:3] + [stale] + others[3:])
+        self.reg.values["Path"] = (raw, REG_EXPAND_SZ)
+        tp.register_toolchain_user_env(self.pack)
+        self.assertEqual(self.path_entries(), others[:3] + [self.latest_bin] + others[3:])
+
+    def test_value_kind_is_kept(self):
+        self.link_latest()
+        self.reg.values["Path"] = ("C:\\a;" + self.tag_bin, REG_EXPAND_SZ)
+        tp.register_toolchain_user_env(self.pack)
+        self.assertEqual([k for n, k, _ in self.reg.sets if n == "Path"], [REG_EXPAND_SZ])
+        self.assertEqual(self.reg.values["Path"][1], REG_EXPAND_SZ)
+        # A REG_SZ Path stays REG_SZ.
+        self.reg.values["Path"] = ("C:\\a;" + self.tag_bin, REG_SZ)
+        tp.register_toolchain_user_env(self.pack)
+        self.assertEqual(self.reg.values["Path"], ("C:\\a;" + self.latest_bin, REG_SZ))
+
+    def test_readonly_writes_nothing(self):
+        self.link_latest()
+        self.reg.values["Path"] = ("C:\\a;" + self.tag_bin, REG_EXPAND_SZ)
+        with mock.patch.dict(os.environ, {"PSXRECOMP_TOOLCHAIN_READONLY": "1"}):
+            tp.register_toolchain_user_env(self.pack)
+        self.assertEqual(self.reg.sets, [])
+        self.assertEqual(self.broadcasts, [])
 
 
 if __name__ == "__main__":
