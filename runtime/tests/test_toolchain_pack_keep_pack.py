@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Regression: tools/toolchain_pack.py keeps a toolchain pack that may be in use.
+
+The setup host's deferred rebuild runs ``psxrecomp_cli.py ensure-toolchain``.
+With a cached pack that ran ``register_toolchain_user_env`` and so
+``_set_latest_pointer``, which removed a real ``latest`` folder with
+``shutil.rmtree(ignore_errors=True)`` before it made the new pointer. On
+Windows it looked for that ``latest`` in ~/.local/share/retcomm first, while
+the C host installs into and hands over a pack from %LOCALAPPDATA%/retcomm.
+So every Generate & rebuild replaced ~/.local/share/…/latest, a folder that
+is not the host's, with the %LOCALAPPDATA% pack. A developer's pack there
+(15,700 files, other shells and builds using it) was emptied down to the two
+DLLs a running program held open, and the copy that should have followed
+failed on the folder that was left.
+
+This test runs the module on a made-up cache: every data, cache and home
+folder it reads points inside the test's temporary folder, and the writers of
+the user's PATH (registry, shell profiles) are replaced by recorders. The
+cases:
+
+  * on Windows the install root is %LOCALAPPDATA%/retcomm, as in the C host;
+  * a cached pack handed over from %LOCALAPPDATA% leaves a real
+    ~/.local/share/…/latest folder as it was;
+  * a real ``latest`` folder in use is not removed when the pointer moves
+    (on Windows with a file really held open), and an unused one is replaced
+    only after the new pointer is there, with nothing left aside;
+  * heal removes a ``latest`` link that points at nothing, and keeps a real
+    ``latest`` folder, with or without a pack that passes its check;
+  * an install over an installed tag in use keeps the installed pack;
+  * with PSXRECOMP_TOOLCHAIN_READONLY=1 the pointer, heal, install and prune
+    change nothing.
+"""
+
+from pathlib import Path
+import importlib.util
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+import zipfile
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location("toolchain_pack", ROOT / "tools/toolchain_pack.py")
+tp = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tp)
+
+WINDOWS = os.name == "nt"
+CMAKE = "cmake.exe" if WINDOWS else "cmake"
+
+
+def make_pack(root: Path, version: str, marker: str, files: int = 5) -> Path:
+    """A pack whose cmake is not a program: every check of it fails."""
+    (root / "bin").mkdir(parents=True, exist_ok=True)
+    (root / "bin" / CMAKE).write_text("not a program\n", encoding="utf-8")
+    (root / "retcomm-toolchain.json").write_text(
+        json.dumps({"id": "cmake-clang-v1", "version": version}), encoding="utf-8")
+    (root / marker).write_text(marker, encoding="utf-8")
+    for i in range(files):
+        (root / "bin" / f"lib{i}.dll").write_text("x" * 64, encoding="utf-8")
+    return root
+
+
+def tree(root: Path) -> list:
+    if not root.exists():
+        return []
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
+
+
+class KeepPack(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="tc-keep-pack-")).resolve()
+        self.home = self.tmp / "home"
+        self.local = self.tmp / "localappdata"
+        self.home.mkdir()
+        self.local.mkdir()
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("RETCOMM_", "PSXRECOMP_", "XDG_"))
+               and k not in ("TOOLCHAIN_DIR", "BPE_TOOLCHAIN_DIR")}
+        env.update(USERPROFILE=str(self.home), HOME=str(self.home),
+                   LOCALAPPDATA=str(self.local))
+        self.patches = [
+            mock.patch.dict(os.environ, env, clear=True),
+            # Never write the real user PATH, registry or shell profiles.
+            mock.patch.object(tp, "_register_user_path_windows",
+                              side_effect=lambda *a, **k: self.writes.append(a)),
+            mock.patch.object(tp, "_register_user_path_unix",
+                              side_effect=lambda *a, **k: self.writes.append(a)),
+            mock.patch.object(tp.Path, "home", return_value=self.home),
+        ]
+        self.writes = []
+        for p in self.patches:
+            p.start()
+        self.win_cache = self.local / "retcomm/toolchains/cmake-clang-v1"
+        self.home_cache = self.home / ".local/share/retcomm/toolchains/cmake-clang-v1"
+
+    def tearDown(self):
+        for p in reversed(self.patches):
+            p.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def no_aside_left(self, cache: Path):
+        left = [p.name for p in cache.iterdir() if p.name.startswith(tp._ASIDE_PREFIX)]
+        self.assertEqual(left, [], "a folder set aside was left behind")
+
+    def test_windows_install_root_is_localappdata(self):
+        with mock.patch.object(tp, "sys_platform_is_windows", return_value=True):
+            self.assertEqual(tp.preferred_install_root(), self.win_cache)
+            roots = tp.shared_cache_roots()
+            self.assertLess(roots.index(self.win_cache), roots.index(self.home_cache))
+
+    def test_handed_over_pack_leaves_home_latest(self):
+        """The reported wipe: host hands over the %LOCALAPPDATA% pack."""
+        home_latest = make_pack(self.home_cache / "latest", "1.0.14", "home.txt")
+        before = tree(home_latest)
+        host_pack = make_pack(self.win_cache / "1.0.14", "1.0.14", "host.txt")
+        with mock.patch.object(tp, "sys_platform_is_windows", return_value=True):
+            tp.register_toolchain_user_env(host_pack)
+        self.assertEqual(tree(home_latest), before)
+        self.assertTrue((self.win_cache / "latest" / "host.txt").is_file())
+        self.assertEqual(len(self.writes), 1)
+
+    def test_latest_in_use_is_kept(self):
+        latest = make_pack(self.win_cache / "latest", "1.0.13", "old.txt")
+        before = tree(latest)
+        new = make_pack(self.win_cache / "1.0.14", "1.0.14", "new.txt")
+        with mock.patch.object(tp, "_set_dir_aside", return_value=None):
+            with self.assertRaises(OSError):
+                tp._set_latest_pointer(self.win_cache, new)
+        self.assertEqual(tree(latest), before)
+
+    @unittest.skipUnless(WINDOWS, "an open file blocks a folder rename on Windows only")
+    def test_latest_with_open_file_is_kept(self):
+        latest = make_pack(self.win_cache / "latest", "1.0.13", "old.txt")
+        before = tree(latest)
+        new = make_pack(self.win_cache / "1.0.14", "1.0.14", "new.txt")
+        with open(latest / "bin" / "lib0.dll", "rb"):
+            with mock.patch.object(tp, "sys_platform_is_windows", return_value=True):
+                result = tp.register_toolchain_user_env(new)
+            self.assertEqual(tree(latest), before)
+        self.assertEqual(result, new)   # falls back to the pack itself
+        self.no_aside_left(self.win_cache)
+
+    def test_unused_latest_is_replaced_after_pointer(self):
+        latest = make_pack(self.win_cache / "latest", "1.0.13", "old.txt")
+        new = make_pack(self.win_cache / "1.0.14", "1.0.14", "new.txt")
+        out = tp._set_latest_pointer(self.win_cache, new)
+        self.assertEqual(out, latest)
+        self.assertTrue((latest / "new.txt").is_file())
+        self.assertFalse((latest / "old.txt").exists())
+        self.assertEqual(tree(new), tree(latest))
+        self.no_aside_left(self.win_cache)
+
+    def test_failed_pointer_puts_folder_back(self):
+        latest = make_pack(self.win_cache / "latest", "1.0.13", "old.txt")
+        before = tree(latest)
+        new = make_pack(self.win_cache / "1.0.14", "1.0.14", "new.txt")
+        with mock.patch.object(tp, "_make_dir_link", return_value=False), \
+             mock.patch.object(tp.shutil, "copytree", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                tp._set_latest_pointer(self.win_cache, new)
+        self.assertEqual(tree(latest), before)
+        self.no_aside_left(self.win_cache)
+
+    def test_heal_keeps_real_folders_and_removes_dangling_link(self):
+        with mock.patch.object(tp, "sys_platform_is_windows", return_value=True):
+            # A real latest with a pack that fails its check: kept.
+            failing = make_pack(self.win_cache / "latest", "1.0.14", "pack.txt")
+            failing_before = tree(failing)
+            # A real latest without a pack (a half-removed one): kept.
+            half = self.home_cache / "latest" / "bin"
+            half.mkdir(parents=True)
+            (half / "libc++.dll").write_text("x", encoding="utf-8")
+            # A latest link whose pack is gone: removed, only the link.
+            legacy = self.local / "psxrecomp/toolchains/cmake-clang-v1"
+            target = make_pack(legacy / "1.0.9", "1.0.9", "gone.txt")
+            link = legacy / "latest"
+            if not tp._make_dir_link(link, target):
+                self.skipTest("cannot make a directory link here")
+            keep_beside = make_pack(legacy / "keep", "1.0.9", "keep.txt")
+            shutil.rmtree(target)
+            tp.heal_broken_toolchain_pointers()
+        self.assertEqual(tree(failing), failing_before)
+        self.assertTrue((half / "libc++.dll").is_file())
+        self.assertFalse(link.exists() or tp._is_link(link))
+        self.assertTrue((keep_beside / "keep.txt").is_file())
+
+    def zip_pack(self, version: str) -> Path:
+        src = make_pack(self.tmp / "zipsrc" / "pack", version, "zipped.txt")
+        z = self.tmp / f"cmake-clang-v1-{version}.zip"
+        with zipfile.ZipFile(z, "w") as zf:
+            for p in src.rglob("*"):
+                if p.is_file():
+                    zf.write(p, p.relative_to(src.parent))
+        return z
+
+    def test_install_over_tag_in_use_keeps_it(self):
+        with mock.patch.object(tp, "sys_platform_is_windows", return_value=True):
+            installed = make_pack(self.win_cache / "1.0.14", "1.0.14", "installed.txt")
+            before = tree(installed)
+            z = self.zip_pack("1.0.14")
+            with mock.patch.object(tp, "_set_dir_aside", return_value=None):
+                root = tp.install_from_zip(z)
+        self.assertEqual(root, installed)
+        self.assertEqual(tree(installed), before)
+        self.assertFalse((self.win_cache / ".staging-offline").exists())
+
+    def test_readonly_changes_nothing(self):
+        with mock.patch.object(tp, "sys_platform_is_windows", return_value=True), \
+             mock.patch.dict(os.environ, {"PSXRECOMP_TOOLCHAIN_READONLY": "1"}):
+            latest = make_pack(self.win_cache / "latest", "1.0.13", "old.txt")
+            old = make_pack(self.win_cache / "1.0.13", "1.0.13", "old-tag.txt")
+            new = make_pack(self.win_cache / "1.0.14", "1.0.14", "new.txt")
+            snapshot = tree(self.win_cache)
+            tp.register_toolchain_user_env(new)
+            tp.heal_broken_toolchain_pointers()
+            self.assertEqual(tp.prune_old_toolchain_tags(new), 0)
+            with self.assertRaises(RuntimeError):
+                tp.install_from_zip(self.zip_pack("1.0.15"))
+            self.assertEqual(tree(self.win_cache), snapshot)
+            self.assertTrue(old.is_dir() and latest.is_dir())
+        self.assertEqual(self.writes, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
