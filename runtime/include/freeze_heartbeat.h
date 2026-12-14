@@ -24,7 +24,10 @@ extern "C" {
  * (e.g. "psx-runtime" or "psx-beetle") so a reader can tell which
  * binary produced the file.
  * Reads PSX_DUMP_AT_FRAME=<n> here: one full dump at the first sample whose
- * frame count is n or more, outside the automatic dump budget. */
+ * frame count is n or more, outside the automatic dump budget.
+ * Automatic wedge dumps wait for the first healthy detector window, or 30 s
+ * of unpaused samples, so one-time host work in the first vblanks (a stall,
+ * not a wedge) writes no dump; see BOOT_GRACE_TICKS in freeze_heartbeat.c. */
 void freeze_heartbeat_start(const char *backend_label);
 
 /* Suppress automatic wedge classification while the host intentionally parks
