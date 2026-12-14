@@ -124,6 +124,27 @@ static int    s_sym_initialized = 0;
  * that real wedges dump within seconds. */
 #define WEDGE_WINDOW_TICKS 20u
 #define SPIN_CONFIRM_TICKS (2u * WEDGE_WINDOW_TICKS)
+
+/* Boot grace. Automatic dumps wait until the watchdog is armed: at the first
+ * full window that classifies healthy (frames have arrived at a normal rate
+ * once), or after BOOT_GRACE_TICKS samples, whichever comes first.
+ *
+ * Before the first healthy window the main thread does one-time host work
+ * inside its first vblanks, and the frame count stands still meanwhile. The
+ * observed case: a power-on replay recording hashes the whole disc image
+ * (file_sha256 under replay_identity_disc_digest, ~3 s for a 700 MB image)
+ * in the first vblank, and every launch wrote a slow_frames and a
+ * hard_freeze dump at frame 1. Such a stall is not a wedge, and it also spent
+ * both automatic slots before the game had run at all.
+ *
+ * A real hang before the first healthy window is still reported: the
+ * heartbeat JSON (written every sample, armed or not) shows the stalled
+ * ring, the CPU and "watchdog_armed":0, and once the grace runs out the
+ * watchdog arms and the hang gets its hard_freeze dump. 30 s is ten times the
+ * observed disc hash, room for a slow drive, and still well inside the time a
+ * person waits on a black window. Unpaused samples only: a host pause stops
+ * the count. */
+#define BOOT_GRACE_TICKS 300u
 /* Thresholds and the classifier live in freeze_dump_policy.{h,c} (unit-tested). */
 
 /* Per-ring caps for auto-dump. Newest-first window. The old 4-16K caps
@@ -181,6 +202,10 @@ static uint32_t s_spin_waits_ended = 0;
 static FreezeDumpPolicy s_dump_policy = {0};
 static uint32_t s_last_wedge_kind = 0;  /* informational, last detected kind */
 static volatile int s_wedge_classification_paused = 0;
+/* Boot grace (see BOOT_GRACE_TICKS): armed once, never disarmed. */
+static int      s_watchdog_armed = 0;
+static uint32_t s_boot_grace_ticks = 0;   /* unpaused samples while unarmed */
+static uint32_t s_boot_grace_wedges = 0;  /* of them, samples that classified a wedge */
 
 /* PSX_DUMP_AT_FRAME=<n>: one deliberate full dump at the first heartbeat
  * sample whose frame count is n or more. It is asked for, so it is outside
@@ -942,7 +967,21 @@ static void heartbeat_write(void) {
         }
     }
 
-    if (!s_wedge_classification_paused &&
+    /* Boot grace (see BOOT_GRACE_TICKS). The first full window that
+     * classifies healthy arms the watchdog; so does the end of the grace. An
+     * unarmed sample does not reach the dump policy, so a startup stall
+     * spends no slot and writes no file. */
+    if (!s_wedge_classification_paused && !s_watchdog_armed) {
+        if (s_ring_count >= WEDGE_WINDOW_TICKS && wedge_kind == 0) {
+            s_watchdog_armed = 1;
+        } else {
+            if (wedge_kind != 0 && s_boot_grace_wedges < UINT32_MAX)
+                s_boot_grace_wedges++;
+            if (++s_boot_grace_ticks >= BOOT_GRACE_TICKS) s_watchdog_armed = 1;
+        }
+    }
+
+    if (!s_wedge_classification_paused && s_watchdog_armed &&
         freeze_dump_policy_observe(&s_dump_policy, wedge_kind,
                                    g_psx_fatal_reason != NULL)) {
         s_last_wedge_kind = wedge_kind;
@@ -1077,6 +1116,9 @@ static void heartbeat_write(void) {
         "  \"refilled_freeze_dump_slots\":%u,\n"
         "  \"requested_dump_frame\":%llu,\n"
         "  \"requested_dumps\":%u,\n"
+        "  \"watchdog_armed\":%d,\n"
+        "  \"boot_grace_ticks\":%u,\n"
+        "  \"boot_grace_wedge_ticks\":%u,\n"
         "  \"fatal\":%s%s%s\n"
         "}\n",
         s_backend,
@@ -1145,6 +1187,9 @@ static void heartbeat_write(void) {
         s_dump_policy.ordinary_refills + s_dump_policy.hard_refills,
         (unsigned long long)s_requested_dump_frame,
         s_requested_dumps,
+        s_watchdog_armed,
+        s_boot_grace_ticks,
+        s_boot_grace_wedges,
         g_psx_fatal_reason ? "\"" : "",
         g_psx_fatal_reason ? fatal_esc : "null",
         g_psx_fatal_reason ? "\"" : "");

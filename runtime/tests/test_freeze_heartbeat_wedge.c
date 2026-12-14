@@ -245,13 +245,15 @@ static void set_dump_at_frame(const char *value) {
 #endif
 }
 
-/* Startup spends the ordinary slot on slow frames. After more than
- * 60 healthy seconds a second wedge must still get a dump; a third must not,
- * so that the output of one process stays bounded. */
+/* An early wedge, just after the game first ran, spends the ordinary slot on
+ * slow frames. After more than 60 healthy seconds a second wedge must still
+ * get a dump; a third must not, so that the output of one process stays
+ * bounded. */
 static void budget_after_startup(void) {
+    moving(25, 6);
     slow(40);
     CHECK(t_dump_count == 1 && t_dumps[0].kind == 3,
-          "startup slow frames: %d dump(s), kind %lld; expected 1 of kind 3",
+          "early slow frames: %d dump(s), kind %lld; expected 1 of kind 3",
           t_dump_count, t_dumps[0].kind);
 
     moving(700, 6);
@@ -282,10 +284,11 @@ static void budget_after_startup(void) {
  * sample whose frame count is 5000 or more, and must not count as automatic. */
 static void dump_at_frame(void) {
     set_dump_at_frame("5000");
+    moving(25, 6);
     slow(40);
     stopped(25);
     CHECK(t_dump_count == 2 && t_dumps[0].kind == 3 && t_dumps[1].kind == 1,
-          "startup: %d dump(s), kinds %lld and %lld; expected kinds 3 and 1",
+          "early wedge: %d dump(s), kinds %lld and %lld; expected kinds 3 and 1",
           t_dump_count, t_dumps[0].kind, t_dumps[1].kind);
 
     while (s_frame_count + 50u < 5000u) moving(1, 50);
@@ -311,6 +314,61 @@ static void dump_at_frame(void) {
     CHECK(heartbeat_field("requested_dumps") == 1,
           "requested_dumps is %lld; expected 1",
           heartbeat_field("requested_dumps"));
+}
+
+/* The shape every launch recorded: the first vblank brings frame 1, then the
+ * main thread does one-time host work in the next vblank (a disc hash) and
+ * the frame count stands still for 3 s, then the game runs. The watchdog is
+ * not armed yet, so this writes nothing. Once the game has run, the same
+ * stop is a hang and gets its dumps. */
+static void boot_stall_quiet(void) {
+    sample(1, 0x1FC02B50u, 0xBFC02B7Cu, 0);
+    stopped(30);
+    CHECK(t_dump_count == 0,
+          "a 3 s stall at frame 1: %d dump(s), the first of kind %lld at "
+          "sample %u", t_dump_count, t_dumps[0].kind, t_dumps[0].sample);
+    CHECK(heartbeat_field("watchdog_armed") == 0,
+          "watchdog_armed is %lld during the boot stall; expected 0",
+          heartbeat_field("watchdog_armed"));
+    CHECK(heartbeat_field("boot_grace_wedge_ticks") >= 1,
+          "boot_grace_wedge_ticks is %lld; the stall must be counted",
+          heartbeat_field("boot_grace_wedge_ticks"));
+    moving(100, 6);
+    CHECK(t_dump_count == 0, "the game after the stall wrote %d dump(s)",
+          t_dump_count);
+    CHECK(heartbeat_field("watchdog_armed") == 1,
+          "watchdog_armed is %lld after 10 s of play; expected 1",
+          heartbeat_field("watchdog_armed"));
+    CHECK(heartbeat_field("automatic_freeze_dumps") == 0,
+          "automatic_freeze_dumps is %lld; expected 0",
+          heartbeat_field("automatic_freeze_dumps"));
+
+    stopped(25);
+    CHECK(t_dump_count == 2 && t_dumps[0].kind == 3 && t_dumps[1].kind == 1,
+          "a stop after the game ran: %d dump(s), kinds %lld and %lld; "
+          "expected kinds 3 and 1", t_dump_count, t_dumps[0].kind,
+          t_dumps[1].kind);
+}
+
+/* A hang before the game ever ran is still reported: once the grace runs
+ * out the watchdog arms, and the stop gets its hard_freeze dump. */
+static void boot_hang_dumps(void) {
+    sample(1, 0x1FC02B50u, 0xBFC02B7Cu, 0);
+    stopped(BOOT_GRACE_TICKS - 2u);
+    CHECK(t_dump_count == 0,
+          "%u samples of a boot hang: %d dump(s) before the grace ran out",
+          t_samples, t_dump_count);
+    stopped(1);
+    CHECK(t_dump_count == 1 && t_dumps[0].kind == 1 &&
+          t_dumps[0].sample == BOOT_GRACE_TICKS,
+          "the grace ran out: %d dump(s), kind %lld at sample %u; expected 1 "
+          "of kind 1 at sample %u", t_dump_count, t_dumps[0].kind,
+          t_dumps[0].sample, BOOT_GRACE_TICKS);
+    CHECK(heartbeat_field("watchdog_armed") == 1,
+          "watchdog_armed is %lld after the grace; expected 1",
+          heartbeat_field("watchdog_armed"));
+    stopped(100);
+    CHECK(t_dump_count == 1, "one boot hang wrote %d dumps", t_dump_count);
 }
 
 /* A value that is not a whole frame count asks for nothing. */
@@ -412,6 +470,8 @@ int main(int argc, char **argv) {
         {"budget-after-startup", budget_after_startup},
         {"dump-at-frame", dump_at_frame},
         {"dump-at-frame-bad-value", dump_at_frame_bad_value},
+        {"boot-stall-quiet", boot_stall_quiet},
+        {"boot-hang-dumps", boot_hang_dumps},
         {"spin-ends-only", spin_ends_only},
         {"spin-wait-ends", spin_wait_ends},
         {"spin-real", spin_real},
