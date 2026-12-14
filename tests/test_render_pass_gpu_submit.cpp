@@ -49,7 +49,7 @@ int main(){
     ram[0x40/4]=0x00000080;ram[0x80/4]=0x030003FC;
     ram[0x84/4]=0xE1000020;ram[0x88/4]=0xE3000000;ram[0x8C/4]=0xE40003FF;
     ram[0x3FC/4]=0x02FFFFFF;ram[0]=0x6000FF00;ram[1]=0x00100010;
-    const DMAGPULinkedListOps ops={resolve,read,header,node,emit,complete};
+    const DMAGPULinkedListOps ops={resolve,read,header,node,emit,complete,nullptr};
     DMAGPULinkedList ll{};gpu_ws_begin_linked_list();gpu_ws_prepass_linked_list(0x40);
     dma_gpu_ll_start(&ll,0x40,32768);dma_gpu_ll_advance(&ll,UINT32_MAX,&ops,nullptr);
     assert(!ll.active);const auto expected=trace;trace.clear();

@@ -822,6 +822,17 @@ static void gpu_ll_emit_word(void *opaque, uint32_t address, uint32_t word) {
     gpu_write_gp0(word);
 }
 
+/* Guest cycle at elapsed 0 of the walker's current advance call: the device
+ * service moves the clock to the batch end before it runs the batch. */
+static uint64_t s_gpu_ll_batch_base;
+
+static uint32_t gpu_ll_room_wait(void *opaque, uint32_t elapsed) {
+    (void)opaque;
+    const uint64_t now = s_gpu_ll_batch_base + elapsed;
+    gpu_set_gp0_word_cycle(now);   /* the word emitted next arrives at `now` */
+    return gpu_dma_cycles_until_room(now);
+}
+
 static void gpu_ll_complete(void *opaque, int hit_limit) {
     (void)opaque;
     gpu_ot_stats.completes++;
@@ -840,7 +851,8 @@ static const DMAGPULinkedListOps gpu_ll_ops = {
     gpu_ll_observe_header,
     gpu_ll_begin_node,
     gpu_ll_emit_word,
-    gpu_ll_complete
+    gpu_ll_complete,
+    gpu_ll_room_wait
 };
 
 static void start_async_gpu_linked_list(void) {
@@ -988,6 +1000,44 @@ static int native_list_host_node(uint32_t address, const uint32_t *words,
     return 1;
 }
 
+/* Does the list from `head` loop back on itself within `limit` nodes? Brent's
+ * cycle search over raw header peeks: no guest-visible reads, no allocation.
+ * A looping list never ends by itself; on hardware it keeps the DMA busy while
+ * the CPU runs and may rewrite a link, which only the walker models. */
+static int native_list_loops(uint32_t head, const uint8_t *ram, uint32_t limit) {
+    uint32_t tortoise = psx_mod_gpu_dma_resolve_address(head);
+    uint32_t hare = tortoise, power = 1u, lam = 0u;
+    for (uint32_t steps = 0; steps < limit; ++steps) {
+        const uint32_t link = native_list_read(hare, ram) & 0x00FFFFFFu;
+        if (link == 0x00FFFFFFu) return 0;
+        hare = psx_mod_gpu_dma_resolve_address(link);
+        ++lam;
+        if (hare == tortoise) return 1;
+        if (lam == power) {
+            tortoise = hare;
+            power <<= 1;
+            lam = 0;
+        }
+    }
+    return 0;   /* longer than the walk would take: not a loop we can see */
+}
+
+/* gpu_ll_complete without the channel completion: the native submission has
+ * handed every word to GP0, but the last ones would still be waiting for FIFO
+ * room behind the GPU's backlog. The channel stays busy until then. */
+static void native_complete_after(int hit_limit, uint32_t drain) {
+    gpu_ot_stats.completes++;
+    gpu_ot_record_walk_stats(psx_cycle_count - gpu_ot_start_cycle);
+    gpu_timeline_note(GTL_LL_END, gpu_linked_list.nodes_processed,
+                      gpu_linked_list.total_words);
+    channels[2].madr = hit_limit ? gpu_linked_list.current_addr : 0x00FFFFFFu;
+    gpu_ws_end_linked_list();
+    delayed_complete[2].active = 1;
+    delayed_complete[2].total_words = 1;
+    delayed_complete[2].cycles_remaining = drain;
+    event_ring_record_aux(EV_DMA_SCHED, 2u, channels[2].chcr);
+}
+
 static int submit_native_gpu_linked_list(void) {
     extern int g_ls_mode, g_ram_read_watch_active;
     extern volatile int g_ds_recording;
@@ -1004,6 +1054,10 @@ static int submit_native_gpu_linked_list(void) {
     const uint8_t *ram = memory_get_ram_ptr();
     const uint32_t head = psx_mod_gpu_dma_resolve_address(channels[2].madr);
     const uint32_t max_nodes = 0x40000u;
+    if (native_list_loops(head, ram, max_nodes)) {
+        s_native_stats.fallbacks++;
+        return 0;
+    }
     uint32_t address = head, node_count = 0, word_count = 0, cycles = 0;
     uint32_t rank = UINT32_MAX;
     uint64_t host_nodes = 0, host_words = 0;
@@ -1091,7 +1145,12 @@ static int submit_native_gpu_linked_list(void) {
     psx_devices_service_to_now_cause(PSX_HR_REQUEST_GPU_HOLD);
     PSX_HR_GPU_HOLD_END();
     s_native_stats.service_requests++;
-    gpu_ll_complete(NULL, !terminated);
+    /* The words are all in GP0, but on hardware the last of them would still
+     * wait for FIFO room while the GPU draws the earlier commands. */
+    const uint32_t drain = g_psx_render_pass_active
+        ? 0u : gpu_dma_cycles_until_room(psx_cycle_count);
+    if (drain == 0) gpu_ll_complete(NULL, !terminated);
+    else native_complete_after(!terminated, drain);
     record_gpu_hold(cyc0, host0, 0, cycles ? 1u : 0u);
     return 1;
 }
@@ -1107,11 +1166,19 @@ static void hold_cpu_for_gpu_linked_list(void) {
     PSX_HR_GPU_HOLD_BEGIN();
     while (gpu_linked_list.active && ((channels[2].chcr >> 24) & 1u) &&
            channel_enabled(2) && gpu_linked_list.nodes_processed < 0x80000u) {
+        /* DMA outruns the CPU only while it moves words. Once the GPU FIFO is
+         * full the DMA waits for the GPU to draw, and the CPU runs meanwhile;
+         * the walk then continues on the guest clock (dma_advance). */
+        if (gpu_linked_list.waiting_gpu) break;
         const uint32_t moved = gpu_linked_list.total_words;
-        if((s_host_draw[0].bytes || s_host_draw[1].bytes) &&
-           dma_host_draw_drain(&gpu_linked_list,s_host_draw,&gpu_ll_ops,NULL)) {
-            ++s_host_draw_nodes;s_host_draw_words+=gpu_linked_list.total_words-moved;
-            continue;
+        if(s_host_draw[0].bytes || s_host_draw[1].bytes) {
+            s_gpu_ll_batch_base = psx_cycle_count;
+            const int drained = dma_host_draw_drain(&gpu_linked_list,s_host_draw,&gpu_ll_ops,NULL);
+            gpu_clear_gp0_word_cycle();
+            if (drained) {
+                ++s_host_draw_nodes;s_host_draw_words+=gpu_linked_list.total_words-moved;
+                continue;
+            }
         }
         psx_advance_cycles(dma_gpu_ll_cycles_to_event(&gpu_linked_list));
         psx_devices_service_to_now_cause(PSX_HR_REQUEST_GPU_HOLD);
@@ -1347,9 +1414,12 @@ static void try_execute(int ch) {
                  * the whole list now. The walk is the same event-driven code,
                  * only with an unlimited budget; completion flags and the IRQ
                  * latch it raises are rolled back with the pass. */
-                while (g_psx_render_pass_active && gpu_linked_list.active)
+                while (g_psx_render_pass_active && gpu_linked_list.active) {
+                    s_gpu_ll_batch_base = psx_cycle_count;
                     dma_gpu_ll_advance(&gpu_linked_list, UINT32_MAX,
                                        &gpu_ll_ops, NULL);
+                    gpu_clear_gp0_word_cycle();
+                }
                 hold_cpu_for_gpu_linked_list();
             } else {
                 schedule_delayed_complete(2, execute_ch2_gpu(),
@@ -1522,7 +1592,9 @@ void dma_advance(uint32_t cycles) {
         g_dma_cur_madr = gpu_linked_list.current_addr;
         g_dma_cur_bcr = channels[2].bcr;
         g_dma_initiator_pc = s_dma_ch_initiator_pc[2];
+        s_gpu_ll_batch_base = psx_cycle_count - cycles;
         dma_gpu_ll_advance(&gpu_linked_list, cycles, &gpu_ll_ops, NULL);
+        gpu_clear_gp0_word_cycle();
     }
     DMAAsyncChannel *a = &cdrom_async;
     if (dma_cdrom_transfer_active()) {

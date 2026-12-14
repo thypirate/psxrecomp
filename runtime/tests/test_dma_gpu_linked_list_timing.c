@@ -40,7 +40,7 @@ static void complete(void *opaque, int limited) {
 }
 
 static const DMAGPULinkedListOps ops = {
-    resolve, read_word, NULL, begin_node, emit_word, complete
+    resolve, read_word, NULL, begin_node, emit_word, complete, NULL
 };
 
 #define CHECK(expr) do { \

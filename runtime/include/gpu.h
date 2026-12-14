@@ -21,6 +21,12 @@ uint32_t gpu_read_gpuread(void);   /* 0x1F801810 read */
 void     gpu_write_gp0(uint32_t val);  /* 0x1F801810 write */
 void     gpu_write_gp1(uint32_t val);  /* 0x1F801814 write */
 void     gpu_set_gp0_source(uint32_t addr); /* diagnostic source for next GP0 word */
+/* GPU draw-time / FIFO timeline (gpu_timing.h). dma.c sets the guest cycle of
+ * each DMA word it hands to GP0 (device batches run after the clock moved).  */
+void     gpu_set_gp0_word_cycle(uint64_t cycle);
+void     gpu_clear_gp0_word_cycle(void);
+/* Cycles from `now` until the command FIFO can take one more DMA word (0 = now). */
+uint32_t gpu_dma_cycles_until_room(uint64_t now);
 /* Linked-list provenance for the next GP0 words. `word_count == 0` identifies
  * an ordering-table link node; packet nodes retain the most recently visited
  * OT rank. This lets diagnostics distinguish front-layer UI packets from

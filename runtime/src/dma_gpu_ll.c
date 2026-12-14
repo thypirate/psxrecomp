@@ -47,6 +47,7 @@ uint32_t dma_gpu_ll_cycles_to_event(const DMAGPULinkedList *state) {
 void dma_gpu_ll_advance(DMAGPULinkedList *state, uint32_t cycles,
                         const DMAGPULinkedListOps *ops, void *opaque) {
     if (!state->active || cycles == 0 || !ops || !ops->read_word) return;
+    const uint32_t budget = cycles;
     for (;;) {
         if (cycles < state->cycles_remaining) {
             state->cycles_remaining -= cycles;
@@ -100,6 +101,18 @@ void dma_gpu_ll_advance(DMAGPULinkedList *state, uint32_t cycles,
             state->phase = DMA_GPU_LL_PHASE_PAYLOAD;
             state->cycles_remaining = 1u;
         } else if (state->phase == DMA_GPU_LL_PHASE_PAYLOAD) {
+            /* A payload word goes into the GPU command FIFO. When it is full
+             * the DMA waits for the GPU to start the next command; the CPU
+             * keeps the bus meanwhile (dma.c releases its hold). */
+            if (state->emit_node && ops->room_wait) {
+                const uint32_t wait = ops->room_wait(opaque, budget - cycles);
+                if (wait != 0) {
+                    state->waiting_gpu = 1u;
+                    state->cycles_remaining = wait;
+                    continue;
+                }
+            }
+            state->waiting_gpu = 0u;
             uint32_t word_addr = resolve_address(
                 ops, opaque, state->current_addr + 4u +
                              state->payload_index * 4u);

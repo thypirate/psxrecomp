@@ -58,6 +58,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "gpu_timeline.h"
+#include "gpu_timing.h"
+#include "psx_cycles.h"
 
 /* Packet identity of a primitive/OT address: main RAM through the live
  * geometry (retail: the DMAC's 0x1FFFFC fold), the enhancement aperture by its
@@ -3997,6 +3999,41 @@ static uint32_t irq1_flag;       /* bit 24 */
 /* DMA direction (set by GP1(04h)) */
 static uint32_t dma_direction;   /* bits 29-30 in GPUSTAT */
 
+/* ---- GPU draw time and command FIFO (gpu_timing.h) ----
+ * Rendering stays immediate; this only keeps the guest-visible timeline:
+ * GPUSTAT bits 25/26/28 and when a linked-list DMA may move its next word.
+ * A DMA word's own guest cycle is set by dma.c around each emit (the device
+ * service runs a batch after the clock has already moved to its end). */
+static GpuTiming s_gpu_timing;
+static uint64_t  s_gp0_word_cycle;
+static int       s_gp0_word_cycle_set;
+
+static uint64_t gpu_now(void) {
+    return s_gp0_word_cycle_set ? s_gp0_word_cycle : psx_cycle_count;
+}
+
+void gpu_set_gp0_word_cycle(uint64_t cycle) {
+    s_gp0_word_cycle = cycle;
+    s_gp0_word_cycle_set = 1;
+}
+
+void gpu_clear_gp0_word_cycle(void) {
+    s_gp0_word_cycle_set = 0;
+}
+
+static uint32_t gpu_partial_words(void) {
+    return gp0_state == GP0_COLLECTING && gp0_words_collected > 0
+        ? (uint32_t)gp0_words_collected : 0u;
+}
+
+uint32_t gpu_dma_cycles_until_room(uint64_t now) {
+    return gpu_timing_cycles_until_room(&s_gpu_timing, now, gpu_partial_words());
+}
+
+void gpu_debug_get_timing(GpuTiming *out) {
+    if (out) *out = s_gpu_timing;
+}
+
 /* LCF (even/odd line in interlace, toggles per vblank) */
 static uint32_t lcf;             /* bit 31 */
 
@@ -4266,6 +4303,33 @@ uint64_t g_pollhack_vblank_count = 0;  /* instrumentation: poll-fallback VBlank 
 
 /* ---- Initialization ---- */
 
+static GpuTimingDrawState gpu_timing_draw_state(void) {
+    GpuTimingDrawState d;
+    d.area_left = (int32_t)draw_area_left;
+    d.area_top = (int32_t)draw_area_top;
+    d.area_right = (int32_t)draw_area_right;
+    d.area_bottom = (int32_t)draw_area_bottom;
+    d.offset_x = draw_offset_x;
+    d.offset_y = draw_offset_y;
+    d.check_mask = check_mask_bit & 1u;
+    /* 480-line interlace draws one field's lines unless drawing to the
+     * displayed area is allowed (GP0(E1h) bit 10). */
+    d.skip_odd_lines = (vertical_interlace & 1u) && (vres & 1u) && !(draw_to_display & 1u);
+    return d;
+}
+
+static void gpu_timing_charge_command(void) {
+    const GpuTimingDrawState d = gpu_timing_draw_state();
+    const uint32_t n = gp0_words_needed > 0 ? (uint32_t)gp0_words_needed : 1u;
+    gpu_timing_command(&s_gpu_timing, gpu_now(), n,
+                       gpu_timing_command_cost(gp0_cmd_buf, n, &d));
+}
+
+static void gpu_timing_charge_segment(int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
+    gpu_timing_command(&s_gpu_timing, gpu_now(), 1u,
+                       gpu_timing_line_cost(x0, y0, x1, y1));
+}
+
 static void gpu_reset_state(int clear_vram) {
     ws_reset_scene_history();
     if (clear_vram) {
@@ -4338,6 +4402,8 @@ static void gpu_reset_state(int clear_vram) {
     hres1 = 0;
     vres = 0;
     video_mode = 0;   /* GP1(00h) resets GP1(08h) to 0 = NTSC */
+    gpu_timing_reset(&s_gpu_timing, gpu_now());
+    gpu_timing_set_pal(&s_gpu_timing, 0);
     (void)psx_video_timing_set_pal(0);
     display_depth = 0;
     vertical_interlace = 0;
@@ -4451,22 +4517,27 @@ uint32_t gpu_read_gpustat(void) {
      * Direction 2: same as bit 28 (ready to receive DMA block)
      * Direction 3: same as bit 27 (ready to send VRAM to CPU)
      */
+    const uint64_t stat_now = gpu_now();
+    const int fifo_room = gpu_timing_fifo_ready(&s_gpu_timing, stat_now, gpu_partial_words());
     switch (dma_direction) {
         case 0: break; /* bit 25 = 0 */
-        case 1: stat |= (1u << 25); break;
-        case 2: stat |= (1u << 25); break; /* mirrors ready-to-receive */
-        case 3: stat |= (1u << 25); break; /* mirrors ready-to-send */
+        case 1: if (fifo_room) stat |= (1u << 25); break;  /* FIFO not full */
+        case 2: if (fifo_room) stat |= (1u << 25); break;  /* mirrors bit 28 */
+        case 3: if (vram_read_active) stat |= (1u << 25); break; /* mirrors bit 27 */
     }
 
-    /* Bit 26: ready to receive cmd word — 1 when not busy */
-    stat |= (1u << 26);
+    /* Bit 26: ready to receive a command word: the GPU has finished every
+     * command it accepted (gpu_timing.h). */
+    if (gpu_timing_idle(&s_gpu_timing, stat_now, gpu_partial_words()))
+        stat |= (1u << 26);
 
     /* Bit 27: ready to send VRAM to CPU — 1 when VRAM read is active */
     if (vram_read_active)
         stat |= (1u << 27);
 
-    /* Bit 28: ready to receive DMA block — 1 when not busy */
-    stat |= (1u << 28);
+    /* Bit 28: ready to receive a DMA block: the command FIFO has room. */
+    if (fifo_room)
+        stat |= (1u << 28);
 
     /* Bits 29-30: DMA direction */
     stat |= (dma_direction & 3) << 29;
@@ -8125,6 +8196,7 @@ static void gp0_dispatch_command(uint8_t opcode);
 static void gp0_execute_command(void) {
     uint8_t opcode = (gp0_cmd_buf[0] >> 24) & 0xFF;
     gp0_opcode_count[opcode]++;
+    gpu_timing_charge_command();
     gp0_ring_record(gp0_cmd_buf, gp0_words_needed);
     extern void ws_bg_phase_note(uint32_t op);
     ws_bg_phase_note(opcode);   /* native-wide 2D-backdrop stretch: background-phase latch */
@@ -8472,9 +8544,10 @@ static void gpu_write_gp0_body(uint32_t val) {
         int32_t x, y;
         parse_vertex(val, &x, &y);
         x += draw_offset_x; y += draw_offset_y;
-        if (polyline_has_prev &&
-            !psx_gpu_line_oversize(polyline_prev_x, polyline_prev_y, x, y)) {
-            gr_draw_line(polyline_prev_x, polyline_prev_y, x, y, polyline_color);
+        if (polyline_has_prev) {
+            gpu_timing_charge_segment(polyline_prev_x, polyline_prev_y, x, y);
+            if (!psx_gpu_line_oversize(polyline_prev_x, polyline_prev_y, x, y))
+                gr_draw_line(polyline_prev_x, polyline_prev_y, x, y, polyline_color);
         }
         polyline_prev_x = x; polyline_prev_y = y;
         if (polyline_has_prev < 2) polyline_has_prev++;
@@ -8517,6 +8590,7 @@ static void gpu_write_gp0_body(uint32_t val) {
             int32_t x, y;
             parse_vertex(val, &x, &y);
             x += draw_offset_x; y += draw_offset_y;
+            gpu_timing_charge_segment(polyline_prev_x, polyline_prev_y, x, y);
             if (!psx_gpu_line_oversize(polyline_prev_x, polyline_prev_y, x, y))
                 gr_draw_shaded_line(polyline_prev_x, polyline_prev_y,
                                     polyline_prev_c, x, y, polyline_color);
@@ -8645,6 +8719,7 @@ static void gp1_reset_command_buffer(void) {
     gp0_words_collected = 0;
     gp0_words_needed = 0;
     vram_write_remaining = 0;
+    gpu_timing_abort(&s_gpu_timing, gpu_now());
 }
 
 static void gp1_ack_irq1(void) {
@@ -8721,6 +8796,7 @@ static void gp1_display_mode(uint32_t val) {
     hres1 = val & 3;
     vres = (val >> 2) & 1;
     video_mode = (uint32_t)psx_gp1_display_mode_is_pal(val);
+    gpu_timing_set_pal(&s_gpu_timing, (int)video_mode);
     /* VBlank rate, Timer 1 HBlank clock and host pacing follow the live
      * standard, whatever the disc region (psx_video_timing.h). */
     (void)psx_video_timing_set_pal((int)video_mode);
@@ -8894,6 +8970,15 @@ static int gpu_snap_emit(PstW *w) {
             rows |= (uint32_t)(s_d24_rows[first + bit] != 0) << bit;
         WU(rows);
     }
+    /* GPU draw-time / FIFO timeline (gpu_timing.h). */
+    WU((uint32_t)s_gpu_timing.busy_until); WU((uint32_t)(s_gpu_timing.busy_until >> 32));
+    WU(s_gpu_timing.head); WU(s_gpu_timing.count);
+    for (unsigned q = 0; q < GPU_TIMING_QUEUE; ++q) {
+        WU((uint32_t)s_gpu_timing.start[q]); WU((uint32_t)(s_gpu_timing.start[q] >> 32));
+        WU(s_gpu_timing.words[q]);
+    }
+    WU((uint32_t)s_gpu_timing.clock_rem); WU((uint32_t)(s_gpu_timing.clock_rem >> 32));
+    WU(s_gpu_timing.pal);
 #undef WU
 #undef WI
 #undef WH
@@ -8942,6 +9027,21 @@ static int gpu_snap_parse(PstR *r) {
         RU(rows);
         for (unsigned bit = 0; bit < 32u; ++bit)
             s_d24_rows[first + bit] = (uint8_t)((rows >> bit) & 1u);
+    }
+    {
+        uint32_t lo, hi, v;
+        GpuTiming t;
+        memset(&t, 0, sizeof t);
+        RU(lo); RU(hi); t.busy_until = (uint64_t)hi << 32 | lo;
+        RU(t.head); RU(t.count);
+        for (unsigned q = 0; q < GPU_TIMING_QUEUE; ++q) {
+            RU(lo); RU(hi); t.start[q] = (uint64_t)hi << 32 | lo;
+            RU(v); t.words[q] = (uint8_t)v;
+        }
+        RU(lo); RU(hi); t.clock_rem = (uint64_t)hi << 32 | lo;
+        RU(t.pal);
+        if (t.head >= GPU_TIMING_QUEUE || t.count > GPU_TIMING_QUEUE) return 0;
+        s_gpu_timing = t;
     }
 #undef RU
 #undef RI
