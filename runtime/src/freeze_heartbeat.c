@@ -145,6 +145,23 @@ static int    s_sym_initialized = 0;
  * person waits on a black window. Unpaused samples only: a host pause stops
  * the count. */
 #define BOOT_GRACE_TICKS 300u
+/* Savestate-load grace. A state load is one-time host work on the main
+ * thread, like the boot: the first load after a power-on replay began writes
+ * that replay, and waits for its disc digest when the load comes in the first
+ * seconds (observed: about 1 s with no frames when a load comes 2-3 s after
+ * launch, 1.8-2.3 s while other games run, and longer than 15 s in one run).
+ * The 2 s window that holds the stall classifies slow_frames or hard_freeze.
+ * Such windows wrote the freeze dumps seen right after savestate loads; none
+ * was a hang.
+ *
+ * So a load disarms an armed watchdog, and it arms again the way it does at
+ * boot: at the first full window of samples taken after the load that
+ * classifies healthy, or after LOAD_GRACE_TICKS unpaused samples. A second
+ * load inside the grace restarts the window but not the time limit, so loads
+ * in a row cannot hold the watchdog off. A real hang after a load is still
+ * reported: the heartbeat JSON shows it from the first sample, and when the
+ * grace runs out the hang gets its hard_freeze dump. */
+#define LOAD_GRACE_TICKS 300u
 /* Thresholds and the classifier live in freeze_dump_policy.{h,c} (unit-tested). */
 
 /* Per-ring caps for auto-dump. Newest-first window. The old 4-16K caps
@@ -206,6 +223,14 @@ static volatile int s_wedge_classification_paused = 0;
 static int      s_watchdog_armed = 0;
 static uint32_t s_boot_grace_ticks = 0;   /* unpaused samples while unarmed */
 static uint32_t s_boot_grace_wedges = 0;  /* of them, samples that classified a wedge */
+/* Savestate-load grace (see LOAD_GRACE_TICKS). The main thread counts loads;
+ * the heartbeat thread compares with the count it last saw. */
+static volatile long s_savestate_loads = 0;
+static uint32_t s_loads_seen = 0;
+static int      s_grace_is_load = 0;      /* the watchdog is unarmed because of a load */
+static uint32_t s_grace_window_ticks = 0; /* unpaused samples since start or the last load */
+static uint32_t s_load_grace_ticks = 0;   /* unpaused unarmed samples of the last load grace */
+static uint32_t s_load_grace_wedges = 0;  /* samples that classified a wedge in load graces */
 
 /* PSX_DUMP_AT_FRAME=<n>: one deliberate full dump at the first heartbeat
  * sample whose frame count is n or more. It is asked for, so it is outside
@@ -242,6 +267,14 @@ static void hb_requested_dump_init(void) {
 
 void freeze_heartbeat_set_paused(int paused) {
     s_wedge_classification_paused = paused ? 1 : 0;
+}
+
+void freeze_heartbeat_note_savestate_loaded(void) {
+#ifdef _WIN32
+    InterlockedIncrement((volatile LONG *)&s_savestate_loads);
+#else
+    __sync_fetch_and_add(&s_savestate_loads, 1);
+#endif
 }
 
 #ifdef _WIN32
@@ -967,17 +1000,48 @@ static void heartbeat_write(void) {
         }
     }
 
-    /* Boot grace (see BOOT_GRACE_TICKS). The first full window that
-     * classifies healthy arms the watchdog; so does the end of the grace. An
-     * unarmed sample does not reach the dump policy, so a startup stall
-     * spends no slot and writes no file. */
-    if (!s_wedge_classification_paused && !s_watchdog_armed) {
-        if (s_ring_count >= WEDGE_WINDOW_TICKS && wedge_kind == 0) {
-            s_watchdog_armed = 1;
-        } else {
-            if (wedge_kind != 0 && s_boot_grace_wedges < UINT32_MAX)
-                s_boot_grace_wedges++;
-            if (++s_boot_grace_ticks >= BOOT_GRACE_TICKS) s_watchdog_armed = 1;
+    /* Savestate-load grace (see LOAD_GRACE_TICKS). A load seen since the
+     * last sample disarms an armed watchdog and starts a load grace; inside a
+     * grace it only restarts the window. */
+    {
+#ifdef _WIN32
+        uint32_t loads = (uint32_t)InterlockedCompareExchange(
+            (volatile LONG *)&s_savestate_loads, 0, 0);
+#else
+        uint32_t loads = (uint32_t)__sync_fetch_and_add(&s_savestate_loads, 0);
+#endif
+        if (loads != s_loads_seen) {
+            s_loads_seen = loads;
+            if (s_watchdog_armed) {
+                s_watchdog_armed = 0;
+                s_grace_is_load = 1;
+                s_load_grace_ticks = 0;
+            }
+            s_grace_window_ticks = 0;
+        }
+    }
+
+    /* Boot and load grace (see BOOT_GRACE_TICKS, LOAD_GRACE_TICKS). The first
+     * full window that classifies healthy, with every sample in it taken
+     * after the start or the load, arms the watchdog; so does the end of the
+     * grace. An unarmed sample does not reach the dump policy, so a startup
+     * or load stall spends no slot and writes no file. */
+    if (!s_wedge_classification_paused) {
+        if (s_grace_window_ticks < UINT32_MAX) s_grace_window_ticks++;
+        if (!s_watchdog_armed) {
+            if (s_ring_count >= WEDGE_WINDOW_TICKS &&
+                s_grace_window_ticks >= WEDGE_WINDOW_TICKS && wedge_kind == 0) {
+                s_watchdog_armed = 1;
+            } else if (s_grace_is_load) {
+                if (wedge_kind != 0 && s_load_grace_wedges < UINT32_MAX)
+                    s_load_grace_wedges++;
+                if (++s_load_grace_ticks >= LOAD_GRACE_TICKS) s_watchdog_armed = 1;
+            } else {
+                if (wedge_kind != 0 && s_boot_grace_wedges < UINT32_MAX)
+                    s_boot_grace_wedges++;
+                if (++s_boot_grace_ticks >= BOOT_GRACE_TICKS) s_watchdog_armed = 1;
+            }
+            if (s_watchdog_armed) s_grace_is_load = 0;
         }
     }
 
@@ -1119,6 +1183,9 @@ static void heartbeat_write(void) {
         "  \"watchdog_armed\":%d,\n"
         "  \"boot_grace_ticks\":%u,\n"
         "  \"boot_grace_wedge_ticks\":%u,\n"
+        "  \"savestate_loads\":%u,\n"
+        "  \"load_grace_ticks\":%u,\n"
+        "  \"load_grace_wedge_ticks\":%u,\n"
         "  \"fatal\":%s%s%s\n"
         "}\n",
         s_backend,
@@ -1190,6 +1257,9 @@ static void heartbeat_write(void) {
         s_watchdog_armed,
         s_boot_grace_ticks,
         s_boot_grace_wedges,
+        s_loads_seen,
+        s_load_grace_ticks,
+        s_load_grace_wedges,
         g_psx_fatal_reason ? "\"" : "",
         g_psx_fatal_reason ? fatal_esc : "null",
         g_psx_fatal_reason ? "\"" : "");

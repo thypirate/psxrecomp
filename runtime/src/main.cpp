@@ -1178,6 +1178,9 @@ extern "C" void psx_frontend_on_savestate_refused(int is_load, int slot,
 }
 
 extern "C" void psx_frontend_on_savestate_loaded(void) {
+    /* The load and the work below (a power-on replay is written here) are
+     * one-time host work: the freeze watchdog waits for a healthy window. */
+    freeze_heartbeat_note_savestate_loaded();
     s_replay_guest_restored = true;
     s_replay_terminal_boundary = false;
     replay_session_on_state_restore();

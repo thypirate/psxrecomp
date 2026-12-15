@@ -348,6 +348,16 @@ static void job_stop_and_join(void)
 static int job_take_locked(int wait, uint32_t *kind, uint8_t out[32], const char **error)
 {
     if (s_job.state == DIGEST_IDLE) job_start_locked();
+#ifdef _WIN32
+    /* A thread now waits for the digest (a replay is written: a save state
+     * was loaded, the game quits or changes disc). The worker no longer
+     * yields to the game's threads: at below-normal priority, with other work
+     * on the game's CPUs, it held the waiting main thread for more than 20 s
+     * with no frames (4.5-9.6 s at the waiter's priority). It takes the
+     * waiter's priority. */
+    if (wait && s_job.state == DIGEST_RUNNING && s_job.thread_live && s_thread)
+        SetThreadPriority(s_thread, GetThreadPriority(GetCurrentThread()));
+#endif
     while (wait && s_job.state == DIGEST_RUNNING) job_wait();
     if (s_job.state == DIGEST_RUNNING) return -1;
     job_join_locked();

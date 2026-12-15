@@ -371,6 +371,114 @@ static void boot_hang_dumps(void) {
     CHECK(t_dump_count == 1, "one boot hang wrote %d dumps", t_dump_count);
 }
 
+/* The shape of the dumps written after savestate loads: the game runs, a
+ * state loads, the main thread does one-time host work for 1.4 s with no
+ * frames (the load writes a power-on replay and waits for its disc digest),
+ * then frames come slowly for 2 s while the host catches up, then the game
+ * runs. The watchdog was armed before the load; the load disarms it, so this
+ * writes nothing. Once a healthy window after the load has armed it again,
+ * the same stop is a hang and gets its dumps. */
+static void load_stall_quiet(void) {
+    moving(100, 6);
+    CHECK(heartbeat_field("watchdog_armed") == 1,
+          "watchdog_armed is %lld before the load; expected 1",
+          heartbeat_field("watchdog_armed"));
+    freeze_heartbeat_note_savestate_loaded();
+    stopped(14);
+    slow(20);
+    CHECK(heartbeat_field("watchdog_armed") == 0,
+          "watchdog_armed is %lld after the load stall; expected 0",
+          heartbeat_field("watchdog_armed"));
+    moving(25, 6);
+    CHECK(t_dump_count == 0,
+          "a load stall and slow frames after it: %d dump(s), the first of "
+          "kind %lld at sample %u", t_dump_count, t_dumps[0].kind,
+          t_dumps[0].sample);
+    CHECK(heartbeat_field("watchdog_armed") == 1,
+          "watchdog_armed is %lld after 2.5 s of play; expected 1",
+          heartbeat_field("watchdog_armed"));
+    CHECK(heartbeat_field("savestate_loads") == 1,
+          "savestate_loads is %lld; expected 1",
+          heartbeat_field("savestate_loads"));
+    CHECK(heartbeat_field("load_grace_wedge_ticks") >= 1,
+          "load_grace_wedge_ticks is %lld; the stall must be counted",
+          heartbeat_field("load_grace_wedge_ticks"));
+    CHECK(heartbeat_field("boot_grace_wedge_ticks") == 0,
+          "boot_grace_wedge_ticks is %lld; a load is not the boot",
+          heartbeat_field("boot_grace_wedge_ticks"));
+
+    stopped(25);
+    CHECK(t_dump_count == 2 && t_dumps[0].kind == 3 && t_dumps[1].kind == 1,
+          "a stop after the game ran again: %d dump(s), kinds %lld and %lld; "
+          "expected kinds 3 and 1", t_dump_count, t_dumps[0].kind,
+          t_dumps[1].kind);
+}
+
+/* A hang right after a load is still reported: once the load grace runs out
+ * the watchdog arms, and the stop gets its hard_freeze dump. */
+static void load_hang_dumps(void) {
+    moving(100, 6);
+    const uint32_t loaded_at = t_samples;
+    freeze_heartbeat_note_savestate_loaded();
+    stopped(LOAD_GRACE_TICKS - 1u);
+    CHECK(t_dump_count == 0,
+          "%u samples of a hang after a load: %d dump(s) before the grace "
+          "ran out", t_samples - loaded_at, t_dump_count);
+    stopped(1);
+    CHECK(t_dump_count == 1 && t_dumps[0].kind == 1 &&
+          t_dumps[0].sample == loaded_at + LOAD_GRACE_TICKS,
+          "the grace ran out: %d dump(s), kind %lld at sample %u; expected 1 "
+          "of kind 1 at sample %u", t_dump_count, t_dumps[0].kind,
+          t_dumps[0].sample, loaded_at + LOAD_GRACE_TICKS);
+    CHECK(heartbeat_field("watchdog_armed") == 1,
+          "watchdog_armed is %lld after the grace; expected 1",
+          heartbeat_field("watchdog_armed"));
+    stopped(100);
+    CHECK(t_dump_count == 1, "one hang after a load wrote %d dumps",
+          t_dump_count);
+}
+
+/* Loads in a row restart the window but not the time limit: a game that
+ * loads a state every second while it is stopped still gets its dump when
+ * the grace that the first load began runs out. A load during the boot grace
+ * keeps the boot grace's limit. */
+static void load_repeat_bounded(void) {
+    moving(100, 6);
+    const uint32_t loaded_at = t_samples;
+    while (t_samples < loaded_at + LOAD_GRACE_TICKS + 50u && t_dump_count == 0) {
+        if ((t_samples - loaded_at) % 10u == 0u)
+            freeze_heartbeat_note_savestate_loaded();
+        stopped(1);
+    }
+    CHECK(t_dump_count == 1 && t_dumps[0].kind == 1 &&
+          t_dumps[0].sample == loaded_at + LOAD_GRACE_TICKS,
+          "a load every second while stopped: %d dump(s), kind %lld at "
+          "sample %u; expected 1 of kind 1 at sample %u", t_dump_count,
+          t_dumps[0].kind, t_dumps[0].sample, loaded_at + LOAD_GRACE_TICKS);
+    CHECK(heartbeat_field("savestate_loads") == (long long)(LOAD_GRACE_TICKS / 10u),
+          "savestate_loads is %lld; expected %u",
+          heartbeat_field("savestate_loads"), LOAD_GRACE_TICKS / 10u);
+}
+
+static void load_during_boot_grace(void) {
+    sample(1, 0x1FC02B50u, 0xBFC02B7Cu, 0);
+    stopped(100);
+    freeze_heartbeat_note_savestate_loaded();
+    stopped(BOOT_GRACE_TICKS - 102u);
+    CHECK(t_dump_count == 0,
+          "a boot stall with a load in it: %d dump(s) before the boot grace "
+          "ran out", t_dump_count);
+    stopped(1);
+    CHECK(t_dump_count == 1 && t_dumps[0].kind == 1 &&
+          t_dumps[0].sample == BOOT_GRACE_TICKS,
+          "the boot grace ran out: %d dump(s), kind %lld at sample %u; "
+          "expected 1 of kind 1 at sample %u", t_dump_count, t_dumps[0].kind,
+          t_dumps[0].sample, BOOT_GRACE_TICKS);
+    CHECK(heartbeat_field("load_grace_ticks") == 0,
+          "load_grace_ticks is %lld; a load in the boot grace starts none",
+          heartbeat_field("load_grace_ticks"));
+}
+
 /* A value that is not a whole frame count asks for nothing. */
 static void dump_at_frame_bad_value(void) {
     set_dump_at_frame("5000x");
@@ -472,6 +580,10 @@ int main(int argc, char **argv) {
         {"dump-at-frame-bad-value", dump_at_frame_bad_value},
         {"boot-stall-quiet", boot_stall_quiet},
         {"boot-hang-dumps", boot_hang_dumps},
+        {"load-stall-quiet", load_stall_quiet},
+        {"load-hang-dumps", load_hang_dumps},
+        {"load-repeat-bounded", load_repeat_bounded},
+        {"load-during-boot-grace", load_during_boot_grace},
         {"spin-ends-only", spin_ends_only},
         {"spin-wait-ends", spin_wait_ends},
         {"spin-real", spin_real},
