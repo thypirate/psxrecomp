@@ -2663,6 +2663,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     target_include_directories(cdrom_read_motor_test PRIVATE include src)
     add_test(NAME cdrom_read_motor_test COMMAND cdrom_read_motor_test)
 
+    add_executable(cdrom_seek_time_test tests/test_cdrom_seek_time.c)
+    target_include_directories(cdrom_seek_time_test PRIVATE include src)
+    add_test(NAME cdrom_seek_time_test COMMAND cdrom_seek_time_test)
+
     add_executable(cdrom_getlocl_test tests/test_cdrom_getlocl.c)
     target_include_directories(cdrom_getlocl_test PRIVATE include src)
     add_test(NAME cdrom_getlocl_test COMMAND cdrom_getlocl_test)
