@@ -36,6 +36,12 @@ void freeze_heartbeat_start(const char *backend_label);
  * the first post-resume window is built only from live guest samples. */
 void freeze_heartbeat_set_paused(int paused);
 
+/* A savestate (or rewind) load has completed. Call on the main thread, once
+ * per load. A load is one-time host work, like the boot: it disarms automatic
+ * wedge dumps until the first healthy detector window built after it, or 30 s
+ * of unpaused samples; see LOAD_GRACE_TICKS in freeze_heartbeat.c. */
+void freeze_heartbeat_note_savestate_loaded(void);
+
 #ifdef __cplusplus
 }
 #endif
