@@ -699,11 +699,35 @@ static int initial_read_delay_cycles(void) {
     return apply_read_speed(base);
 }
 
-static int seek_complete_delay_cycles(void) {
+/* Time the head takes to move between two sectors: the distance terms of Beetle's
+ * seek model (cdc.c PS_CDC_CalcSeekTime). The whole 72-minute disc takes one
+ * second, any move at least 20,000 cycles, and a move of 2,250 sectors (30 s of
+ * disc) or more 300 ms more. A long seek therefore costs about half a second
+ * before the first sector arrives, as on Beetle; without it the
+ * first sector came after one sector period wherever the head was, and a game
+ * that times a voice line by its data sectors (Syphon Filter 2's WRECK intro
+ * waits for the line to end) ran ahead of the original.
+ * Beetle's other terms are not modelled: +1 s with the motor stopped, the
+ * restart-from-Pause and 3-11-sector penalties, and its 0-25,000-cycle random
+ * part. */
+static int msf_to_lba(int m, int s, int f);
+static int seek_travel_cycles(int from_lba, int to_lba) {
+    int64_t dist = (int64_t)from_lba - (int64_t)to_lba;
+    if (dist < 0) dist = -dist;
+    int64_t t = dist * 33868800 / (72 * 60 * 75);
+    if (t < 20000) t = 20000;
+    if (dist >= 2250) t += (int64_t)33868800 * 300 / 1000;
+    return t > 0x7FFFFFFF ? 0x7FFFFFFF : (int)t;
+}
+
+static int seek_complete_delay_cycles(int from_lba) {
     /* PCSX carries a far-SetLoc seek state and explicitly calls out Rockman X5:
      * far SeekL/SeekP completes after roughly four 1x sector periods, while a
-     * near/already-settled seek returns quickly. */
+     * near/already-settled seek returns quickly. A seek never takes less than
+     * the head's travel time. */
     int base = setloc_seek_far ? (CDROM_SINGLE_SPEED_SECTOR_CYCLES * 4) : 0x800;
+    int travel = seek_travel_cycles(from_lba, msf_to_lba(seek_min, seek_sec, seek_sect));
+    if (travel > base) base = travel;
     return apply_speed(base);
 }
 
@@ -1690,7 +1714,12 @@ static void start_read_stream(uint8_t cmd) {
      * read_* at the next sector; a later ReadN/ReadS without Setloc resumes
      * there. Reusing seek_* unconditionally restarts XA dialogue at its first
      * sector while the game's subtitle clock resumes where it paused. */
+    int travel = 0;
     if (setloc_pending) {
+        /* The head moves from the next sector it would have read (Beetle
+         * ReadBase: PSRCounter = one sector period + CalcSeekTime). */
+        travel = apply_read_speed(seek_travel_cycles(msf_to_lba(read_min, read_sec, read_sect),
+                                                     msf_to_lba(seek_min, seek_sec, seek_sect)));
         read_min = seek_min;
         read_sec = seek_sec;
         read_sect = seek_sect;
@@ -1698,7 +1727,7 @@ static void start_read_stream(uint8_t cmd) {
     }
     setloc_pending = 0;
     read_cmd = cmd;
-    read_delay = initial_read_delay_cycles();
+    read_delay = initial_read_delay_cycles() + travel;
     s_cd_probe_read_start_count++;
     s_cd_probe_read_start_cycles += (uint64_t)read_delay;
     s_cd_timing_next_due = psx_cycle_count + (uint64_t)read_delay;
@@ -2583,6 +2612,7 @@ static void exec_command(uint8_t cmd) {
              * seeking, not reading or playing, so Seek is the only state bit
              * left; a SeekL issued over a running ReadS used to keep Read. */
             const uint8_t ack_stat = stat_reg;
+            const int seek_from_lba = msf_to_lba(read_min, read_sec, read_sect);
             ++s_stream_generation;
             stop_read_stream();
             xa_reset_decode();
@@ -2594,9 +2624,7 @@ static void exec_command(uint8_t cmd) {
             stat_reg = (uint8_t)((stat_reg & ~(CDSTAT_READ | CDSTAT_PLAY)) | CDSTAT_SEEK);
             response_push(ack_stat);
             set_irq(CDIRQ_ACK);
-        }
-        {
-            int lat = seek_complete_delay_cycles();
+            int lat = seek_complete_delay_cycles(seek_from_lba);
             pending_arm(cmd, lat, 1); /* 0x15/0x16 — completed in process_pending */
             s_cd_probe_seek_count++;
             s_cd_probe_seek_cycles += (uint64_t)lat;
