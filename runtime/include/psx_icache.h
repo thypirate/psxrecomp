@@ -34,7 +34,9 @@ void psx_icache_isc_store(uint32_t biu, uint32_t addr, uint32_t value);
  * Misses use the shared slow path, preserving exact cache evolution/timing. */
 static inline void psx_icache_fetch_interp(CPUState *cpu, uint32_t addr) {
 #ifdef PSX_ENABLE_BLOCK_CYCLES
-    if (g_ls_replay_active) return;
+    /* No replay gate here: psx_icache_fetch_miss owns it. A lockstep replay
+     * leaves the live tags alone; the overlay differential's replay evolves
+     * its private tag view and pays the refill, as native fetches do. */
     if (g_psx_icache_active < 0) {
         psx_icache_fetch(cpu, addr);
         return;

@@ -5,6 +5,10 @@
 #include <string.h>
 
 int g_ls_replay_active = 0;
+/* Whole-call shadow tag view (psx_icache.c; overlay_loader.c declares them locally). */
+int psx_icache_shadow_record_begin(void);
+int psx_icache_shadow_replay_begin(void);
+void psx_icache_shadow_replay_end(void);
 static uint64_t test_cycles = 0;
 
 void psx_advance_cycles(uint32_t cycles) { test_cycles += cycles; }
@@ -84,6 +88,27 @@ int main(void) {
     if (!expect(g_psx_icache_tv[0] == 1u, "replay preserved cold tag")) return 1;
     if (!expect(cpu.read_absorb_which == 1u && cpu.read_absorb[1] == 44u,
                 "replay preserves load give-back")) return 1;
+
+    /* The overlay differential's whole-call shadow replays on a private tag
+     * view: an interpreted fetch there refills and pays like a native one,
+     * and the live tags come back when the replay ends. */
+    psx_icache_reset();
+    g_psx_icache_active = 1;
+    test_cycles = 0;
+    if (!expect(psx_icache_shadow_record_begin() == 1, "shadow record begins")) return 1;
+    if (!expect(psx_icache_shadow_replay_begin() == 1, "shadow replay begins")) return 1;
+    g_ls_replay_active = 1;
+    psx_icache_fetch_interp(&cpu, 0x80010000u);
+    psx_icache_fetch_interp(&cpu, 0x80010004u);
+    g_ls_replay_active = 0;
+    if (!expect(test_cycles == 7u, "shadow replay pays the interpreted refill")) return 1;
+    if (!expect(g_psx_icache_tv[0] == 0x80010000u && g_psx_icache_tv[1] == 0x80010004u,
+                "shadow replay evolves its private view")) return 1;
+    psx_icache_shadow_replay_end();
+    if (!expect(g_psx_icache_tv[0] == 1u, "replay end restores the live tags")) return 1;
+    test_cycles = 0;
+    cpu.read_absorb_which = 1;
+    cpu.read_absorb[1] = 44u;
 
     g_psx_icache_active = 0;
     psx_icache_fetch_interp(&cpu, 0x80010000u);
