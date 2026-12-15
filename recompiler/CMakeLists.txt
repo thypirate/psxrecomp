@@ -1453,6 +1453,7 @@ if(BUILD_TESTING)
                 pad_trace
                 psx_chd
                 sbi_registry
+                sector_lz_files
                 static_fragment_variant_keys)
             add_test(
                 NAME ${_t}

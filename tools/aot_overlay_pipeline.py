@@ -25,6 +25,7 @@ from packed_sector_table import extract_members as extract_sector_members
 from sector_extent_archive import extract_members as extract_extent_members
 from aligned_lzss_banks import banks as extract_lzss_banks
 from indexed_lzss_pack import members as extract_pack_members
+from sector_lz_files import unpack as unpack_sector_lz
 from mips_tagged_relocations import parse as parse_tagged_relocations, relocate as relocate_tagged_image
 from counted_mips_relocations import parse as parse_counted_relocations, relocate as relocate_counted_image
 from mod_package_images import ModPackageView
@@ -468,6 +469,8 @@ def spec_sources(disc, spec):
         return sources
     if method == 'indexed_lzss_members':
         return pack_sources(disc, spec)
+    if method == 'sector_lz_files':
+        return sector_lz_sources(disc, spec)
     if method == 'sector_extent_members':
         members = extract_extent_members(disc.read(spec['file']),
             sector_size=number(spec.get('sector_size', 2048)),
@@ -520,6 +523,40 @@ def spec_sources(disc, spec):
                     aliases.append(other)
         sources.append(dict(name=name.upper(), base=base, body=body, spec=spec,
                             source_offset=offset, aliases=aliases))
+    return sources
+
+
+def sector_lz_sources(disc, spec):
+    """Whole files unpacked from sector-chunked LZ streams at verified addresses.
+
+    Every format parameter is declared; there are no defaults. Each file pins
+    its decoded SHA-256 and its load address, taken from the original loader
+    (not from a RAM capture). ``psx_exe_header`` additionally requires the
+    file's own PS-X EXE header to name that address and the decoded size."""
+    params = dict(sector_size=number(spec['sector_size']),
+                  distance_bits=number(spec['distance_bits']),
+                  min_match=number(spec['min_match']), end_word=number(spec['end_word']))
+    files = spec['files']
+    require(files and len({item['file'].upper() for item in files}) == len(files),
+            'Sector LZ files must be listed once each')
+    sources = []
+    for item in files:
+        name = item['file'].upper()
+        data = disc.read(item['file'])
+        offset = number(item['header_offset'])
+        body = unpack_sector_lz(data, header_offset=offset, **params)
+        require(hashlib.sha256(body).hexdigest() == item['decoded_sha256'],
+                f'{name}: decoded image changed')
+        base = number(item['load_addr'])
+        if item.get('psx_exe_header'):
+            require(offset == 0x800 and data[:8] == b'PS-X EXE', f'{name}: missing PS-X EXE header')
+            t_addr, t_size = struct.unpack_from('<II', data, 0x18)
+            require(t_addr == base and t_size == len(body),
+                    f'{name}: PS-X EXE header disagrees with load_addr or decoded size')
+        require(in_ram(base, len(body)), f'{name}: image outside RAM')
+        sources.append(dict(name=name, base=base, body=body,
+            spec={**spec, **item, 'entries': item.get('entries', []), 'allow_missing': True},
+            source_file=name, source_offset=offset, aliases=[]))
     return sources
 
 
@@ -727,7 +764,7 @@ def prepare(profile, disc, records, output, views=None, resident=None):
             if (lo, hi) == (source['base'], source['base'] + len(source['body'])):
                 singles[source['name']] = record
     for source in sources:
-        if source['spec']['method'] in ('fixed_address_files', 'fixed_address_extents', 'packed_sector_members', 'sector_extent_members', 'aligned_lzss_banks', 'indexed_lzss_members', 'tagged_relocated_files', 'counted_relocated_members') and source['name'] not in singles:
+        if source['spec']['method'] in ('fixed_address_files', 'fixed_address_extents', 'packed_sector_members', 'sector_extent_members', 'aligned_lzss_banks', 'indexed_lzss_members', 'sector_lz_files', 'tagged_relocated_files', 'counted_relocated_members') and source['name'] not in singles:
             record = make_fixed_record(source, disc, sources, bool(profile.get('cross_image_call_roots')))
             singles[source['name']] = record
             records.append(record)
@@ -931,11 +968,16 @@ def generic_exclusions(profile):
     """Disc files the generic detector must not consider, each with a reason.
 
     Files the profile owns through other declarations: aliased program files
-    (their static analysis is the title's main program or a declared image) and
-    packed files whose bytes only a prepared_files transform makes visible."""
+    (their static analysis is the title's main program or a declared image),
+    files a sector_lz_files image unpacks (their raw bytes are a compressed
+    stream, even when they start with a PS-X EXE header) and packed files whose
+    bytes only a prepared_files transform makes visible."""
     names = set()
     for logical, candidates in profile.get('file_aliases', {}).items():
         names.update(candidate.upper() for candidate in candidates)
+    for image in profile.get('images', []):
+        if image.get('method') == 'sector_lz_files':
+            names.update(item['file'].upper() for item in image['files'])
     for item in profile.get('generic_exclude_files', []):
         require(item.get('files') and item.get('reason', '').strip(),
                 'generic_exclude_files entries need files and a reason')
