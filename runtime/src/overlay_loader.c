@@ -396,6 +396,8 @@ int psx_overlay_shadow_diff_active(void) { return s_in_shadow; }
  * diff exercises the whole function, not just the first CPS segment), while
  * every other dispatch inside the shadow stays on the interpreter. */
 static const void *s_shadow_cand = NULL;
+extern int         g_shadow_stop_armed;       /* dirty_ram_interp.c */
+extern uint32_t    g_shadow_stop_pc, g_shadow_stop_sp, g_shadow_stop_ops;
 /* Longjmp-escape hardening. run_shadow_diff saves the pre-shadow values of
  * s_native_exec / s_suppress_irq here (in addition to its locals) so that
  * overlay_loader_shadow_escape_fixup() can restore them if an exception
@@ -4584,10 +4586,13 @@ retry_candidates:
              * candidate matched (byte-exact) but we DON'T run native — interp
              * handles it. The per-function blocklist forces the same interp
              * routing for one function only (bisection localization). */
-            if (!s_native_exec || overlay_native_blocked(c->addr))
+            /* Inside the candidate's own shadow native pass its entry runs
+             * native, as its interiors do (see the continuation route). */
+            int in_own_shadow = (s_in_shadow && (const void *)c == s_shadow_cand);
+            if (!in_own_shadow && (!s_native_exec || overlay_native_blocked(c->addr)))
                 { s_would_run_native++; record_interp_miss(phys,PSX_MISS_NATIVE_OFF); s_disp_interp++; return 0; }
 #ifndef PSX_NO_DEBUG_TOOLS
-            if (!native_rank_allows(c, addr))
+            if (!in_own_shadow && !native_rank_allows(c, addr))
                 { s_would_run_native++; record_interp_miss(phys,PSX_MISS_RANK); s_disp_interp++; return 0; }
 #endif
 
@@ -5189,24 +5194,32 @@ static void run_shadow_diff(CPUState *cpu, Candidate *c, uint32_t addr) {
     if (gte_ok) {
         s_shadow_cand = c;
         {
+            /* Make the call the way the guest made it: through the
+             * dispatcher, from the entry state ($sp and $ra of the call), so
+             * the call ends where the live call ends -- at stop_ra with the
+             * caller's $sp. The candidate's own entry and interiors run its
+             * native shard (in_own_shadow); nested overlay calls stay on the
+             * interpreter as in the authoritative pass. Starting the chain
+             * at a mid-function CPS target instead made the dispatcher take
+             * the inner frame's $sp as the call contract, so the return to
+             * stop_ra did not match and the replay ran on into the caller.
+             * The interpreter pass above ends where dirty_ram_dispatch first
+             * surfaces a transfer (a compiled body handing back a tail
+             * target, a BIOS vector, another overlay), which is often before
+             * stop_ra. The native pass stops at the same point: the same pc
+             * and $sp once every recorded memory op has been replayed (see
+             * run_compiled_game_entry). Running on past it charged the
+             * native pass for code the interpreter pass never ran. */
             int prev_phase = g_exec_phase;
-            OverlayFlushFn prev_flush = overlay_flush_enter(c);
-            g_exec_phase = 2;
-            c->fn(&cpuN);
-            overlay_flush_leave(prev_flush);
+            g_exec_phase = 3;
+            cpuN.pc = 0;
+            g_shadow_stop_pc = cpuI.pc; g_shadow_stop_sp = cpuI.gpr[29];
+            g_shadow_stop_ops = record_ops;
+            g_shadow_stop_armed = cpuI.pc != 0u;
+            psx_dispatch_call(&cpuN, addr, stop_ra);
+            g_shadow_stop_armed = 0;
             g_exec_phase = prev_phase;
-        }
-        {
-            int guard = 0;
-            while (cpuN.pc != 0 && !g_psx_call_bail && guard++ < 8192) {
-                uint32_t tv = cpuN.pc;
-                if (tv == stop_ra) break;
-                cpuN.pc = 0;
-                int prev_phase = g_exec_phase;
-                g_exec_phase = 3;
-                psx_dispatch_call(&cpuN, tv, stop_ra);
-                g_exec_phase = prev_phase;
-            }
+            if (cpuN.pc == 0 && !g_psx_call_bail) cpuN.pc = stop_ra;
         }
         s_shadow_cand = NULL;
     }
@@ -5298,6 +5311,7 @@ static void run_shadow_diff(CPUState *cpu, Candidate *c, uint32_t addr) {
  * handling of the same signal. */
 static void shadow_escape_cleanup(void) {
     extern int g_shadow_mmio_watch;
+    g_shadow_stop_armed = 0;
     if (s_shadow_cand != NULL) {
         Candidate *escaped = (Candidate *)s_shadow_cand;
         escaped->diff_passes = 0;

@@ -104,7 +104,13 @@ static inline void interp_cyc_step(CPUState *cpu, uint32_t reg_mask) {
     uint8_t w = cpu->read_absorb_which;
     if (cpu->read_absorb[w]) {
         cpu->read_absorb[w]--;
-    } else if (!g_ls_replay_active) {
+    } else if (g_ls_replay_active) {
+        /* A replay charges the way psx_cyc_step does: the slow advance
+         * counts on the overlay differential's private replay clock and
+         * nothing anywhere else. Skipping it here made interpreted code
+         * inside a native replay pass free (release builds only). */
+        psx_cpu_charge(1u);
+    } else {
         if (PSX_GCS_ACTIVE()) {
             psx_cpu_charge(1u);   /* the CPU charge, scaled */
             psx_cyc_deps(cpu, reg_mask);
@@ -1632,11 +1638,33 @@ int dirty_ram_xprobe_json(char *out, int cap) {
  * Only present when a game dispatch table is linked (PSX_HAS_GAME_DISPATCH).
  * In the BIOS-only build psx_dispatch_game_compiled does not exist, and the
  * two callers below are themselves gated behind the same macro. */
+/* Overlay differential native-pass stop (overlay_loader.c run_shadow_diff):
+ * the pc, $sp and replayed-op count at which the authoritative interpreter
+ * pass surfaced. Armed only for the native pass. */
+int      g_shadow_stop_armed = 0;
+uint32_t g_shadow_stop_pc = 0, g_shadow_stop_sp = 0, g_shadow_stop_ops = 0;
+int ls_shadow_replay_idx(void);
 #ifdef PSX_HAS_GAME_DISPATCH
 #if defined(PSX_NATIVE_TAIL_CHAINS) && PSX_NATIVE_TAIL_CHAINS
 static void native_tail_before_entry(void);
 #endif
+static int shadow_stop_at(const CPUState *cpu, uint32_t target) {
+    return g_shadow_stop_armed && target == g_shadow_stop_pc &&
+        cpu->gpr[29] == g_shadow_stop_sp &&
+        (uint32_t)ls_shadow_replay_idx() == g_shadow_stop_ops;
+}
 static int run_compiled_game_entry(CPUState *cpu, uint32_t target) {
+    /* The overlay differential's native pass ends where its interpreter
+     * pass surfaced. Static compiled code is where the two paths can part:
+     * the interpreter hands a compiled entry, or the tail target a compiled
+     * body returns, back to its caller, while the native dispatcher runs on.
+     * Stop there as a call bail, which unwinds to the pass's own dispatch
+     * frame. Both checks are one flag test when the stop is disarmed. */
+    if (shadow_stop_at(cpu, target)) {
+        cpu->pc = target;
+        g_psx_call_bail = 1;
+        return 1;
+    }
 #if defined(PSX_NATIVE_TAIL_CHAINS) && PSX_NATIVE_TAIL_CHAINS
     native_tail_before_entry();
 #endif
@@ -1648,6 +1676,8 @@ static int run_compiled_game_entry(CPUState *cpu, uint32_t target) {
     g_exec_phase = prev_phase;
     ls_func_exit(target, cpu, r);
     g_mixed_depth--;
+    if (r && cpu->pc != 0u && !g_psx_call_bail && shadow_stop_at(cpu, cpu->pc))   /* tail target */
+        g_psx_call_bail = 1;
     return r;
 }
 
@@ -4356,6 +4386,9 @@ int ls_shadow_replay_end(uint32_t *ops, int *mismatch_kind,
     if (actual) *actual = s_ls_m_act;
     return complete;
 }
+
+/* Trace position of the running replay (ops consumed so far). */
+int ls_shadow_replay_idx(void) { return s_ls_trace_idx; }
 
 void ls_shadow_abort(void) {
     g_ls_mode = 0;
