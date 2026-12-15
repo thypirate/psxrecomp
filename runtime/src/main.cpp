@@ -1681,7 +1681,13 @@ static_assert((int)PSX_MOD_CONTROLLER_DIGITAL ==
               (int)PSXRecompV4::PAD_MODE_DIGITAL);
 static double        g_host_refresh_hz = 0.0;
 static double        g_host_refresh_max_hz = 0.0;   /* panel maximum (VRR) */
-static constexpr double PSX_FRAME_PERIOD_MS = 1000.0 / 59.94;
+/* The guest's own frame period (psx_video_timing.h): NTSC 59.817 Hz. Pacing
+ * the host at it runs the guest CPU at exactly 33.8688 MHz, so the SPU's
+ * 768-cycle samples come out at 44100 Hz. */
+static constexpr double PSX_FRAME_PERIOD_MS =
+    PSX_VBLANK_CYCLES_NTSC * 1000.0 / PSX_CPU_CLOCK_HZ;
+static constexpr double PSX_FRAME_PERIOD_MS_PAL =
+    PSX_VBLANK_CYCLES_PAL * 1000.0 / PSX_CPU_CLOCK_HZ;
 static double        g_guest_frame_period_ms = PSX_FRAME_PERIOD_MS;
 static double        g_frame_period_ms = PSX_FRAME_PERIOD_MS;
 static int           g_host_refresh_display_idx = -2;
@@ -4292,7 +4298,8 @@ static void refresh_host_display_cadence(int force_log, int force_probe) {
 static uint32_t g_video_timing_generation_seen = 0;
 
 static double guest_video_standard_hz(void) {
-    return psx_video_timing_is_pal() ? 50.0 : 1000.0 / PSX_FRAME_PERIOD_MS;
+    return 1000.0 / (psx_video_timing_is_pal() ? PSX_FRAME_PERIOD_MS_PAL
+                                                : PSX_FRAME_PERIOD_MS);
 }
 
 static void sync_guest_cadence_to_video_standard(void) {
@@ -4303,7 +4310,7 @@ static void sync_guest_cadence_to_video_standard(void) {
     if (g_mod_native_vblank_rate)
         return;
     const double period_ms = psx_video_timing_is_pal()
-        ? 1000.0 / 50.0
+        ? PSX_FRAME_PERIOD_MS_PAL
         : PSX_FRAME_PERIOD_MS;
     if (period_ms == g_guest_frame_period_ms)
         return;
@@ -8659,8 +8666,8 @@ static void sample_headless_pad_into_sio(int override) {
     sio_set_pad_state_slot(1, 0xFFFFu);
 }
 
-/* PSX native vblank cadence: NTSC ≈ 59.94 Hz. Wall-clock target keeps
- * audio sample generation (735 samples/vblank * 60 = 44100/sec) matched
+/* PSX native vblank cadence: NTSC 59.817 Hz. Wall-clock target keeps
+ * audio sample generation (566204/768 samples/vblank * 59.817 = 44100/sec) matched
  * to the SDL audio device drain rate, eliminating queue overflow drops
  * and underruns. Uncapped, the host runs the simulation at whatever
  * speed it can — typically several × realtime — and audio glitches.
@@ -11940,7 +11947,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     s_sw_hold_valid = 1;
 
     /* Vsync self-heal. PRESENTVSYNC is only armed when driver vsync owns
-     * cadence; the wall-clock pacer otherwise holds 59.94 Hz. Under some
+     * cadence; the wall-clock pacer otherwise holds the guest rate. Under some
      * driver states (observed: NVIDIA GL with the swap queue wedged)
      * SwapBuffers blocks ~1.5 s per present, dragging the whole
      * emulation to ~0.7 fps for minutes (freeze dump 1781045865:
@@ -23755,7 +23762,7 @@ session_reboot:
             return 1;
         }
         if (!netplay_cpu_auth_gpu()) g_video_scale = gr_scale();
-        gl_renderer_set_interpolation(0, 0, 0, 59.94, 0);
+        gl_renderer_set_interpolation(0, 0, 0, 1000.0 / PSX_FRAME_PERIOD_MS, 0);
         latency_ring_set_backend("opengl");
         latency_ring_set_present_mode(0);
         std::fprintf(stdout, "psxrecomp: hidden OpenGL headless enabled (backend=opengl hidden=1 audio=0 controllers=0)\n");
@@ -24068,7 +24075,7 @@ session_reboot:
                                       (double)g_frame_interpolation_fps,
                                       g_frame_period_ms > 0.0
                                           ? 1000.0 / g_frame_period_ms
-                                          : 59.94,
+                                          : 1000.0 / PSX_FRAME_PERIOD_MS,
                                       g_frame_interpolation_blend);
         gl_renderer_set_interpolation_source(g_frame_interpolation_source);
     }
@@ -24119,7 +24126,7 @@ session_reboot:
     SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengl");
 #endif
     /* PRESENTVSYNC only when driver vsync owns cadence; otherwise the
-     * wall-clock pacer holds 59.94Hz (may tear). */
+     * wall-clock pacer holds the guest rate (may tear). */
     Uint32 rflags = SDL_RENDERER_ACCELERATED |
                     (present_effective_swap_interval() != 0
                          ? SDL_RENDERER_PRESENTVSYNC : 0u);

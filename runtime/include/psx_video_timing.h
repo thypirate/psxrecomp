@@ -15,8 +15,19 @@
  * frame on the period is exactly the new standard's. No extra state is
  * needed across savestates: the GPU snapshot carries the mode bit.
  *
- * The periods keep the framework's round 60/50 Hz constants so NTSC timing
- * is bit-identical to the region-only model this replaces. */
+ * The periods are the hardware's: a field is lines x GPU clocks per line
+ * (NTSC 263 x 3413, PAL 314 x 3406) of the video clock (NTSC 53.693182 MHz,
+ * PAL 53.203425 MHz), counted in 33.8688 MHz CPU cycles and rounded:
+ * NTSC 59.817 Hz, PAL 49.747 Hz (psx-spx "GPU Video Timing"; Beetle PSX
+ * gpu.cpp gives the same frame within one cycle). The round 60/50 Hz
+ * periods these replace (564480/677376) put a guest timer that runs at an
+ * exact multiple of 60 Hz in a fixed phase against VBlank for good: a
+ * timer IRQ that landed just before VBlank on one frame did on every frame.
+ * Syphon Filter's 2-per-frame Timer 2 IRQ did that with an analog pad from
+ * power-on: VBlank rose while the Timer 2 exception was in libetc's
+ * dispatcher, which acknowledged it before the BIOS IRQ chain ran again,
+ * so the pad library's VBlank handler never saw a VBlank and the pad was
+ * never read again. On hardware the two drift past each other. */
 
 #include <stdint.h>
 
@@ -24,12 +35,13 @@
 extern "C" {
 #endif
 
-#define PSX_VBLANK_CYCLES_NTSC   564480u  /* 33.8688 MHz / 60 Hz */
-#define PSX_VBLANK_CYCLES_PAL    677376u  /* 33.8688 MHz / 50 Hz */
+#define PSX_VBLANK_CYCLES_NTSC   566204u  /* 263 x 3413 GPU clocks: 59.817 Hz */
+#define PSX_VBLANK_CYCLES_PAL    680823u  /* 314 x 3406 GPU clocks: 49.747 Hz */
+#define PSX_CPU_CLOCK_HZ         33868800.0
 #define PSX_LINES_PER_FRAME_NTSC 263u
 #define PSX_LINES_PER_FRAME_PAL  314u
 /* Timer 1 HBlank clock: one frame's cycles spread over its scanlines,
- * truncated (NTSC 564480 / 263 = 2146, PAL 677376 / 314 = 2157). */
+ * truncated (NTSC 566204 / 263 = 2152, PAL 680823 / 314 = 2168). */
 #define PSX_HBLANK_CYCLES_NTSC   (PSX_VBLANK_CYCLES_NTSC / PSX_LINES_PER_FRAME_NTSC)
 #define PSX_HBLANK_CYCLES_PAL    (PSX_VBLANK_CYCLES_PAL / PSX_LINES_PER_FRAME_PAL)
 
