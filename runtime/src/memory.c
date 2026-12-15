@@ -1334,11 +1334,52 @@ uint64_t g_vblank_ack_count = 0;
  * point: an ack can drop the line, a mask write can drop or raise it. */
 extern void psx_irq_refresh_cause_ip2(void);
 
+/* I_STAT write trace: every guest write to I_STAT (the acknowledge register),
+ * with the PC that stored it, for "who acknowledged this IRQ" questions.
+ * Read with the debug server's istat_trace command. */
+#define ISTAT_TRACE_CAP 4096
+typedef struct {
+    uint32_t before;
+    uint32_t after;
+    uint32_t val;
+    uint32_t caller;     /* g_debug_current_func_addr */
+    uint32_t store_pc;   /* g_debug_last_store_pc */
+    uint32_t vbl_raise;  /* g_vblank_raise_count at the write (time stamp) */
+    uint8_t  in_exc;
+} IstatTraceEntry;
+static IstatTraceEntry istat_trace[ISTAT_TRACE_CAP];
+static int istat_trace_idx = 0;
+static int istat_trace_count = 0;
+
+static void istat_trace_record(uint32_t before, uint32_t after, uint32_t val) {
+    extern uint32_t g_debug_current_func_addr;
+    extern uint32_t g_debug_last_store_pc;
+    extern uint64_t g_vblank_raise_count;
+    extern int psx_get_in_exception(void);
+    IstatTraceEntry *e = &istat_trace[istat_trace_idx];
+    e->before    = before;
+    e->after     = after;
+    e->val       = val;
+    e->caller    = g_debug_current_func_addr;
+    e->store_pc  = g_debug_last_store_pc;
+    e->vbl_raise = (uint32_t)g_vblank_raise_count;
+    e->in_exc    = (uint8_t)psx_get_in_exception();
+    istat_trace_idx = (istat_trace_idx + 1) % ISTAT_TRACE_CAP;
+    istat_trace_count++;
+}
+
+const IstatTraceEntry *memory_get_istat_trace(int *idx_out, int *count_out) {
+    if (idx_out) *idx_out = istat_trace_idx;
+    if (count_out) *count_out = istat_trace_count;
+    return istat_trace;
+}
+
 static void interrupt_write_stat_masked(uint32_t val, uint32_t mask) {
     uint32_t ack_mask = mask & 0x7FFu;
     uint32_t before = i_stat;
     i_stat = (i_stat & ~ack_mask) | (i_stat & val & ack_mask);
     if ((before & 1u) && !(i_stat & 1u)) g_vblank_ack_count++;  /* VBLANK bit 1->0 */
+    istat_trace_record(before, i_stat, val);
     psx_irq_refresh_cause_ip2();
 }
 

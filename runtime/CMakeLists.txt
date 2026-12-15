@@ -1996,6 +1996,13 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_test(NAME dma_gpu_linked_list_timing_test
              COMMAND dma_gpu_linked_list_timing_test)
 
+    add_executable(gpu_timing_test
+        tests/test_gpu_timing.c
+        src/gpu_timing.c
+        src/dma_gpu_ll.c)
+    target_include_directories(gpu_timing_test PRIVATE include)
+    add_test(NAME gpu_timing_test COMMAND gpu_timing_test)
+
     # Clean-room SPU DSP fidelity (issue #103): SPU IRQ on every RAM access
     # class, reverb (write gating + work-area wrap + CD-only path), noise
     # generator, volume sweeps / direct decode, capture buffers, and

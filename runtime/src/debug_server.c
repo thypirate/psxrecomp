@@ -7920,6 +7920,47 @@ static void handle_imask_trace(int id, const char *json)
     send_fmt("]}\n");
 }
 
+/* ---- I_STAT write trace (who acknowledged which IRQ) ---- */
+typedef struct {
+    uint32_t before;
+    uint32_t after;
+    uint32_t val;
+    uint32_t caller;
+    uint32_t store_pc;
+    uint32_t vbl_raise;
+    uint8_t  in_exc;
+} IstatTraceEntry;
+extern const IstatTraceEntry *memory_get_istat_trace(int *idx_out, int *count_out);
+
+/* istat_trace {count, only_vbl}: the newest I_STAT writes, oldest first.
+ * only_vbl=1 keeps the writes that cleared the VBlank bit (bit 0 1->0). */
+static void handle_istat_trace(int id, const char *json)
+{
+    int count = json_get_int(json, "count", 64);
+    int only_vbl = json_get_int(json, "only_vbl", 0);
+    int idx, total;
+    const IstatTraceEntry *buf = memory_get_istat_trace(&idx, &total);
+    int cap = 4096; /* ISTAT_TRACE_CAP */
+    int avail = total < cap ? total : cap;
+    if (count > avail) count = avail;
+    if (count < 0) count = 0;
+    int start = (idx - count + cap) % cap;
+    send_fmt("{\"id\":%d,\"ok\":true,\"total\":%d,\"count\":%d,\"entries\":[",
+             id, total, count);
+    int first = 1;
+    for (int i = 0; i < count; i++) {
+        const IstatTraceEntry *e = &buf[(start + i) % cap];
+        if (only_vbl && !((e->before & 1u) && !(e->after & 1u))) continue;
+        if (!first) send_fmt(",");
+        first = 0;
+        send_fmt("{\"before\":\"0x%03X\",\"after\":\"0x%03X\",\"val\":\"0x%08X\","
+                 "\"func\":\"0x%08X\",\"pc\":\"0x%08X\",\"vbl\":%u,\"exc\":%d}",
+                 e->before, e->after, e->val, (unsigned)e->caller,
+                 (unsigned)e->store_pc, (unsigned)e->vbl_raise, e->in_exc);
+    }
+    send_fmt("]}\n");
+}
+
 /* Post-probe SIO/INTC handoff; records hardware state, not game RAM. */
 static void handle_card_handoff(int id, const char *json)
 {
@@ -17201,6 +17242,7 @@ static const CmdEntry s_commands[] = {
     { "evcb_walk_dump",    handle_evcb_walk_dump },
     { "evcb_walk_stats",   handle_evcb_walk_stats },
     { "imask_trace",       handle_imask_trace },
+    { "istat_trace",       handle_istat_trace },
     { "card_handoff",      handle_card_handoff },
     { "watch",             handle_watch },
     { "unwatch",           handle_unwatch },

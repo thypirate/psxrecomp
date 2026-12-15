@@ -36,6 +36,8 @@ function(psxrecomp_frame_submission target)
                        "${PSXRECOMP_ROOT}/runtime/include/dma_host_draw.h"
                        "${PSXRECOMP_ROOT}/runtime/include/dma_gpu_ll.h"
                        "${PSXRECOMP_ROOT}/runtime/src/dma_gpu_ll.c"
+                       "${PSXRECOMP_ROOT}/runtime/include/gpu_timing.h"
+                       "${PSXRECOMP_ROOT}/runtime/src/gpu_timing.c"
                        "${PSXRECOMP_ROOT}/runtime/include/ws_prepass_guard.h"
                        "${PSXRECOMP_ROOT}/runtime/include/ws_ui_group.h"
                        "${PSXRECOMP_ROOT}/runtime/src/ws_ui_group.c"
