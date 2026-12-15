@@ -529,6 +529,19 @@ extern "C" int beetle_init_with_disc(const char *bios_path, const char *disc_pat
     s_loaded = true;
     s_frame_count = 0;
 
+    /* PSX_BEETLE_DUALSHOCK=1: a DualShock in port 1 instead of the digital pad. The harness keeps
+     * beetle_psx_analog_toggle disabled, so Beetle's DualShock reports analog mode from power-on
+     * (dualshock.cpp SetAMCT(false)); its sticks read centred (on_input_state answers joypad only). */
+    {
+        const char *ds = getenv("PSX_BEETLE_DUALSHOCK");
+        if (ds && ds[0] == '1')
+            retro_set_controller_port_device(0, RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1));
+        /* PSX_BEETLE_PORT2_EMPTY=1: nothing in port 2 (Beetle's default is a digital pad there). */
+        const char *p2 = getenv("PSX_BEETLE_PORT2_EMPTY");
+        if (p2 && p2[0] == '1')
+            retro_set_controller_port_device(1, RETRO_DEVICE_NONE);
+    }
+
     /* Eject the fake disc so BIOS shows the shell selector — only when no
      * real disc was provided. With a real disc, keep it inserted so the
      * BIOS proceeds straight into game boot. */
