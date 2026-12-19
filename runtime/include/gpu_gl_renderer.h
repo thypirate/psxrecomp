@@ -366,7 +366,8 @@ int  gl_renderer_pgxp_render_wanted(void);
 void gl_renderer_set_pgxp_depth(int on);
 /* Selective depth (psx_mod_set_selective_depth): with the global depth
  * buffer off, only triangles tagged by gr_set_depth_triangle bit 1 (all
- * vertices title-marked) test and write depth. */
+ * vertices title-marked) test and write depth. 2: marked semi-transparent
+ * ones test it as well, without writing. */
 void gl_renderer_set_pgxp_depth_selective(int on);
 int  gl_renderer_get_pgxp_depth_selective(void);
 /* [video] texture_lod / anisotropic_filtering: mip-level emulation (box
