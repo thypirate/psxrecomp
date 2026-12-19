@@ -104,6 +104,49 @@ static void test_envelope_rises_between_accesses(void) {
           "the host pump drains what the guest clock produced");
 }
 
+/* KEYON / KEYOFF act at the end of the next sample. Porsche Challenge waits
+ * for a slow-attack voice by keying it on again and again, reading ENVX right
+ * after each write: it must read the level the previous KEYON reached. */
+static void test_key_writes_take_effect_at_next_sample(void) {
+    stage_voice0();
+    spu_write(VOICE0(0x8), 0xBEFFu);             /* the slow attack the game uses */
+    g_cycle = 768u * 10u + 100u;
+    spu_write(0x1F801D88u, 0x0001u);
+    g_cycle += 768u * 20u;
+    const uint32_t reached = spu_read(VOICE0(0xC));
+    CHECK(reached > 0u, "the slow attack has left 0 after 20 samples");
+    spu_write(0x1F801D88u, 0x0001u);
+    CHECK(spu_read(VOICE0(0xC)) == reached, "ENVX keeps its level right after a new KEYON");
+    g_cycle += 768u;
+    CHECK(spu_read(VOICE0(0xC)) == 0u, "the KEYON resets the envelope one sample later");
+
+    stage_voice0();
+    spu_write(0x1F801D88u, 0x0001u);
+    spu_write(0x1F801D88u, 0x0000u);
+    g_cycle += 768u * 4u;
+    spu_catch_up();
+    CHECK(!voices[0].active, "a second write within the sample replaces the first");
+    spu_write(0x1F801D8Cu, 0x0001u);
+    spu_write(0x1F801D88u, 0x0001u);
+    g_cycle += 768u * 4u;
+    spu_catch_up();
+    CHECK(voices[0].active && voices[0].adsr_phase != ADSR_RELEASE,
+          "KEYOFF and KEYON in one sample start the voice");
+
+    stage_voice0();
+    spu_write(0x1F801D88u, 0x0001u);
+    const uint32_t n = spu_snapshot_bytes();
+    uint8_t *snap = (uint8_t *)malloc(n);
+    spu_snapshot_write(snap);
+    spu_init();
+    CHECK(spu_snapshot_read(snap, n) == 1 && !voices[0].active && kon_latch == 1u,
+          "a snapshot keeps a KEYON that is still pending");
+    g_cycle += 768u;
+    spu_catch_up();
+    CHECK(voices[0].active, "the restored KEYON takes effect at the next sample");
+    free(snap);
+}
+
 static void test_snapshot_keeps_clock_phase(void) {
     stage_voice0();
     g_cycle = 768u * 20u + 400u;
@@ -306,6 +349,7 @@ static void test_scheduler_latch_rearm(void) {
 int main(void) {
     test_initial_clock_boundary();
     test_envelope_rises_between_accesses();
+    test_key_writes_take_effect_at_next_sample();
     test_snapshot_keeps_clock_phase();
     test_gate_and_rewind();
     test_pcm_overlay_uses_guest_clock();
