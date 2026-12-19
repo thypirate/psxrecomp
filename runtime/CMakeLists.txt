@@ -3026,6 +3026,14 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     endif()
     add_test(NAME sw_bilinear_page_edge_test COMMAND sw_bilinear_page_edge_test)
 
+    # A screen drawn over itself one texel per pixel fades without a smear.
+    add_executable(sw_pixel_copy_test tests/test_sw_pixel_copy.c)
+    target_include_directories(sw_pixel_copy_test PRIVATE include src)
+    if(NOT WIN32)
+        target_link_libraries(sw_pixel_copy_test PRIVATE m)
+    endif()
+    add_test(NAME sw_pixel_copy_test COMMAND sw_pixel_copy_test)
+
     add_executable(gpu_vk_upload_alignment_test
         tests/test_gpu_vk_upload_alignment.c)
     target_include_directories(gpu_vk_upload_alignment_test PRIVATE src)

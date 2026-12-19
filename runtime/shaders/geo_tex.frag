@@ -22,7 +22,8 @@ layout(push_constant) uniform PC {
     float u_xhalf;
     int   u_semipass;   /* 0=all texels, 1=STP=0 only, 2=STP=1 only */
     int   u_maskset;    /* GP0(E6h) set-mask: OR bit15 into output */
-    int   u_filter;     /* 1 = bilinear */
+    int   u_filter;     /* 1 = bilinear; 32 = one texel per pixel, 96 = the
+                           same onto the very pixels it reads (gpu_uv.h) */
     ivec4 u_twin;       /* texture window: mask_x, mask_y, off_x, off_y */
 } pc;
 
@@ -67,7 +68,17 @@ void main() {
      * AND this prim's packet carried full GTE projection provenance, so the
      * default is the PS1's affine (noperspective) mapping. */
     vec2 uv = (v_persp != 0) ? v_uv_p : v_uv;
-    if (pc.u_filter == 0) {
+    if ((pc.u_filter & 32) != 0) {
+        /* One texel per pixel: the texel itself. Where a primitive redraws its
+         * own pixels (+64) and that one is black, the PS1 leaves the (black)
+         * pixel alone, but here the other sub-pixels may still hold colour,
+         * which no later pass would ever dim: black them too. */
+        ivec2 at = ivec2(floor(v_uv + vec2(pc.u_shift)));
+        int raw = fetch_texel(at.x, at.y);
+        if (raw == 0 && ((pc.u_filter & 64) == 0 || pc.u_semipass != 0 || pc.u_maskset == 1)) discard;
+        rgb = col5(raw);
+        stp = (raw >> 15) & 1;
+    } else if (pc.u_filter == 0) {
         int raw = fetch_texel(int(floor(uv.x)), int(floor(uv.y)));
         if (raw == 0) discard;
         rgb = col5(raw);

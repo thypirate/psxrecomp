@@ -1608,6 +1608,7 @@ if(BUILD_TESTING)
                 vk_command_buffer_batching
                 vk_draw_area_batch_boundary
                 vk_mailbox_policy
+                vk_pixel_copy
                 vk_present_timing
                 vk_present_wait_stage
                 vk_staging_cache

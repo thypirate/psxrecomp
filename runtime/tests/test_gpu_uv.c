@@ -104,8 +104,18 @@ static void wall_panel(void) {
     CHECK(lim[2]==30 && lim[3]==30,"diagonal affine maxima at lone vertices are not sampled");
 }
 
+/* A fade drawn as the screen over itself (Porsche Challenge's logos): page (320,0), 15-bit. */
+static void pixel_copy(void) {
+    const int xs[3]={320,512,320},ys[3]={0,0,240},us[3]={0,192,0},vs[3]={0,0,240};
+    const int other[3]={240,240,480},off[3]={320,511,320};
+    CHECK(psx_uv_tri_pixel_copy(xs,ys,us,vs,0x105,0)==2,"the screen over itself is an in-place copy");
+    CHECK(psx_uv_tri_pixel_copy(xs,other,us,vs,0x105,0)==1,"the same into the other buffer is a copy");
+    CHECK(psx_uv_tri_pixel_copy(off,ys,us,vs,0x105,0)==0,"one texel short is a scaled draw");
+    CHECK(psx_uv_tri_pixel_copy(xs,ys,us,vs,0x085,0)==0,"an 8-bit page is never a pixel copy");
+    CHECK(psx_uv_tri_pixel_copy(xs,ys,us,vs,0x105,1)==0,"a texture window is never a pixel copy");
+}
 int main(void) {
-    doorway();sprites();wrapping();wall_panel();
+    doorway();sprites();wrapping();wall_panel();pixel_copy();
     if(failures)return 1;
     puts("ALL PASS");return 0;
 }

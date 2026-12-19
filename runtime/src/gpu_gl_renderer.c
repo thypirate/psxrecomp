@@ -1826,7 +1826,8 @@ static const char *PRESENT_FS =
     "uniform int u_accurate;  /* [video] accurate_blending: VRAM in the k*8/255 basis */\n" \
     "vec3 psx_dither(vec3 c, vec2 npos, int eligible){\n" \
     "  if (u_dither == 0 || eligible == 0) return c;\n" \
-    "  ivec2 p = (u_dither == 2 ? ivec2(gl_FragCoord.xy) : ivec2(floor(npos))) & 3;\n" \
+    "  /* eligible 2: the PS1 grid in every mode (an exact pixel copy) */\n" \
+    "  ivec2 p = (u_dither == 2 && eligible != 2 ? ivec2(gl_FragCoord.xy) : ivec2(floor(npos))) & 3;\n" \
     "  const float m[16] = float[16](-4.0,0.0,-3.0,1.0, 2.0,-2.0,3.0,-1.0,\n" \
     "                                -3.0,1.0,-4.0,0.0, 3.0,-1.0,2.0,-2.0);\n" \
     "  vec3 k = clamp(floor((c * 255.0 + m[p.y * 4 + p.x]) / 8.0), 0.0, 31.0);\n" \
@@ -2201,6 +2202,17 @@ static const char *TEX_FS =
     "      stp=hd.a<=242.0/255.0 ? 1 : 0;\n"
     "      if(all(equal(hd,vec4(0.0))) || (stp==0 && all(equal(hd.rgb,vec3(0.0))))) discard;\n"
     "    }\n"
+    "  } else if ((v_filter & 32) != 0) {\n"
+    "    /* One texel per pixel (psx_uv_tri_pixel_copy): the texel itself. The\n"
+    "     * raw mirror keeps one sub-pixel per native pixel. Where a primitive\n"
+    "     * redraws its own pixels (+64) and that one is black, the PS1 leaves\n"
+    "     * the (black) pixel alone, but here the other sub-pixels may still\n"
+    "     * hold colour, which no later pass would ever dim: black them too. */\n"
+    "    ivec2 at = ivec2(floor(v_uv + vec2(u_shift)));\n"
+    "    int raw = fetch_texel(at.x, at.y);\n"
+    "    if (raw == 0 && ((v_filter & 64) == 0 || v_semi != 0 || u_maskset == 1)) discard;\n"
+    "    rgb = col5(raw);\n"
+    "    stp = (raw >> 15) & 1;\n"
     "  } else if (fmode == 0) {\n"
     "    int raw = fetch_texel(int(floor(uv.x)), int(floor(uv.y)));\n"
     "    if (raw == 0) discard;\n"
@@ -2264,7 +2276,7 @@ static const char *TEX_FS =
     "  if (u_semipass == 1 && stp == 1) discard;\n"
     "  if (u_semipass == 2 && stp == 0) discard;\n"
     "  if (v_raw == 0) rgb = clamp(rgb * (v_cp != 0 ? v_col_p : v_col.rgb) * (255.0 / 128.0), 0.0, 1.0);\n"
-    "  rgb = psx_dither(rgb, v_npos, v_dith);\n"
+    "  rgb = psx_dither(rgb, v_npos, v_dith != 0 && (v_filter & 32) != 0 ? 2 : v_dith);\n"
     "  float dst_factor = 0.0;\n"
     "  if (u_semimode == 4 && v_semi != 0 && stp != 0) {\n"
     "    dst_factor = v_semi == 1 ? 0.5 : 1.0;\n"
@@ -5367,7 +5379,12 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
     const int untracked=(lim && !s_projected_uv_valid) || (!s_pc_valid && !s_pq_valid);
     /* [video] texture_lod rides in the filter batch key (bit 4) for proven
      * world geometry only; sprites and HUD keep their exact texels. */
-    const int filter = s_selected_bank_tex ? 0 :
+    int pixel_copy = s_selected_bank_tex ? 0 :
+        psx_uv_tri_pixel_copy(xs, ys, us, vs, texpage, (unsigned)(s_tw_mask_x | s_tw_mask_y));
+    /* Positions tracked from plain integers are those integers. */
+    for (int i = 0; pixel_copy && s_pc_valid && i < 3; i++)
+        if (fabsf(s_pc_x[i] - (float)xs[i]) >= 0.02f || fabsf(s_pc_y[i] - (float)ys[i]) >= 0.02f) pixel_copy = 0;
+    const int filter = s_selected_bank_tex ? 0 : pixel_copy ? (pixel_copy == 2 ? 96 : 32) :
         ((s_tex_filter==2 && untracked ? 0 : s_tex_filter) |
          (s_tex_lod && !untracked ? 16 : 0));
     int lim_buf[4];
@@ -5466,8 +5483,8 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
         for (int i = 0; i < 3; i++, vp += TEXV) {
             vp[0] = s_pc_valid ? s_pc_x[i] : (float)xs[i];
             vp[1] = s_pc_valid ? s_pc_y[i] : (float)ys[i];
-            vp[2] = s_projected_uv_valid ? s_projected_u[i] : (float)us[i];
-            vp[3] = s_projected_uv_valid ? s_projected_v[i] : (float)vs[i];
+            vp[2] = s_projected_uv_valid && !pixel_copy ? s_projected_u[i] : (float)us[i];
+            vp[3] = s_projected_uv_valid && !pixel_copy ? s_projected_v[i] : (float)vs[i];
             vp[4] = col[i*3+0];     vp[5] = col[i*3+1];     vp[6] = col[i*3+2];   vp[7] = 1.0f;
             vp[8]  = (float)base_x;  vp[9]  = (float)base_y;        /* a_tpage  */
             vp[10] = (float)clut_x;  vp[11] = (float)clut_y;        /* a_clut   */

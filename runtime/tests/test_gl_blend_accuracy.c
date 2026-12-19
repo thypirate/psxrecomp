@@ -282,6 +282,39 @@ static void presentation_scene_depth(void) {
           "turning global depth off keeps only selective depth");
 }
 
+/* A fade that draws the screen over itself, dimmed, again and again (15-bit page at the drawn place, one texel per
+ * pixel): every pixel must fade alone, whatever the texture filter. */
+static void screen_over_itself(void) {
+    static uint16_t px[64 * 64], out[64 * 64];
+    const uint32_t c = 0x707070;
+    for (int filter = 0; filter < 4; ++filter) {
+        gr_set_texture_filter(filter);
+        gr_set_draw_area(0, 0, 319, 239);
+        gr_set_draw_offset(0, 0);
+        gr_set_semi_transparency(0, 0);
+        /* grey, not black: a filter leaves texel 0 (transparent) out */
+        for (int i = 0; i < 64 * 64; ++i) px[i] = 0x2108;
+        for (int i = 4; i < 60; i += 8) px[i * 64 + i] = px[i * 64 + 63 - i] = 0x7fff;
+        cpu_upload(0, 0, 64, 64, px);
+        long uneven = 0, dark = 0, left = 0;
+        for (int pass = 0; pass < 40; ++pass) {
+            gr_draw_shaded_textured_triangle(0, 0, 0, 0, c, 64, 0, 64, 0, c, 0, 64, 0, 64, c, 0, 0, 0x0100, 0);
+            gr_draw_shaded_textured_triangle(64, 0, 64, 0, c, 64, 64, 64, 64, c, 0, 64, 0, 64, c, 0, 0, 0x0100, 0);
+            if (pass != 3 && pass != 39) continue;
+            gr_vram_transfer_out(0, 0, 64, 64, out);
+            /* alike at the start, alike now: pixel 1 is background, pixel (4, 4) a dot */
+            for (int i = 0; i < 64 * 64; ++i) {
+                uneven += out[i] != out[px[i] == 0x7fff ? 4 * 64 + 4 : 1];
+                if (pass == 3) dark += !(out[i] & 0x7fff);
+                else left += (out[i] & 0x7fff) != 0;
+            }
+        }
+        check(uneven == 0, "a screen drawn over itself does not smear");
+        check(dark == 0 && left == 0, "a screen drawn over itself fades to black, not at once");
+    }
+    gr_set_texture_filter(0);
+}
+
 int main(void) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SKIP no video\n"); return 77; }
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -353,6 +386,7 @@ int main(void) {
     painter_and_selective_depth(0);
     presentation_scene_depth();
     gl_renderer_set_pgxp_depth(0);
+    screen_over_itself();
     gl_renderer_set_accurate_blending(0);
     check(glGetError() == GL_NO_ERROR, "GL errors");
     printf("checks=%d failures=%d\n", checks, failures);
