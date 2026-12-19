@@ -829,7 +829,7 @@ static float   s_pz[3];
  * and the seam expansion of opaque 3D polygons (0 off, 1 = 1 output px
  * above 1x, 2 = half a native px). */
 static int     s_pgxp_depth = 0, s_pgxp_cpersp = 0, s_pgxp_seam = 0;
-static int     s_pgxp_depth_sel = 0;   /* depth for title-marked triangles only */
+static int     s_pgxp_depth_sel = 0;   /* depth for title-marked triangles only; 2: semi-transparent ones test it too */
 static float   s_pgxp_depth_threshold = 4096.0f;   /* SZ units, as DuckStation */
 static int     s_depth_need_clear = 1, s_depth_used = 0;
 static float   s_depth_last_avg = 0.0f;
@@ -2553,7 +2553,10 @@ static float pgxp_depth_tol(void) {
  * units (PSX_PGXP_DEPTH_SEL_BIAS, default 2), so that abutting parts of a
  * model (face, hair, collar) whose interpolated depths differ by a unit or two
  * keep the PS1's order, while a part clearly in front or behind (a gun a few
- * SZ units off the thigh) is sorted. The default is not tuned yet. */
+ * SZ units off the thigh) is sorted. The default is not tuned yet.
+ * Mode 4 is mode 3 for a marked semi-transparent triangle (selective depth 2):
+ * hidden behind a nearer marked surface, it writes no depth of its own, so
+ * what is drawn after it shows through it as on the PS1. */
 static float s_pgxp_depth_sel_bias = -1.0f;
 static float pgxp_depth_sel_bias(void) {
     if (s_pgxp_depth_sel_bias < 0.0f) {
@@ -2582,11 +2585,11 @@ static void depth_mesh_begin(int mode, int n, GLint zbias, GLint semipass) {
     glDepthFunc(GL_LEQUAL);
     if (mode == 3) depth_mesh_write(n, zbias, semipass);
     glDepthMask(GL_FALSE);
-    p_glUniform1f(zbias, mode == 3 ? -pgxp_depth_sel_bias() : pgxp_depth_tol());
+    p_glUniform1f(zbias, mode >= 3 ? -pgxp_depth_sel_bias() : pgxp_depth_tol());
 }
 static void depth_mesh_end(int mode, int n, GLint zbias, GLint semipass) {
     if (mode == 1) depth_mesh_write(n, zbias, semipass);
-    if (mode == 3) p_glUniform1f(zbias, 0.0f);
+    if (mode >= 3) p_glUniform1f(zbias, 0.0f);
     glDepthMask(GL_TRUE);
     glDisable(GL_DEPTH_TEST);
 }
@@ -3753,7 +3756,7 @@ void gl_renderer_set_pgxp_depth(int on) {
 int  gl_renderer_get_pgxp_depth(void) { return s_pgxp_depth; }
 void gl_renderer_set_pgxp_depth_selective(int on) {
     GL_RT_SYNC("set_pgxp_depth_selective");
-    s_pgxp_depth_sel = on ? 1 : 0;
+    s_pgxp_depth_sel = on < 0 ? 0 : on > 2 ? 2 : on;
     DEPTH_REQUEST_CLEAR(DCLR_CONFIG);
     s_pz_valid = 0;
     pgxp_render_wanted_update();
@@ -4938,7 +4941,10 @@ static int pgxp_scene_depth_in_range(float z0, float z1, float z2) {
     return fminf(z0, fminf(z1, z2)) >= s_pgxp_depth_near;
 }
 static int pgxp_tri_depth_mode(int semi) {
-    if (!(semi < 0 && pgxp_tri_is_3d()) || (s_pz_flags & GR_PGXP_DEPTH_PAINTER_ORDER))
+    if (semi >= 0)
+        return s_pgxp_depth_sel == 2 && pgxp_tri_is_3d() && (s_pz_flags & GR_PGXP_DEPTH_SELECTIVE) &&
+               !(s_pz_flags & GR_PGXP_DEPTH_PAINTER_ORDER) ? 4 : 0;
+    if (!pgxp_tri_is_3d() || (s_pz_flags & GR_PGXP_DEPTH_PAINTER_ORDER))
         return 0;
     /* Character batches keep their depth prepass and small SZ bias at any
      * distance. The scenery uses its own tolerance and near cutoff. */

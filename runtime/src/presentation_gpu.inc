@@ -504,7 +504,7 @@ static float pgpu_depth_code(float sz,int mask,int dither) {
     bits=(bits&~7u)|(mask?1u:0u)|(dither?4u:0u);memcpy(&value,&bits,sizeof value);return value;
 }
 static int pgpu_depth_mode(const PsxPresentationTriangle *t,const PsxPresentationMaterial *m) {
-    if(m->semi>=0)return 0;
+    if(m->semi>=0)return s_pgxp_depth_sel==2 && (t->flags&PSX_PRESENTATION_DEPTH)?4:0;
     if(t->flags&PSX_PRESENTATION_DEPTH)return 3;
     return s_pgxp_depth && (t->flags&PSX_PRESENTATION_SCENE_DEPTH) &&
         pgxp_scene_depth_in_range(t->vertices[0].depth,t->vertices[1].depth,t->vertices[2].depth);

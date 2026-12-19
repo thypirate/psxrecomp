@@ -57,7 +57,9 @@ void psx_presentation_gpu_release(uint64_t version);
  * triangles exactly as the OpenGL renderer's selective depth mode draws
  * title-marked triangles (psx_mod_set_selective_depth): its depth (vertex
  * depth, SZ units) first, then colour LEQUAL within the same SZ bias
- * (PSX_PGXP_DEPTH_SEL_BIAS). An opaque PSX_PRESENTATION_SCENE_DEPTH triangle
+ * (PSX_PGXP_DEPTH_SEL_BIAS). A semi-transparent one is tested without writing
+ * depth when selective depth is 2, else not tested. An opaque
+ * PSX_PRESENTATION_SCENE_DEPTH triangle
  * above the native near cutoff draws colour first with the native scene bias,
  * followed by the true depth write. Both modes share the native SZ clear
  * threshold. The private depth buffer starts clear. A triangle carrying

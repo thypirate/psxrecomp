@@ -198,6 +198,20 @@ static void painter_and_selective_depth(int threaded) {
     check(pixels[12] == 0x03e0, "painter-ordered background leaves later world geometry visible");
     check(pixels[44] == 0x001f, "unmarked world triangles use scene depth");
     check(pixels[76] == 0x001f, "selective depth keeps the nearest character piece below the scene cutoff");
+    for (int mode = 1; mode <= 2; ++mode) {
+        gl_renderer_set_pgxp_depth_selective(mode);
+        gr_fill_rect(0, 0, 128, 64, 0);
+        depth_test_triangle(8, 700, GR_PGXP_DEPTH_SELECTIVE, 0x001f);
+        depth_test_triangle(40, 760, GR_PGXP_DEPTH_SELECTIVE, 0x001f);
+        gr_set_semi_transparency(1, 1);
+        depth_test_triangle(8, 720, GR_PGXP_DEPTH_SELECTIVE, 0x03e0);   /* behind the face */
+        depth_test_triangle(40, 720, GR_PGXP_DEPTH_SELECTIVE, 0x03e0);  /* in front of it */
+        gr_set_semi_transparency(0, 0);
+        depth_test_triangle(40, 740, GR_PGXP_DEPTH_SELECTIVE, 0x7c00);  /* later, behind the see-through one */
+        gr_vram_transfer_out(0, 20, 128, 1, pixels);
+        check(pixels[12] == (mode == 2 ? 0x001f : 0x03ff), "selective depth 2 hides a see-through triangle behind a marked one");
+        check(pixels[44] == 0x7c00, "a see-through triangle writes no depth");
+    }
     gl_renderer_set_pgxp_depth_selective(0);
 }
 
@@ -244,6 +258,23 @@ static void presentation_scene_depth(void) {
     check(pixels[60*4+1] == 255, "generated scene respects the native near cutoff");
     check(pixels[78*4] == 255, "selective depth takes precedence over scene depth on generated frames");
     check(pixels[96*4+1] == 255, "a generated frame can clear prior scene depth in draw order");
+    PsxPresentationMaterial pair[2] = {material, material};
+    pair[1].semi = 1;
+    PsxPresentationTriangle see[4] = {0};
+    presentation_depth_triangle(&see[0], 3, 700, selective, 0);
+    presentation_depth_triangle(&see[1], 21, 760, selective, 0);
+    presentation_depth_triangle(&see[2], 3, 720, selective, 1);
+    presentation_depth_triangle(&see[3], 21, 720, selective, 1);
+    see[2].resource = see[3].resource = 1;
+    for (int mode = 1; mode <= 2; ++mode) {
+        gl_renderer_set_pgxp_depth_selective(mode);
+        check(psx_presentation_gpu_render(see, 4, pair, 2), "render private see-through scene");
+        check(psx_presentation_gpu_read_rgba(pixels, sizeof pixels, 0, 6, 112, 1), "read private see-through scene");
+        check(pixels[6*4] == 255 && pixels[6*4+1] == (mode == 2 ? 0 : 255),
+              "selective depth 2 hides a see-through triangle on a generated frame");
+        check(pixels[24*4] == 255 && pixels[24*4+1] == 255, "a nearer see-through triangle still blends");
+    }
+    gl_renderer_set_pgxp_depth_selective(0);
     gl_renderer_set_pgxp_depth(0);
     check(psx_presentation_gpu_render(tris, 12, &material, 1), "render private scene with global depth off");
     check(psx_presentation_gpu_read_rgba(pixels, sizeof pixels, 0, 6, 112, 1), "read private depth-off scene");

@@ -1176,7 +1176,11 @@ void psx_mod_set_precise_expand(float native_pixels);
  * leg in front of it) without the global depth buffer's side effects on the
  * scenery. A word without GTE depth stays unmarked. Inert while PGXP is off
  * or on a renderer without depth (software). Marked triangles keep this
- * test when whole-scene depth is on. */
+ * test when whole-scene depth is on.
+ * psx_mod_set_selective_depth(2) also tests marked semi-transparent triangles
+ * (a headrest drawn as a cutout after the face in front of it): hidden behind
+ * a nearer marked surface, and writing no depth. 1 leaves those in painter
+ * order. */
 void psx_mod_pgxp_mark_depth(uint32_t addr);
 /* Keep an opaque projected triangle in painter order when all three of its
  * packed SXY words are marked. This preserves the projection and texture

@@ -5302,7 +5302,7 @@ void psx_mod_set_precise_expand(float native_pixels) {
  * holds the switch, gpu.c tags each triangle whose vertices are all marked. */
 static int s_selective_depth = 0;
 void psx_mod_set_selective_depth(int enabled) {
-    s_selective_depth = enabled ? 1 : 0;
+    s_selective_depth = enabled < 0 ? 0 : enabled > 2 ? 2 : enabled;
     gl_renderer_set_pgxp_depth_selective(s_selective_depth);
 }
 int psx_mod_selective_depth_enabled(void) { return s_selective_depth; }
