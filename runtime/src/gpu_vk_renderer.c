@@ -3469,6 +3469,12 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
                                   uint16_t clut_x, uint16_t clut_y, int rawtex,
                                   int semi, const int *lim) {
     if (!s_ready) return;
+    /* One texel per pixel: no filter, as in the GL backend. A position tracked
+     * from plain integers is that integer. */
+    int pixel_copy = psx_uv_tri_pixel_copy(xs, ys, us, vs, texpage, (unsigned)(s_tw_mask_x | s_tw_mask_y));
+    for (int i = 0; pixel_copy && s_pc_valid && i < 3; i++)
+        if (fabsf(s_pc_x[i] - (float)xs[i]) >= 0.02f || fabsf(s_pc_y[i] - (float)ys[i]) >= 0.02f) pixel_copy = 0;
+    const int filter = pixel_copy ? (pixel_copy == 2 ? 96 : 32) : s_texfilter;
     int lim_buf[4];
     int uv_buf[6];
     if (!lim) {
@@ -3498,7 +3504,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
     int isolate = (semi >= 0);
     if (s_tcount > 0 &&
         (isolate || semi != s_tb_semi || s_mask_set != s_tb_mask || s_mask_check != s_tb_check ||
-         s_texfilter != s_tb_filter ||
+         filter != s_tb_filter ||
          twx != s_tb_twin[0] || twy != s_tb_twin[1] || tox != s_tb_twin[2] || toy != s_tb_twin[3]))
         flush_tex_batch();
     if (s_tbase + s_tcount + 3 > VK_TBUF_VERTS) {
@@ -3507,7 +3513,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
             gpu_sync();   /* buffer exhausted: wait idle, cursors recycle to 0 */
     }
     if (s_tcount == 0) {
-        s_tb_semi = semi; s_tb_mask = s_mask_set; s_tb_check = s_mask_check; s_tb_filter = s_texfilter;
+        s_tb_semi = semi; s_tb_mask = s_mask_set; s_tb_check = s_mask_check; s_tb_filter = filter;
         s_tb_twin[0] = twx; s_tb_twin[1] = twy; s_tb_twin[2] = tox; s_tb_twin[3] = toy;
     }
     int bx0 = xs[0], bx1 = xs[0], by0 = ys[0], by1 = ys[0];

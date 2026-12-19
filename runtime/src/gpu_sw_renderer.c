@@ -588,6 +588,48 @@ static inline void precise_consumed(void) {
     g_perspective_valid = 0;
 }
 
+/* One 15-bit texel per pixel (psx_uv_tri_pixel_copy, gpu_uv.h): every pixel
+ * takes its own texel, found with integers. The interpolated coordinate can end
+ * a rounding error below its integer, and a filter would mix in neighbours; a
+ * screen faded by drawing it again every frame smears with either.
+ * g_copy: 0 no, 1 a copy, 2 onto the pixels it reads. g_copy_u/v: texel minus
+ * VRAM position. */
+static int g_copy, g_copy_u, g_copy_v;
+
+static void pixel_copy_begin(const int *xs, const int *ys,
+                             const int *us, const int *vs, uint16_t texpage) {
+    g_copy = psx_uv_tri_pixel_copy(xs, ys, us, vs, texpage,
+                                   (unsigned)(g_tw_mask_x | g_tw_mask_y));
+    /* A vertex tracked between two pixels (more than 1/50) is no copy. */
+    for (int i = 0; g_copy && g_precise_valid && i < 3; i++)
+        if (abs(g_precise_x16[i] - xs[i] * 65536) >= 65536 / 50 ||
+            abs(g_precise_y16[i] - ys[i] * 65536) >= 65536 / 50) g_copy = 0;
+    g_copy_u = us[0] - xs[0];
+    g_copy_v = vs[0] - ys[0];
+}
+
+static void copy_block(uint16_t *buf, int w, int x, int y, uint16_t color) {
+    for (int row = 0; row < g_scale; row++)
+        for (int col = 0; col < g_scale; col++)
+            if (x + col >= 0 && x + col < w) buf[(y + row) * w + x + col] = color;
+}
+
+/* Draw pixel x,y of a target whose native x origin is moved by dx. A screen
+ * drawn over itself (g_copy 2) is native pixels only, and a texel read back
+ * after the native pass is already dimmed: the high-resolution targets take the
+ * finished native pixel, and draw themselves only the margins it has not got. */
+static void put_pixel_copy(const RTarget *t, int x, int y, int dx, uint16_t texpage,
+                           int mod_r, int mod_g, int mod_b, int raw_texture) {
+    const int nx = x / t->s - dx, ny = y / t->s, native = t->buf == g_vram;
+    if (g_copy == 2 && !native && nx >= g_clip_x1 && nx <= g_clip_x2) return;
+    put_textured(t, x, y, texel_fetch((nx + g_copy_u) & 0xFF, (ny + g_copy_v) & 0xFF, texpage, 0, 0),
+                 mod_r, mod_g, mod_b, raw_texture);
+    if (g_copy != 2 || !native || x < 0 || x >= VRAM_WIDTH || y < 0 || y >= VRAM_HEIGHT) return;
+    const uint16_t color = g_vram[y * VRAM_WIDTH + x];
+    if (g_hr) copy_block(g_hr, g_hr_w, x * g_scale, y * g_scale, color);
+    if (g_wide_cur) copy_block(g_wide_cur, g_wide_w * g_scale, (x + wide_dx()) * g_scale, y * g_scale, color);
+}
+
 void sw_set_texture_filter(int bilinear) {
     g_texture_filter_req = bilinear ? 1 : 0;
     g_texture_filter = g_faithful_authority ? 0 : g_texture_filter_req;
@@ -940,6 +982,7 @@ static void raster_textured_triangle(const RTarget *t,
                                      uint16_t texpage,
                                      int perspective,
                                      float q0, float q1, float q2) {
+    const int copy_dx = t->buf == g_wide_cur ? wide_dx() : 0;
     /* Sort by Y, keeping UV in sync */
     if (y0 > y1) {
         int tt;
@@ -1029,7 +1072,9 @@ static void raster_textured_triangle(const RTarget *t,
                 }
             }
 
-            if (g_texture_filter) {
+            if (g_copy) {
+                put_pixel_copy(t, x, y, copy_dx, texpage, g_mod_r, g_mod_g, g_mod_b, g_raw_texture);
+            } else if (g_texture_filter) {
                 float sh = bilinear_center_shift_for_target(t);
                 uint16_t texel = texel_fetch_bilinear(fu + sh, fv + sh,
                                                       texpage, clut_x, clut_y);
@@ -1052,11 +1097,10 @@ void sw_draw_textured_triangle(int x0, int y0, int u0, int v0,
                   - (int64_t)(x2 - x0) * (int64_t)(y1 - y0);
     if (area2 == 0) { precise_consumed(); return; }
 
-    if (g_texture_filter) {
-        int xs[3] = {x0,x1,x2}, ys[3] = {y0,y1,y2};
-        int us[3] = {u0,u1,u2}, vs[3] = {v0,v1,v2};
-        sw_tri_uv_limits(xs, ys, us, vs);
-    }
+    int xs[3] = {x0,x1,x2}, ys[3] = {y0,y1,y2};
+    int us[3] = {u0,u1,u2}, vs[3] = {v0,v1,v2};
+    if (g_texture_filter) sw_tri_uv_limits(xs, ys, us, vs);
+    pixel_copy_begin(xs, ys, us, vs, texpage);
 
     RTarget n = rt_native();
     raster_textured_triangle(&n, x0, y0, u0, v0, x1, y1, u1, v1,
@@ -1077,6 +1121,7 @@ void sw_draw_textured_triangle(int x0, int y0, int u0, int v0,
         int s = g_scale, dx = wide_dx();
         RTarget wt = rt_wide();
         WideBd bd = wide_bd_get();
+        if (bd.on) g_copy = 0;   /* stretched: no longer pixel for pixel */
         raster_textured_triangle(&wt,
                                  precise_wide_x(0,x0,s,dx,&bd), precise_scaled(1,0,y0,s), u0, v0,
                                  precise_wide_x(1,x1,s,dx,&bd), precise_scaled(1,1,y1,s), u1, v1,
@@ -1104,6 +1149,7 @@ static void raster_shaded_textured_triangle(const RTarget *t,
                                             uint16_t texpage, int raw_texture,
                                             int perspective,
                                             float q0, float q1, float q2) {
+    const int copy_dx = t->buf == g_wide_cur ? wide_dx() : 0;
     /* Sort by Y, keeping UV and color modulation in sync */
     if (y0 > y1) {
         int tt;
@@ -1214,7 +1260,9 @@ static void raster_shaded_textured_triangle(const RTarget *t,
             if (mg < 0) mg = 0; if (mg > 31) mg = 31;
             if (mb < 0) mb = 0; if (mb > 31) mb = 31;
 
-            if (g_texture_filter) {
+            if (g_copy) {
+                put_pixel_copy(t, x, y, copy_dx, texpage, mr, mg, mb, raw_texture);
+            } else if (g_texture_filter) {
                 float sh = bilinear_center_shift_for_target(t);
                 uint16_t texel = texel_fetch_bilinear(fu + sh, fv + sh,
                                                       texpage, clut_x, clut_y);
@@ -1240,11 +1288,10 @@ void sw_draw_shaded_textured_triangle(int x0, int y0, int u0, int v0,
                   - (int64_t)(x2 - x0) * (int64_t)(y1 - y0);
     if (area2 == 0) { precise_consumed(); return; }
 
-    if (g_texture_filter) {
-        int xs[3] = {x0,x1,x2}, ys[3] = {y0,y1,y2};
-        int us[3] = {u0,u1,u2}, vs[3] = {v0,v1,v2};
-        sw_tri_uv_limits(xs, ys, us, vs);
-    }
+    int xs[3] = {x0,x1,x2}, ys[3] = {y0,y1,y2};
+    int us[3] = {u0,u1,u2}, vs[3] = {v0,v1,v2};
+    if (g_texture_filter) sw_tri_uv_limits(xs, ys, us, vs);
+    pixel_copy_begin(xs, ys, us, vs, texpage);
 
     int r0, g0, b0, r1, g1, b1, r2, g2, b2;
     color24_to_mod(color0, &r0, &g0, &b0);
@@ -1272,6 +1319,7 @@ void sw_draw_shaded_textured_triangle(int x0, int y0, int u0, int v0,
         int s = g_scale, dx = wide_dx();
         RTarget wt = rt_wide();
         WideBd bd = wide_bd_get();
+        if (bd.on) g_copy = 0;   /* stretched: no longer pixel for pixel */
         raster_shaded_textured_triangle(&wt,
             precise_wide_x(0,x0,s,dx,&bd), precise_scaled(1,0,y0,s), u0, v0, r0, g0, b0,
             precise_wide_x(1,x1,s,dx,&bd), precise_scaled(1,1,y1,s), u1, v1, r1, g1, b1,

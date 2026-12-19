@@ -192,6 +192,26 @@ static inline void psx_uv_tri_world_limits(const int *xs, const int *ys,
     psx_uv_tri_world_limits_at(xs,ys,NULL,NULL,us,vs,lim);
 }
 
+/* Is a textured triangle an exact copy of VRAM pixels, one 15-bit texel per
+ * pixel? A fade can be drawn this way (Porsche Challenge's logo screens: the
+ * screen as a texture over itself and into the other display buffer, dimmed by
+ * the vertex colour, again every frame). Each pixel then shows one texel and
+ * nothing of its neighbours: a filter, or a texel coordinate a rounding error
+ * below its integer, moves the picture a little on every pass, and at the
+ * triangles' shared edge it reads pixels the first triangle has already dimmed.
+ * xs/ys are VRAM positions (draw offset applied), window = GP0(E2h)'s masks
+ * (0: none). 0: no; 1: a copy; 2: onto the very pixels it reads. */
+static inline int psx_uv_tri_pixel_copy(const int *xs, const int *ys,
+                                        const int *us, const int *vs,
+                                        unsigned texpage, unsigned window) {
+    const int bx = (int)(texpage & 0xFu) * 64, by = (int)((texpage >> 4) & 1u) * 256;
+    const int dx = us[0] + bx - xs[0], dy = vs[0] + by - ys[0];
+    if (((texpage >> 7) & 3u) < 2u || window) return 0;
+    for (int i = 1; i < 3; i++)
+        if (us[i] + bx - xs[i] != dx || vs[i] + by - ys[i] != dy) return 0;
+    return dx == 0 && dy == 0 ? 2 : 1;
+}
+
 /* GL/VK polygon sampling: preserve world UVs; apply the existing PS1
  * center-sampling compensation only to affine primitives. px/py: the drawn
  * sub-pixel positions, or NULL when the triangle is drawn at xs/ys. */
