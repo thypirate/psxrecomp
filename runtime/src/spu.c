@@ -67,6 +67,20 @@ static uint32_t endx_latch;
 static uint32_t kon_latch;
 static uint32_t koff_latch;
 
+/* A KEYON/KEYOFF write is a strobe: the SPU acts on it at the end of its next
+ * 44.1 kHz sample, not at the write (Beetle: VoiceOn/VoiceOff, consumed after
+ * the voice walk). Until then ENVX and ENDX keep the voice's previous state.
+ * A second write to the same halfword before that sample replaces the first.
+ * Porsche Challenge depends on it: it keys a slow-attack voice on again and
+ * again and leaves the loop once ENVX, read right after the write, is nonzero
+ * (the level the previous KEYON reached). One bit per pending halfword; the
+ * values are in kon_latch / koff_latch. */
+#define SPU_STROBE_KON_LO  1u
+#define SPU_STROBE_KON_HI  2u
+#define SPU_STROBE_KOFF_LO 4u
+#define SPU_STROBE_KOFF_HI 8u
+static uint32_t key_strobes;
+
 /* Guest-clocked SPU state (see spu_catch_up). */
 #define SPU_CYCLES_PER_SAMPLE 768u
 #define SPU_OUT_FRAMES        16384u
@@ -1080,6 +1094,17 @@ static void key_off(uint32_t mask) {
     }
 }
 
+/* End of a sample: act on the pending writes, KEYOFF before KEYON as Beetle
+ * does, so a voice written to both starts. */
+static void key_strobes_apply(void) {
+    const uint32_t s = key_strobes;
+    key_strobes = 0;
+    key_off(koff_latch & ((s & SPU_STROBE_KOFF_LO ? 0xFFFFu : 0u) |
+                          (s & SPU_STROBE_KOFF_HI ? 0xFF0000u : 0u)));
+    key_on(kon_latch & ((s & SPU_STROBE_KON_LO ? 0xFFFFu : 0u) |
+                        (s & SPU_STROBE_KON_HI ? 0xFF0000u : 0u)));
+}
+
 /* These opt-in voices never appear in hardware registers, KEYON/KEYOFF,
  * capture channels or ENDX. They share the native sample DSP and main mix.
  * Slots are chosen by the title; a slot's next sound replaces only that slot. */
@@ -1184,6 +1209,7 @@ void spu_init(void) {
     endx_latch = 0;
     kon_latch = 0;
     koff_latch = 0;
+    key_strobes = 0;
     irq_flag = 0;
     /* Hardware power-on LFSR value is undocumented; 0 is safe because the
      * xor-1 parity term self-starts the register within 16 clocks. */
@@ -1215,7 +1241,7 @@ void spu_set_pcm_overlay(void (*callback)(int16_t*, uint32_t)) {
     pcm_overlay = callback;
 }
 
-static void spu_render_block(int16_t* out_stereo, int frames) {
+static void spu_render_span(int16_t* out_stereo, int frames) {
     if (!out_stereo || frames <= 0) return;
     ++g_spu_render_blocks;
 
@@ -1557,15 +1583,28 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
     audio_trace_pcm(AUDIO_TAP_SPU_OUT, out_stereo, frames);
 }
 
+/* Guest writes only happen between blocks, so a pending KEYON/KEYOFF is always
+ * due after a block's first sample. */
+static void spu_render_block(int16_t* out_stereo, int frames) {
+    if (key_strobes && frames > 0) {
+        spu_render_span(out_stereo, 1);
+        key_strobes_apply();
+        out_stereo += 2;
+        frames--;
+    }
+    if (frames > 0) spu_render_span(out_stereo, frames);
+}
+
 /* ---- Guest-clocked SPU (beads-eio.3.321) ------------------------------
  * The SPU runs on the guest clock: 768 CPU cycles per 44.1 kHz sample.
  * spu_catch_up() renders every whole sample owed up to the current guest
  * cycle before any guest-visible SPU access (register read/write, DMA, CD
  * input push) and before a snapshot, so what the guest reads (ENVX, ENDX,
  * capture position, IRQ flag) reflects every sample produced by now. A
- * KEYON's envelope therefore starts moving at the next sample, not at the
- * next host audio pump. Rendered output queues in s_out until the host
- * pump drains it; host-side drops never change SPU state. */
+ * KEYON takes effect at the end of the next sample (key_strobes) and its
+ * envelope moves from there on, not from the next host audio pump. Rendered
+ * output queues in s_out until the host pump drains it; host-side drops never
+ * change SPU state. */
 
 void spu_set_output_gate(int (*suppressed)(void)) { s_output_suppressed = suppressed; }
 
@@ -1817,19 +1856,19 @@ void spu_write(uint32_t addr, uint32_t value) {
 
             if (addr == 0x1F801D88u) {
                 kon_latch = (kon_latch & 0xFFFF0000u) | (uint32_t)(uint16_t)value;
-                key_on((uint32_t)(uint16_t)value);
+                key_strobes |= SPU_STROBE_KON_LO;
             }
             if (addr == 0x1F801D8Au) {
                 kon_latch = (kon_latch & 0x0000FFFFu) | ((uint32_t)(uint16_t)value << 16);
-                key_on((uint32_t)(uint16_t)value << 16);
+                key_strobes |= SPU_STROBE_KON_HI;
             }
             if (addr == 0x1F801D8Cu) {
                 koff_latch = (koff_latch & 0xFFFF0000u) | (uint32_t)(uint16_t)value;
-                key_off((uint32_t)(uint16_t)value);
+                key_strobes |= SPU_STROBE_KOFF_LO;
             }
             if (addr == 0x1F801D8Eu) {
                 koff_latch = (koff_latch & 0x0000FFFFu) | ((uint32_t)(uint16_t)value << 16);
-                key_off((uint32_t)(uint16_t)value << 16);
+                key_strobes |= SPU_STROBE_KOFF_HI;
             }
 
             if (addr == 0x1F801DA6u) {
@@ -2114,8 +2153,10 @@ void spu_snapshot_write(uint8_t *p) {
     pst_w_u32(&w, transfer_addr);
     pst_w_u32(&w, key_on_count);
     pst_w_u32(&w, endx_latch);
-    pst_w_u32(&w, kon_latch);
-    pst_w_u32(&w, koff_latch);
+    /* Bits 24-27 (no voices there) carry the strobes still pending, so the
+     * wire size is unchanged and older states load with none. */
+    pst_w_u32(&w, (kon_latch & 0xFFFFFFu) | (key_strobes << 24));
+    pst_w_u32(&w, koff_latch & 0xFFFFFFu);
     pst_w_u8(&w, irq_flag);
     pst_w_u16(&w, noise_lfsr);
     pst_w_i32(&w, noise_timer);
@@ -2158,6 +2199,9 @@ int spu_snapshot_read(const uint8_t *p, uint32_t len) {
         !pst_r_u32(&r, &endx_latch) || !pst_r_u32(&r, &kon_latch) ||
         !pst_r_u32(&r, &koff_latch))
         return 0;
+    key_strobes = (kon_latch >> 24) & 0xFu;
+    kon_latch &= 0xFFFFFFu;
+    koff_latch &= 0xFFFFFFu;
     if (!pst_r_u8(&r, &irq_flag) || !pst_r_u16(&r, &noise_lfsr) ||
         !pst_r_i32(&r, &noise_timer) || !pst_r_u32(&r, &rev_cur) ||
         !pst_r_u8(&r, &rev_phase) ||
