@@ -93,6 +93,13 @@ inline bool required_disc_content_matches(const std::filesystem::path& path,
         const std::vector<std::string>& expected_fps = {}) {
     if (expected.empty() && expected_fps.empty()) return true;
     if (!expected_fps.empty()) {
+        // Say which files are missing before "unsupported layout": the player
+        // has the right disc and only needs the rest of its files.
+        const std::string incomplete = missing_disc_files_message(path);
+        if (!incomplete.empty()) {
+            if(error) *error=incomplete;
+            return false;
+        }
         const auto mount = resolve_disc_path(path).mount;
         PS1::ISOReader reader;
         std::array<uint8_t,2048> pvd{};
@@ -106,7 +113,7 @@ inline bool required_disc_content_matches(const std::filesystem::path& path,
         }
         const auto actual_fp=disc_toc_fingerprint(reader);
         if (std::find(expected_fps.begin(),expected_fps.end(),actual_fp)==expected_fps.end()) {
-            if(error) *error="Unsupported disc layout. Use the original disc and track layout; apply changes through Mods.";
+            if(error) *error="Unsupported disc layout. Select the .cue of a complete dump of the original disc, with all its track files beside it; apply changes through Mods.";
             return false;
         }
     }

@@ -189,7 +189,20 @@ int main() {
             // same raw2352 mount; descriptive text alone is not content.
             write_cue("FILE \"disc.bin\" BINARY\n TRACK 01 MODE1/2352\n INDEX 01 00:00:00\n");
             assert(PSXRecompV4::required_disc_content_matches(cue,required,&error,required_fps));
+            // A cue with a missing audio file falls back to its data track,
+            // and the bytes of that track still match. The layout policy must
+            // refuse it and name the file, for the cue and for the raw image.
+            write_cue(original_cue+"FILE \"lost audio.bin\" BINARY\n TRACK 02 AUDIO\n INDEX 01 00:00:00\n");
+            assert(PSXRecompV4::required_disc_content_matches(cue,required,&error));
+            for(const auto& pick:{cue,image}) {
+                error.clear();
+                assert(!PSXRecompV4::required_disc_content_matches(pick,required,&error,required_fps));
+                assert(error.find("renamed.cue needs 2 file(s) and 1 of them are missing: lost audio.bin.")!=std::string::npos);
+            }
             write_cue(original_cue);fs::remove(audio);
+            assert(PSXRecompV4::missing_disc_files_message(cue).empty());
+            assert(PSXRecompV4::missing_disc_files_message(image).empty());
+            assert(PSXRecompV4::missing_disc_files_message({}).empty());
             assert(PSXRecompV4::required_disc_content_matches(cue,required,&error,required_fps));
             // A decoded-sector read failure must reject instead of accepting
             // a hash of the readable prefix.

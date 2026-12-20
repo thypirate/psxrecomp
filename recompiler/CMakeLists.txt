@@ -1442,6 +1442,7 @@ if(BUILD_TESTING)
                 collect_game_misses
                 cursor_writers
                 disc_companion
+                disc_layout
                 duckstation_oracle
                 fp_identity
                 gpu_frame

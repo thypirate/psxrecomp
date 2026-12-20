@@ -26,6 +26,15 @@ Changing a CUE to add an audio track or alter INDEX positions cannot reuse the
 original data-file digest to satisfy the full policy. A cooked ISO does
 not match a raw original hash and cannot substitute for discarded XA sectors.
 
+Set `required_disc_fps` for every disc with CD audio. The data-track digests
+(`required_disc_sha256`, `[prepare_disc]`) also match a dump whose audio files
+are missing, and that dump runs without music. The refusal names the missing
+files. The layout does not cover the bytes inside an audio file.
+
+`psxrecomp_cli.py verify-disc` and `generate` check the same layout list
+(`tools/disc_layout.py`), so a kit refuses such a dump before it builds. They
+refuse a CUE with missing files for every title, also without this list.
+
 Verification runs in the disc-selection badge, launcher preparation, direct
 launch, and session boot/rematch. It reads the current bytes, including when
 the selected filename is unchanged. A read failure or mismatch rejects boot

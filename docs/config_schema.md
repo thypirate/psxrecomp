@@ -62,7 +62,10 @@ How the two configs relate:
 [audit]
 ```
 
-`[prepare_disc]` digests identify the main track only. See
+`[prepare_disc]` digests identify the main track only. For a disc with CD
+audio, list its track layout in `[game] required_disc_fps` too: `verify-disc`,
+`generate` and the runtime then refuse a dump with missing or cut audio files
+([required original-disc identity](ORIGINAL_DISC_POLICY.md)). See
 [disc companions](DISC_COMPANIONS.md) for the separate SBI input gate,
 exact revision coverage, and preparation receipts. No SBI configuration key
 is required.

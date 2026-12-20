@@ -83,13 +83,14 @@ fs::path find_sibling_image(const fs::path& cue) {
 // The cue that owns `image`: try <stem>.cue first (the common single-bin
 // layout), then any cue in the same directory whose FILE list names it (the
 // redump multi-track layout, where the cue is "Game.cue" and the payloads are
-// "Game (Track 01).bin", ...).
-fs::path find_owning_cue(const fs::path& image) {
+// "Game (Track 01).bin", ...). `complete` asks for a cue that can be mounted;
+// without it, a cue whose other files are missing counts too.
+fs::path find_owning_cue(const fs::path& image, bool complete = true) {
     std::error_code ec;
 
     auto cue_owns_image = [&](const fs::path& cue) {
         const CueSheet sheet = parse_cue_sheet(cue);
-        if (!sheet.usable()) return false;
+        if (complete && !sheet.usable()) return false;
         for (const CueFileRef& f : sheet.files) {
             if (same_file_path(f.path, image)) return true;
         }
@@ -199,6 +200,27 @@ DiscPathResolution resolve_disc_path(const fs::path& picked) {
     }
 
     return r;
+}
+
+std::string missing_disc_files_message(const fs::path& picked) {
+    if (picked.empty()) return {};
+    const fs::path path = absolute_or_self(picked);
+    const fs::path cue = is_cue(path) ? path
+                       : is_raw_image(path) ? find_owning_cue(path, /*complete*/false)
+                                            : fs::path{};
+    if (cue.empty()) return {};
+    const CueSheet sheet = parse_cue_sheet(cue);
+    std::string names;
+    size_t missing = 0;
+    for (const CueFileRef& f : sheet.files) {
+        if (f.exists) continue;
+        names += (missing++ ? ", " : "") + f.name;
+    }
+    if (!missing) return {};
+    return "The disc image is not complete. " + cue.filename().string() + " needs " +
+           std::to_string(sheet.files.size()) + " file(s) and " + std::to_string(missing) +
+           " of them are missing: " + names +
+           ". Keep the .cue and all its track files together in one folder.";
 }
 
 }  // namespace PSXRecompV4
