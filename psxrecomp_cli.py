@@ -28,12 +28,13 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "tools"))
 from sdk_progress import ProgressReporter  # noqa: E402
 from disc_companion import CompanionError, inspect_companion  # noqa: E402
+import disc_layout  # noqa: E402
 import psx_chd  # noqa: E402
 from toolchain_pack import (  # noqa: E402
     ensure_toolchain as _ensure_toolchain_pack,
@@ -1040,6 +1041,7 @@ def _verify_chd(
     skip_hash: bool,
     progress: ProgressReporter,
     chd_lib: Optional[Path],
+    required_fps: Sequence[str] = (),
 ) -> dict[str, Any]:
     """verify_disc_path for a .chd: reproduce the Redump track bytes through
     libchdr and check those digests, never the compressed container's."""
@@ -1051,8 +1053,10 @@ def _verify_chd(
             progress.log(
                 f"{disc.name}: {len(chd.tracks)} track(s), reading through {lib_path.name}"
             )
+            if required_fps and not skip_hash:
+                disc_layout.check_layout(disc_layout.chd_layout(chd.tracks), required_fps)
             chd_digests = psx_chd.digests(chd)
-    except psx_chd.ChdError as exc:
+    except (psx_chd.ChdError, disc_layout.DiscLayoutError) as exc:
         raise DiscVerifyError(str(exc)) from exc
     sizes = [int(s) for s in (prep.get("known_sizes") or [])]
     md5s = [str(x).lower() for x in (prep.get("known_md5") or [])]
@@ -1099,8 +1103,24 @@ def verify_disc_path(
     skip_hash: bool,
     progress: ProgressReporter,
     chd_lib: Optional[Path] = None,
+    required_fps: Sequence[str] = (),
 ) -> dict[str, Any]:
+    """Check a dump before it is used.
+
+    The digests cover the main data track only. An image whose CD audio files
+    are missing has the right ones, and the game then runs without music. So
+    every file a cue names must exist, and the track layout must be one of
+    required_fps when the title lists any ([game] required_disc_fps, the list
+    the runtime checks at launch).
+    """
     path = disc.resolve()
+    try:
+        if path.suffix.lower() == ".cue":
+            disc_layout.require_cue_files(path)
+        if required_fps and not skip_hash and path.suffix.lower() != ".chd":
+            disc_layout.check_layout(disc_layout.image_layout(path), required_fps)
+    except (disc_layout.DiscLayoutError, OSError) as exc:
+        raise DiscVerifyError(str(exc)) from exc
     if path.suffix.lower() == ".cue":
         path = resolve_cue_bin(path)
     elif path.suffix.lower() == ".chd":
@@ -1108,7 +1128,8 @@ def verify_disc_path(
         # is a compressed container, so it is read back through libchdr into
         # the same bytes a Redump .bin holds and those are what get hashed.
         return _verify_chd(
-            path, prep, skip_hash=skip_hash, progress=progress, chd_lib=chd_lib
+            path, prep, skip_hash=skip_hash, progress=progress, chd_lib=chd_lib,
+            required_fps=required_fps,
         )
     md5, sha1, size = file_hashes(path)
     try:
@@ -1150,6 +1171,11 @@ class DiscVerifyError(Exception):
     pass
 
 
+def required_layouts(secs: dict[str, Any]) -> list[str]:
+    """[game] required_disc_fps: the track layouts the title accepts."""
+    return [str(x) for x in ((secs.get("game") or {}).get("required_disc_fps") or [])]
+
+
 def cmd_verify_disc(args: argparse.Namespace, progress: ProgressReporter) -> int:
     config = Path(args.config).expanduser().resolve()
     if not config.is_file():
@@ -1178,7 +1204,7 @@ def cmd_verify_disc(args: argparse.Namespace, progress: ProgressReporter) -> int
     try:
         identity = verify_disc_path(
             disc, prep, skip_hash=bool(args.skip_hash_check), progress=progress,
-            chd_lib=chd_lib,
+            chd_lib=chd_lib, required_fps=required_layouts(secs),
         )
     except DiscVerifyError as exc:
         progress.error(str(exc), code=EXIT_VERIFY, verify_failed=True)
@@ -1273,7 +1299,7 @@ def cmd_generate(args: argparse.Namespace, progress: ProgressReporter) -> int:
         if disc.is_file():
             identity = verify_disc_path(
                 disc, prep, skip_hash=bool(args.skip_hash_check), progress=progress,
-                chd_lib=chd_lib,
+                chd_lib=chd_lib, required_fps=required_layouts(secs),
             )
     except DiscVerifyError as exc:
         progress.error(str(exc), code=EXIT_VERIFY, verify_failed=True)

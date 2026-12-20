@@ -50,4 +50,11 @@ struct DiscPathResolution {
 // caller's existing "could not open the disc" reporting still fires.
 DiscPathResolution resolve_disc_path(const std::filesystem::path& picked);
 
+// Why `picked` cannot be mounted as a whole disc: a sentence that names the
+// files its cue needs and that are not there, "" when no file is missing.
+// `picked` may also be a raw image. resolve_disc_path() replaces an unusable
+// cue by the data track, so by the time a disc is refused the cue may no
+// longer be the path in hand; the cue that names the image is found again.
+std::string missing_disc_files_message(const std::filesystem::path& picked);
+
 }  // namespace PSXRecompV4

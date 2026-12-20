@@ -3396,7 +3396,8 @@ static bool validate_disc_for_launch(const std::filesystem::path& path,
     s_wrong_disc_sentence.clear();
     std::string identity_error;
     if (!PSXRecompV4::required_original_disc_matches(path, &identity_error)) {
-        std::fprintf(stderr, "psxrecomp: %s\n", identity_error.c_str());
+        launcher_warning("Disc verification failed",
+                         identity_error + "\n\nSelected path:\n" + path.string());
         return false;
     }
     const DiscValidation v = validate_disc_image(path, game_id);
@@ -13479,7 +13480,18 @@ namespace {
         // Enforce original image policy in the selection badge, including
         // when every mod is disabled. PLAY is guarded again before boot.
         std::string identity_error;
-        if (!PSXRecompV4::required_original_disc_matches(disc_path, &identity_error)) {
+        static std::string last_identity_warning;
+        if (PSXRecompV4::required_original_disc_matches(disc_path, &identity_error)) {
+            last_identity_warning.clear();
+        } else {
+            /* The panel shows a reason only for titles with online play, so
+             * say it here, once for each disc. No box when no image was
+             * picked yet or the image did not open: the panel shows that. */
+            const std::string warning = resolved.picked.string() + "\n" + identity_error;
+            if (id.opened && last_identity_warning != warning) {
+                last_identity_warning = warning;
+                launcher_warning("Disc verification failed", identity_error);
+            }
             out->verdict = 3;
             out->netplay_ok = 0;
             g_session_netplay_disc_ok = false;
