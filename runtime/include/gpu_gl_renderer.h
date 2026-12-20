@@ -211,6 +211,18 @@ int  gl_renderer_has_bezel(void);
 enum { GL_SIDE_FILL_BLACK = 0, GL_SIDE_FILL_MIRROR = 1, GL_SIDE_FILL_STRETCH = 2,
        GL_SIDE_FILL_REPEAT = 3 };
 void gl_renderer_set_side_fill(int mode);
+/* Movie fit: how a 24-bit movie with black bars above and below its picture is
+ * shown in a wide view. Original keeps the whole 4:3 screen, so such a movie has
+ * bars on all four sides. Fill enlarges the screen about the picture, keeping its
+ * shape, until the picture touches the sides (or the top and bottom) of the
+ * display-aspect area; only the black rows around it can leave the window. A
+ * movie whose picture is not clearly wider than 4:3 is left alone, and so is a
+ * 4:3 display. Takes effect at the next present; safe to call from any thread. */
+enum { GL_MOVIE_FIT_ORIGINAL = 0, GL_MOVIE_FIT_FILL = 1 };
+void gl_renderer_set_movie_fit(int mode);
+/* Picture rows [top, bottom) of the next depth24 present's canvas_h-row image
+ * (gpu_depth24_picture_rows); canvas_h 0 = unknown. */
+void gl_renderer_note_movie_rows(int top, int bottom, int canvas_h);
 /* Post-process anti-aliasing of the composed game image ([video]
  * antialiasing_mode, PSX_AA_MODE). Off by default; OSD and bezel are not
  * filtered and guest VRAM is never touched. Takes effect at the next present;

@@ -2099,6 +2099,15 @@ extern "C" int psx_mod_set_side_fill(int mode) {
     gl_renderer_set_side_fill(mode);
     return 1;
 }
+
+extern "C" int psx_mod_set_movie_fit(int mode) {
+    static_assert(PSX_MOD_MOVIE_FIT_ORIGINAL == GL_MOVIE_FIT_ORIGINAL &&
+                  PSX_MOD_MOVIE_FIT_FILL == GL_MOVIE_FIT_FILL,
+                  "mod movie-fit modes mirror the renderer's");
+    if (mode != PSX_MOD_MOVIE_FIT_ORIGINAL && mode != PSX_MOD_MOVIE_FIT_FILL) return 0;
+    gl_renderer_set_movie_fit(mode);
+    return 1;
+}
 static PSXModLoadPredicate g_mod_load_predicate = nullptr;
 extern "C" void psx_mod_set_load_predicate(PSXModLoadPredicate predicate) {
     g_mod_load_predicate = predicate;
@@ -11928,6 +11937,14 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
          * Set video AA off to get nearest back. */
         gl_renderer_set_fmv_filter(g_video_fmv_filter);
         gl_renderer_note_present_depth24(depth24_frame ? 1 : 0);
+        {
+            GpuDisplayInfo mdi;
+            uint32_t top = 0, bottom = 0;
+            gpu_get_display_info(&mdi);
+            const int known = depth24_frame && !game_view_applied && !local_viewport_crop_applied &&
+                              gpu_depth24_picture_rows(&mdi, &top, &bottom);
+            gl_renderer_note_movie_rows((int)top, (int)bottom, known ? (int)mdi.screen_height : 0);
+        }
         gl_renderer_present(sdl_pixel_buf, src_w, src_h,
                             g_video_aa ? 1 : 0,
                             pin_43 ? 1 : 0, 0 /* full width */,
@@ -22955,6 +22972,7 @@ int main(int argc, char** argv) {
         g_mod_load_predicate = nullptr;
         gpu_ws_set_band_extension(0);
         gl_renderer_set_side_fill(GL_SIDE_FILL_BLACK);
+        gl_renderer_set_movie_fit(GL_MOVIE_FIT_ORIGINAL);
         g_mod_disc_speed_divisor = -1;
         g_mod_disc_instant_rate = -1;
         g_turbo_audio_sink_enabled = g_turbo_audio_sink_config_enabled;
