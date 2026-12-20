@@ -1955,6 +1955,7 @@ static void reset_mod_owned_presentation(void) {
      * activation opens it (an online match clears the plan, so a mod-gated
      * scale never carries into netplay). */
     psx_mod_set_guest_cycle_scale_gate(0);
+    psx_mod_set_gpu_time_scale(1);
     g_bezel_path.clear();
     g_frame_interpolation_blend = g_frame_interpolation_blend_default;
     g_frame_interpolation_source = PSX_MOD_FRAME_SOURCE_VBLANK;
