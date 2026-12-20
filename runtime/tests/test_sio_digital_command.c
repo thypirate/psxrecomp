@@ -126,8 +126,34 @@ static void test_host_history(void) {
     expect("analog has no digital snapshot",0,sio_get_resolved_digital_pad(0,&b));
 }
 
+/* A state saved while a DualShock was in config mode, loaded with a plain
+ * digital pad in the port: the pad must poll as digital, not stay in config. */
+static void test_config_state_load(unsigned slot) {
+    static const uint8_t enter[] = { 0x01, 0x43, 0x00, 0x01, 0x00 };
+    setup(slot);
+    sio_set_pad_config_capable(slot, 1);
+    for (unsigned i = 0; i < sizeof(enter); ++i) (void)transfer(slot, enter[i]);
+    sio_write(CTRL, 0);
+    uint32_t size = sio_snapshot_bytes(); uint8_t *bytes = malloc(size);
+    if (!bytes) exit(1);
+    sio_snapshot_write(bytes);
+    /* The same DualShock keeps its config mode across the load. */
+    expect("config state restore", 1, sio_snapshot_read(bytes, size));
+    (void)transfer(slot, 0x01);
+    expect("capable pad still in config", 0xF3, transfer(slot, 0x42));
+    sio_write(CTRL, 0);
+    sio_set_pad_config_capable(slot, 0);
+    expect("config state restore, digital pad", 1, sio_snapshot_read(bytes, size));
+    free(bytes);
+    (void)transfer(slot, 0x01);
+    expect("digital pad polls as digital", 0x41, transfer(slot, 0x42));
+    expect("digital poll ACK", 1, irq);
+}
+
 int main(void) {
     test_host_history();
+    test_config_state_load(0);
+    test_config_state_load(1);
     for (unsigned slot = 0; slot < 2; ++slot) {
         for (unsigned cmd = 0; cmd < 256; ++cmd) {
             setup(slot);
