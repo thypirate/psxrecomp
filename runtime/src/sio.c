@@ -3678,5 +3678,14 @@ int sio_snapshot_read(const uint8_t *p, uint32_t len) {
     if (!sio_snapshot_validate(p, len))
         return 0;
     pst_r_init(&r, p, len);
-    return sio_snap_parse(&r);
+    if (!sio_snap_parse(&r))
+        return 0;
+    /* The snapshot carries the config latch, not whether the pad connected now
+     * can leave config mode. Same rule as sio_set_pad_config_capable(): a plain
+     * digital pad is never in config mode. Otherwise it answers every poll with
+     * the config ID and ignores the exit command, so the game loses the pad. */
+    for (int s = 0; s < PSX_MAX_PLAYERS; s++)
+        if (!pad_supports_config[s])
+            pad_in_config[s] = 0;
+    return 1;
 }
