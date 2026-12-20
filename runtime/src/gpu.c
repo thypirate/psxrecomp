@@ -4926,6 +4926,26 @@ uint32_t gpu_depth24_stage_scanout(const GpuDisplayInfo *di, uint32_t *buf,
     return rows;
 }
 
+int gpu_depth24_picture_rows(const GpuDisplayInfo* di, uint32_t* top,
+                             uint32_t* bottom) {
+    if (!di || !di->depth24 || di->screen_origin_y >= di->screen_height)
+        return 0;
+    uint32_t rows = di->height, first = 0u, end = 0u;
+    if (rows > di->screen_height - di->screen_origin_y)
+        rows = di->screen_height - di->screen_origin_y;
+    for (uint32_t y = 0; y < rows; y++) {
+        if (!s_d24_rows[(di->display_y + di->screen_source_skip_y + y) & 511u])
+            continue;
+        if (end == 0u) first = y;
+        end = y + 1u;
+    }
+    if (end == 0u)
+        return 0;
+    *top = di->screen_origin_y + first;
+    *bottom = di->screen_origin_y + end;
+    return 1;
+}
+
 int gpu_display_is_depth24(void) {
     return (int)(display_depth & 1u);
 }
