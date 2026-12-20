@@ -1390,6 +1390,11 @@ Gates (all present gates must be open; with none the scale always applies):
   online, so a mod-gated scale stays out of netplay). With only the
   declarative gate the scale applies online too.
 
+The scale leaves device time alone, so a game can still run out of time in the
+modelled GPU: a mod that draws more pictures than the console could also calls
+`psx_mod_set_gpu_time_scale(n)` (`mod_plugins.h`), which makes the GPU's busy
+time `n` times shorter and changes nothing about what is drawn.
+
 The carried fraction of the scaled clock and both gate states are saved in
 savestates and the netplay rollback snapshot (`boot_state` section
 `BS_SEC_GCS`, written only when the scale is not 1). A scale other than 1 is

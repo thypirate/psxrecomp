@@ -185,6 +185,15 @@ void psx_mod_function_replacement_restore_depth(uint32_t depth);
 void psx_mod_set_guest_cycle_scale_gate(int open);
 /* Live scale: the configured one while every gate is open, else 1. */
 uint32_t psx_mod_guest_cycle_scale(void);
+/* Make the modelled GPU draw time N times shorter (1..64; 1 = hardware, the
+ * default). For a mod that draws more pictures than the console's GPU could:
+ * its guest_cycle_scale counterpart, because the CPU scale leaves device time
+ * alone. Only busy time changes (GPUSTAT bits 26/28, FIFO room, DrawSync
+ * waits), never what is drawn. Takes effect with the next command. Every mod
+ * session reset puts it back to 1 and mod plans are cleared online, so it
+ * stays out of netplay. Not part of savestates: set it again after a load. */
+void psx_mod_set_gpu_time_scale(uint32_t scale);
+uint32_t psx_mod_gpu_time_scale(void);
 
 /*
  * Package-gated function override (see runtime/include/func_override.h for

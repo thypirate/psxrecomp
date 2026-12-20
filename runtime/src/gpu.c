@@ -4318,16 +4318,34 @@ static GpuTimingDrawState gpu_timing_draw_state(void) {
     return d;
 }
 
+/* Public mod API (mod_plugins.h): draw time divided by this. The remainder is
+ * carried, so many small commands add up to the exact share. */
+static uint32_t s_gpu_time_scale = 1u, s_gpu_time_scale_rem;
+int psx_mod_host_output_scope(void);
+void psx_mod_set_gpu_time_scale(uint32_t scale) {
+    if (psx_mod_host_output_scope()) return;
+    scale = scale < 1u ? 1u : scale > 64u ? 64u : scale;
+    if (scale != s_gpu_time_scale) s_gpu_time_scale_rem = 0;
+    s_gpu_time_scale = scale;
+}
+uint32_t psx_mod_gpu_time_scale(void) { return s_gpu_time_scale; }
+static uint32_t gpu_timing_scaled(uint32_t cost) {
+    if (s_gpu_time_scale == 1u) return cost;
+    const uint64_t total = (uint64_t)cost + s_gpu_time_scale_rem;
+    s_gpu_time_scale_rem = (uint32_t)(total % s_gpu_time_scale);
+    return (uint32_t)(total / s_gpu_time_scale);
+}
+
 static void gpu_timing_charge_command(void) {
     const GpuTimingDrawState d = gpu_timing_draw_state();
     const uint32_t n = gp0_words_needed > 0 ? (uint32_t)gp0_words_needed : 1u;
     gpu_timing_command(&s_gpu_timing, gpu_now(), n,
-                       gpu_timing_command_cost(gp0_cmd_buf, n, &d));
+                       gpu_timing_scaled(gpu_timing_command_cost(gp0_cmd_buf, n, &d)));
 }
 
 static void gpu_timing_charge_segment(int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
     gpu_timing_command(&s_gpu_timing, gpu_now(), 1u,
-                       gpu_timing_line_cost(x0, y0, x1, y1));
+                       gpu_timing_scaled(gpu_timing_line_cost(x0, y0, x1, y1)));
 }
 
 static void gpu_reset_state(int clear_vram) {
