@@ -6494,6 +6494,42 @@ static int side_fill_mode(int force_4_3, int lx) {
     return atomic_load(&s_side_fill);
 }
 
+/* ---- Movie fit (gl_renderer_set_movie_fit, psx_mod_set_movie_fit) ----------- */
+static _Atomic int s_movie_fit = GL_MOVIE_FIT_ORIGINAL;
+static int s_movie_top = 0, s_movie_bottom = 0, s_movie_canvas_h = 0;
+
+void gl_renderer_set_movie_fit(int mode) {
+    atomic_store(&s_movie_fit, mode == GL_MOVIE_FIT_FILL ? mode : GL_MOVIE_FIT_ORIGINAL);
+}
+
+void gl_renderer_note_movie_rows(int top, int bottom, int canvas_h) {
+    GL_RT_SYNC("note_movie_rows");
+    s_movie_top = top; s_movie_bottom = bottom; s_movie_canvas_h = canvas_h;
+}
+
+/* Enlarge the 4:3 rect of a letterboxed movie (window coordinates, y up) about
+ * its picture, up to the display-aspect box bx,by,bw,bh. */
+static void movie_fit_rect(int bx, int by, int bw, int bh,
+                           int *x, int *y, int *w, int *h) {
+    const int rows = s_movie_bottom - s_movie_top, canvas = s_movie_canvas_h;
+    if (atomic_load(&s_movie_fit) != GL_MOVIE_FIT_FILL || gl_renderer_has_bezel() ||
+        *w <= 0 || *h <= 0 || rows <= 0 || s_movie_top < 0 || rows > canvas)
+        return;
+    /* Clearly wider than 4:3 only: 1.5:1 or more. */
+    const double aspect = (4.0 * canvas) / (3.0 * rows);
+    if (aspect < 1.5) return;
+    double scale = (double)bw / *w;
+    const double fit_h = (double)bh * canvas / ((double)*h * rows);
+    if (fit_h < scale) scale = fit_h;
+    if (scale <= 1.0) return;
+    const double nw = *w * scale, nh = *h * scale;
+    const double centre = 1.0 - (double)(s_movie_top + s_movie_bottom) / (2.0 * canvas);
+    *x = (int)floor(bx + (bw - nw) / 2.0 + 0.5);
+    *y = (int)floor(by + bh / 2.0 - nh * centre + 0.5);
+    *w = (int)(nw + 0.5);
+    *h = (int)(nh + 0.5);
+}
+
 /* Window column x, as a picture-relative position s = (x - lx) / lw (0 at
  * the picture's left edge, 1 at its right), lies in piece n = floor(s); the
  * picture itself is piece 0. Returns the texture fraction across the picture
@@ -7484,6 +7520,10 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
         uv_x1 = (float)content_w / (float)src_w;
         lw = (lw * content_w) / src_w;
         if (lw < 1) lw = 1;
+    } else if (force_4_3 && s_present_d24 && src_h == s_movie_canvas_h) {
+        int bx, by, bw, bh;
+        letterbox_rect(ww, wh, &bx, &by, &bw, &bh);
+        movie_fit_rect(bx, by, bw, bh, &lx, &ly, &lw, &lh);
     }
     /* This is the low-res source path (24-bit FMV, and the forced-CPU present
      * diagnostic): a 320x192-class image blown up to fill the window, so how it
@@ -7540,6 +7580,18 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
          * Matches present_target_quad / MotK present UV edge-bleed fix. */
         float u0 = 0.5f / (float)src_w, v0 = 0.5f / (float)src_h;
         cuv[0] = u0; cuv[1] = v0; cuv[2] = 1.f - u0; cuv[3] = 1.f - v0;
+    }
+    if (ly < 0 || ly + lh > wh) {
+        /* An enlarged movie's black rows run past the window: draw only the
+         * visible part, so the rect the post-process passes and the hold copy
+         * use stays inside the drawable. The scale set above is unchanged. */
+        const int y0 = ly < 0 ? 0 : ly, y1 = ly + lh > wh ? wh : ly + lh;
+        const float v0 = cuv[1], dv = (cuv[3] - cuv[1]) / (float)lh;
+        cuv[1] = v0 + dv * (float)(ly + lh - y1);
+        cuv[3] = v0 + dv * (float)(ly + lh - y0);
+        ly = y0;
+        lh = y1 - y0;
+        glViewport(lx, ly, lw, lh);
     }
     p_glUniform4f(s_present_uUvRect, cuv[0], cuv[1], cuv[2], cuv[3]);
     const int chroma = s_fmv_chroma && s_present_d24 && !enhanced;

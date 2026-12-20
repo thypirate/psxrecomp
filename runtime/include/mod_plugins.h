@@ -1244,6 +1244,22 @@ enum {
 int psx_mod_set_side_fill(int mode);
 
 /*
+ * Letterboxed movies in a wide view. A 24-bit movie whose picture covers only
+ * part of the 4:3 screen's height (black rows above and below) has bars on all
+ * four sides while a wider display aspect is set. Fill enlarges it, keeping its
+ * shape, until the picture touches the sides (or the top and bottom) of the
+ * view; only black rows can leave the window. Movies close to 4:3 and a 4:3
+ * display are unchanged. OpenGL renderer; off while bezel artwork is set.
+ * Returns 0 for an unknown mode. Call from activation; reset to original at
+ * every mod/session reset.
+ */
+enum {
+    PSX_MOD_MOVIE_FIT_ORIGINAL = 0,
+    PSX_MOD_MOVIE_FIT_FILL = 1
+};
+int psx_mod_set_movie_fit(int mode);
+
+/*
  * Title-owned load window for host load acceleration. The generic detector
  * ignores loads while the drive is in XA mode (a title streaming music over a
  * loading screen never qualifies). A game that knows its own loading screen
