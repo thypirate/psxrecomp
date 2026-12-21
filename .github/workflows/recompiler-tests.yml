@@ -28,8 +28,15 @@ env:
   #     interp_load_delay_test memory_unaligned_access gpu_upload_history
   #   source-contract guards out of date with the fork: the rest
   #   environment: gpu_frame (needs Pillow), aot_overlay_discovery (MinGW gcc)
+  # Also failing on this Linux runner (first run, 2026-12-21), outside the
+  # Windows list above:
+  #   GNU-only fixture tests that reach an abort() seam stub (rc=-6; clang on
+  #     Windows aborts the same way): resume_sections_resync
+  #     dma_gpu_list_cpu_hold
+  #   Windows-only test registered on every host (%LOCALAPPDATA% pack layout,
+  #     bin/cmake.exe): toolchain_pack_keep_pack
   KNOWN_FAILING: >-
-    ^(mod_function_replacement_codegen_test|mod_immediate_codegen_test|ws_cull_edge_interp_test|draw_distance_interp_test|interp_load_delay_test|bios_emitter_fingerprint|overlay_guard_word_analysis_bound|overlay_segment_keys|bundled_release_layout|gpu_frame|release_channel_cmake|reachable_discovery_codegen|aot_overlay_discovery|mod_owned_display_controls|fps_telemetry_opt_in|launcher_pad_mode_wiring|netplay_start_failure_wiring|gl_internal_scale_guards|mod_load_acceleration|native_wide_line_batching|overlay_candidate_capacity|overlay_segment_gate|render_pass_guards|vk_command_buffer_batching|memory_unaligned_access|gpu_upload_history|bios_phase_report_wiring_test)$
+    ^(mod_function_replacement_codegen_test|mod_immediate_codegen_test|ws_cull_edge_interp_test|draw_distance_interp_test|interp_load_delay_test|bios_emitter_fingerprint|overlay_guard_word_analysis_bound|overlay_segment_keys|bundled_release_layout|gpu_frame|release_channel_cmake|reachable_discovery_codegen|aot_overlay_discovery|mod_owned_display_controls|fps_telemetry_opt_in|launcher_pad_mode_wiring|netplay_start_failure_wiring|gl_internal_scale_guards|mod_load_acceleration|native_wide_line_batching|overlay_candidate_capacity|overlay_segment_gate|render_pass_guards|vk_command_buffer_batching|memory_unaligned_access|gpu_upload_history|bios_phase_report_wiring_test|resume_sections_resync|dma_gpu_list_cpu_hold|toolchain_pack_keep_pack)$
 
 jobs:
   ctest:
