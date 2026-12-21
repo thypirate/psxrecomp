@@ -62,6 +62,31 @@ records original hashes, member extents, sizes and relocation counts with
 coverage. This exposes unresolved loader work during initial discovery instead
 of waiting for gameplay to reveal interpreter callbacks.
 
+## Indexed archives
+
+`tools/indexed_mips_relocations.py` reads the same relocation kinds when the
+images and streams are separate named members of one archive: a name index
+(records of a NUL-terminated ASCII name padded to an alignment, a u32 offset
+and a u32 size, ended by one terminator byte) over a data file, with
+`stem.bin` and `stem.rel` beside each other. Each stream is parsed with the
+rules above (aligned, in-image, unique targets; a kind-1 addend; the
+`0xFFFFFFFF` terminator) and must end exactly at the member's end. Unpaired
+images or streams, overlapping index members and duplicate names are
+rejected. The AOT method is `indexed_relocated_members`; like counted
+containers it takes no destination from the archive, and each placement is
+declared separately. `entry_offsets` declares image-relative entries the loader
+calls directly.
+
+It was written for Spider-Man (USA), whose loader reads `name.bin` from
+`CD.WAD` into a heap block, relocates it with `name.rel` using these four kinds
+and calls image+0. The relocated images matched game RAM at the placements
+observed in the port (the owned bytes and captures are not part of this
+repository). Synthetic tests:
+
+```sh
+python -m unittest discover -s tools/tests -p test_indexed_mips_relocations.py
+```
+
 The implementation was compared byte for byte with the owned USA MediEvil II
 relocation routine (`0x80078328`) for 24 modules at two distinct RAM bases:
 48 complete-image comparisons passed. Owned bytes and diagnostic captures are
