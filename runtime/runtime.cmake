@@ -12,6 +12,45 @@ file(TO_CMAKE_PATH "${PSXRECOMP_ROOT}" PSXRECOMP_ROOT)
 # Before anything adds a target (see the module).
 include("${PSXRECOMP_ROOT}/cmake/psx_ccache_seed.cmake")
 
+# Content-addressed compiler cache (ccache). git branch operations (checkout /
+# merge / new branch) rewrite working-tree file mtimes, which makes ninja treat
+# the ~279 MB generated-C objects as stale and recompile them (~15 min) even when
+# their content is byte-identical. ccache keys the object on the PREPROCESSED
+# SOURCE + compiler + flags (content, not mtime), so those recompiles collapse to
+# near-instant cache hits after any branch op. Completely no-op when ccache is not
+# on PATH, so builds still work without it. Set once, before any target is added.
+# Retro cmake-clang-v1 packs ship bin/ccache and prepend that dir to PATH;
+# also HINT RETCOMM_TOOLCHAIN_DIR for wizards that only set the env override.
+# It must stay above the shared cores, libchdr and libwebp below: a target copies
+# the launcher when it is added, so a launcher set after them reached their
+# objects only on a second configure (when the cache entry already existed).
+if(NOT DEFINED CMAKE_C_COMPILER_LAUNCHER)
+    set(_psx_ccache_hints "")
+    if(DEFINED ENV{RETCOMM_TOOLCHAIN_DIR} AND NOT "$ENV{RETCOMM_TOOLCHAIN_DIR}" STREQUAL "")
+        list(APPEND _psx_ccache_hints "$ENV{RETCOMM_TOOLCHAIN_DIR}/bin")
+    endif()
+    # Only a Windows host can run ccache.exe. Under WSL the Windows PATH is
+    # appended to the Linux one, so a WinLibs ccache.exe would otherwise win
+    # and fail to exec a Linux (or osxcross) compiler.
+    if(CMAKE_HOST_WIN32)
+        set(_psx_ccache_names ccache ccache.exe)
+    else()
+        set(_psx_ccache_names ccache)
+    endif()
+    find_program(CCACHE_PROGRAM NAMES ${_psx_ccache_names} HINTS ${_psx_ccache_hints})
+    unset(_psx_ccache_names)
+    unset(_psx_ccache_hints)
+    if(CCACHE_PROGRAM)
+        set(CMAKE_C_COMPILER_LAUNCHER   "${CCACHE_PROGRAM}" CACHE STRING "compiler launcher")
+        set(CMAKE_CXX_COMPILER_LAUNCHER "${CCACHE_PROGRAM}" CACHE STRING "compiler launcher")
+        message(STATUS "psxrecomp: ccache enabled (${CCACHE_PROGRAM}) — mtime-proof rebuilds")
+    else()
+        message(STATUS "psxrecomp: ccache not found; generated-C rebuilds after git "
+                       "branch ops will be slow. Install ccache on PATH (or update "
+                       "cmake-clang-v1) to fix.")
+    endif()
+endif()
+
 include("${PSXRECOMP_ROOT}/cmake/SharedCoreIntegration.cmake")
 
 # The rebuild CLI configures this as `generate` for its instrumented pass and
@@ -65,42 +104,6 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
         "Build type (Release/RelWithDebInfo/Debug)" FORCE)
     message(STATUS "psxrecomp: no CMAKE_BUILD_TYPE set — defaulting to Release "
                    "(optimized). Use -DCMAKE_BUILD_TYPE=RelWithDebInfo/Debug to override.")
-endif()
-
-# Content-addressed compiler cache (ccache). git branch operations (checkout /
-# merge / new branch) rewrite working-tree file mtimes, which makes ninja treat
-# the ~279 MB generated-C objects as stale and recompile them (~15 min) even when
-# their content is byte-identical. ccache keys the object on the PREPROCESSED
-# SOURCE + compiler + flags (content, not mtime), so those recompiles collapse to
-# near-instant cache hits after any branch op. Completely no-op when ccache is not
-# on PATH, so builds still work without it. Set once, before any target is added.
-# Retro cmake-clang-v1 packs ship bin/ccache and prepend that dir to PATH;
-# also HINT RETCOMM_TOOLCHAIN_DIR for wizards that only set the env override.
-if(NOT DEFINED CMAKE_C_COMPILER_LAUNCHER)
-    set(_psx_ccache_hints "")
-    if(DEFINED ENV{RETCOMM_TOOLCHAIN_DIR} AND NOT "$ENV{RETCOMM_TOOLCHAIN_DIR}" STREQUAL "")
-        list(APPEND _psx_ccache_hints "$ENV{RETCOMM_TOOLCHAIN_DIR}/bin")
-    endif()
-    # Only a Windows host can run ccache.exe. Under WSL the Windows PATH is
-    # appended to the Linux one, so a WinLibs ccache.exe would otherwise win
-    # and fail to exec a Linux (or osxcross) compiler.
-    if(CMAKE_HOST_WIN32)
-        set(_psx_ccache_names ccache ccache.exe)
-    else()
-        set(_psx_ccache_names ccache)
-    endif()
-    find_program(CCACHE_PROGRAM NAMES ${_psx_ccache_names} HINTS ${_psx_ccache_hints})
-    unset(_psx_ccache_names)
-    unset(_psx_ccache_hints)
-    if(CCACHE_PROGRAM)
-        set(CMAKE_C_COMPILER_LAUNCHER   "${CCACHE_PROGRAM}" CACHE STRING "compiler launcher")
-        set(CMAKE_CXX_COMPILER_LAUNCHER "${CCACHE_PROGRAM}" CACHE STRING "compiler launcher")
-        message(STATUS "psxrecomp: ccache enabled (${CCACHE_PROGRAM}) — mtime-proof rebuilds")
-    else()
-        message(STATUS "psxrecomp: ccache not found; generated-C rebuilds after git "
-                       "branch ops will be slow. Install ccache on PATH (or update "
-                       "cmake-clang-v1) to fix.")
-    endif()
 endif()
 
 # PSX_DEBUG_TOOLS: development diagnostics and per-block recording.
