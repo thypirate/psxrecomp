@@ -4894,16 +4894,35 @@ static int cmake_extra_count(void) {
     return n;
 }
 
+/* The title's rebuild_cmake_options_file as an absolute path under the
+ * project root; 0 when the title names none. */
+static int cmake_options_file_path(char* out, size_t cap) {
+    if (!g_cfg || !g_cfg->rebuild_cmake_options_file ||
+        !g_cfg->rebuild_cmake_options_file[0])
+        return 0;
+    return join_path(out, cap, g_project_root,
+                     g_cfg->rebuild_cmake_options_file);
+}
+
 #if !defined(_WIN32)
+/* --cmake-options-file (when the title names one), then one --cmake-extra
+ * per title entry: storage[0] holds the file argument. */
 static int append_cmake_extra_args(
     char** argv, char storage[][600]) {
+    char path[1200];
+    int k = 0;
+    if (cmake_options_file_path(path, sizeof(path))) {
+        snprintf(storage[0], 600, "--cmake-options-file=%s", path);
+        argv[k++] = storage[0];
+    }
     int n = cmake_extra_count();
     for (int i = 0; i < n; ++i) {
-        snprintf(storage[i], 600, "--cmake-extra=%s",
+        snprintf(storage[k], 600, "--cmake-extra=%s",
                  g_cfg->rebuild_cmake_extra[i]);
-        argv[i] = storage[i];
+        argv[k] = storage[k];
+        ++k;
     }
-    return n;
+    return k;
 }
 #endif
 
@@ -4918,8 +4937,13 @@ static void bat_write_set(FILE* f, const char* name, const char* value) {
     fprintf(f, "\"\r\n");
 }
 
-/* Appends ` "--cmake-extra=<arg>"` per title entry to the current line. */
+/* Appends ` "--cmake-options-file=%OPTIONS_FILE%"` when the title names an
+ * options file (bat_write_set wrote OPTIONS_FILE), then
+ * ` "--cmake-extra=<arg>"` per title entry, to the current line. */
 static void bat_write_cmake_extra(FILE* f) {
+    char path[1200];
+    if (cmake_options_file_path(path, sizeof(path)))
+        fprintf(f, " \"--cmake-options-file=%%OPTIONS_FILE%%\"");
     int n = cmake_extra_count();
     for (int i = 0; i < n; ++i) {
         fprintf(f, " \"--cmake-extra=");
@@ -4984,6 +5008,11 @@ static int write_windows_deferred_rebuild_helper(int force_pgo,
         bat_write_set(f, "DISC", disc_path);
     if (g_toolchain_bin[0])
         bat_write_set(f, "TC_BIN", g_toolchain_bin);
+    {
+        char options_file[1200];
+        if (cmake_options_file_path(options_file, sizeof(options_file)))
+            bat_write_set(f, "OPTIONS_FILE", options_file);
+    }
     fprintf(f,
             "echo Waiting for %%DISPLAY%% to exit...\r\n"
             ":waitloop\r\n"
@@ -5163,7 +5192,7 @@ static int host_rebuild_game_ex(const char* disc_path, int force_pgo,
         argv[argc++] = "--prune-after";
         argv[argc++] = "build-intermediates";
     }
-    char cmake_extra_storage[PSXRECOMP_HOST_MAX_CMAKE_EXTRA][600];
+    char cmake_extra_storage[PSXRECOMP_HOST_MAX_CMAKE_EXTRA + 1][600];
     argc += append_cmake_extra_args(argv + argc, cmake_extra_storage);
     argv[argc++] = "--json-progress";
     argv[argc] = NULL;

@@ -112,7 +112,9 @@ python psxrecomp/psxrecomp_cli.py rebuild \
   --build-dir build-release --target psx-runtime \
   --exe-basename Bomberman_Party_Edition_Recompiled \
   [--disc path/to/game.cue] [--toolchain-zip path/to/pack.zip] \
-  [--no-toolchain-download] [--no-pgo] [--force-pgo] [--json-progress]
+  [--no-toolchain-download] [--no-pgo] [--force-pgo] [--json-progress] \
+  [--cmake-options-file packaging/kit/cmake_options.txt] \
+  [--cmake-options-platform windows|linux|macos|none] [--cmake-extra=-D…]
 
 python psxrecomp/psxrecomp_cli.py pgo-train \
   --config game.toml --build-dir build-release \
@@ -129,6 +131,29 @@ runs `psxrecomp-game --config game.toml` into `[recompiler] out_dir`.
 
 `rebuild` runs cmake. If `[pgo] enabled = true` (and `--no-pgo` not set), it
 instruments, trains (`scenario` / timed boot), then rebuilds with profiles.
+
+`--cmake-options-file` reads a title's build flavor from a text file, so kit
+scripts, CI and the setup wizard share one copy instead of each repeating
+`--cmake-extra` values:
+
+```text
+# Comment lines and blank lines are ignored.
+-DPSX_EXECUTION_PROFILE=ENHANCED
+-DPSX_SDL_BACKEND=SDL3
+windows: -DPSX_RUNTIME_IPO=ON
+```
+
+One `-DNAME=VALUE` (or `-DNAME:TYPE=VALUE`) per line, no spaces inside it and
+no trailing comment. A `windows:`, `linux:` or `macos:` prefix limits a line to
+that platform: the host's own by default, or the one `--cmake-options-platform`
+names (`none` keeps only the lines without a prefix). Any other line, a missing
+file or a file without a single option stops `rebuild` with exit code 2 and the
+file and line number. A relative path is taken from `--project-root`. The
+file's options go before every `--cmake-extra` value, so the command line
+wins; the option may be repeated, files apply in order. `pgo-train` takes the
+same options. A setup host passes the file to its rebuilds when the title sets
+`PsxrecompCodegenHostConfig.rebuild_cmake_options_file` (relative to the
+project root; the kit must ship the file).
 
 ## Exit codes
 

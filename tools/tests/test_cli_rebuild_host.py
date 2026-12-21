@@ -6,6 +6,7 @@ works on hosts without lutimes (Windows CPython).
 """
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
@@ -112,6 +113,183 @@ class RebuildConfigureFlagsTest(unittest.TestCase):
         self.rebuild(['-DPSX_DEBUG_TOOLS=OFF'], pgo=True)
         self.assertEqual([(p, self.debug_tools(e)) for p, e in self.configures],
                          [('generate', 'ON'), ('use', 'OFF')])
+
+
+class CmakeOptionsFileTest(unittest.TestCase):
+    """rebuild --cmake-options-file: one flavor file for every build path."""
+
+    FLAVOR = (
+        '# The flavor of every player build.\n'
+        '\n'
+        '-DPSX_EXECUTION_PROFILE=ENHANCED\n'
+        '   -DPSX_SDL_BACKEND=SDL3   \r\n'
+        '#windows: -DPSX_COMMENTED=ON\n'
+        'windows: -DPSX_RUNTIME_IPO=ON\n'
+        'linux:-DPSX_LINUX_ONLY:BOOL=ON\n'
+        'macos:   -DPSX_MAC_ONLY=1\n'
+        '-DBUILD_TESTING=OFF\n'
+    )
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / 'game.toml').write_text('[game]\nid = "TEST-00001"\n')
+        self.configures = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, text, name='cmake_options.txt'):
+        path = self.root / 'packaging' / 'kit' / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode('utf-8'))
+        return path
+
+    def read(self, text, platform):
+        return cli.read_cmake_options_file(self.write(text), platform)
+
+    def rebuild(self, *extra_args, pgo=False):
+        args = cli.build_parser().parse_args(
+            ['rebuild', '--config', str(self.root / 'game.toml'),
+             '--project-root', str(self.root), '--build-dir', 'build-x',
+             *(['--force-pgo', '--disc', str(self.root / 'game.toml')] if pgo
+               else ['--no-pgo']),
+             *extra_args])
+        exe = self.root / 'build-x' / 'psx-runtime.exe'
+        progress = mock.Mock()
+
+        def configure(root, build_dir, pgo, extra, progress):
+            self.configures.append((pgo, list(extra)))
+
+        with mock.patch.object(cli, 'activate_embedded_toolchain', return_value=True), \
+             mock.patch.object(cli, '_cmake_configure', side_effect=configure), \
+             mock.patch.object(cli, '_cmake_build'), \
+             mock.patch.object(cli, 'run_pgo_train'), \
+             mock.patch.object(cli, '_resolve_runtime_exe', return_value=(exe, '')), \
+             mock.patch.object(cli, 'stage_overlay_toolchain_for_product'):
+            rc = cli.cmd_rebuild(args, progress)
+        return rc, progress
+
+    def test_comments_blank_lines_and_prefixes(self):
+        common = ['-DPSX_EXECUTION_PROFILE=ENHANCED', '-DPSX_SDL_BACKEND=SDL3']
+        self.assertEqual(self.read(self.FLAVOR, 'windows'),
+                         common + ['-DPSX_RUNTIME_IPO=ON', '-DBUILD_TESTING=OFF'])
+        self.assertEqual(self.read(self.FLAVOR, 'linux'),
+                         common + ['-DPSX_LINUX_ONLY:BOOL=ON', '-DBUILD_TESTING=OFF'])
+        self.assertEqual(self.read(self.FLAVOR, 'macos'),
+                         common + ['-DPSX_MAC_ONLY=1', '-DBUILD_TESTING=OFF'])
+        self.assertEqual(self.read(self.FLAVOR, ''), common + ['-DBUILD_TESTING=OFF'])
+
+    def test_utf8_bom_is_ignored(self):
+        self.assertEqual(self.read('\ufeff-DA=1\n', 'windows'), ['-DA=1'])
+
+    def test_host_platform_names(self):
+        for platform, expected in (('win32', 'windows'), ('darwin', 'macos'),
+                                   ('linux', 'linux'), ('freebsd14', '')):
+            with self.subTest(platform=platform), \
+                 mock.patch.object(cli.sys, 'platform', platform):
+                self.assertEqual(cli.host_cmake_options_platform(), expected)
+
+    def test_malformed_lines_are_errors(self):
+        cases = {
+            'win: -DA=ON\n': "unknown platform prefix 'win'",
+            'Windows: -DA=ON\n': "unknown platform prefix 'Windows'",
+            'windows:\n': 'not a cmake option line',
+            '-DA=ON -DB=ON\n': 'not a cmake option line',
+            '-DA=ON # trailing comment\n': 'not a cmake option line',
+            '-DA=\n': 'not a cmake option line',
+            'DA=ON\n': 'not a cmake option line',
+            '-G Ninja\n': 'not a cmake option line',
+            '--cmake-extra=-DA=ON\n': 'not a cmake option line',
+            '-D1A=ON\n': 'not a cmake option line',
+            '-DA:bool=ON\n': 'not a cmake option line',
+        }
+        for text, message in cases.items():
+            with self.subTest(text=text):
+                with self.assertRaisesRegex(cli.CmakeOptionsFileError, re.escape(message)) as ctx:
+                    self.read('-DOK=1\n' + text, 'windows')
+                self.assertIn(':2:', str(ctx.exception))  # names the line
+
+    def test_missing_or_optionless_file_is_an_error(self):
+        with self.assertRaisesRegex(cli.CmakeOptionsFileError, 'cannot read'):
+            cli.read_cmake_options_file(self.root / 'absent.txt', 'windows')
+        with self.assertRaisesRegex(cli.CmakeOptionsFileError, 'holds no cmake options'):
+            self.read('# only comments\n\n', 'windows')
+        # Options only for another platform: a valid file, nothing applies here.
+        self.assertEqual(self.read('macos: -DA=1\n', 'windows'), [])
+
+    def test_file_options_come_before_cmake_extra(self):
+        self.write('-DPSX_DEBUG_TOOLS=ON\n-DFLAVOR=FILE\nwindows: -DWIN=ON\nlinux: -DLIN=ON\n')
+        rc, _ = self.rebuild('--cmake-extra=-DFLAVOR=CLI',
+                             '--cmake-options-file', 'packaging/kit/cmake_options.txt',
+                             '--cmake-options-platform', 'windows')
+        self.assertEqual(rc, cli.EXIT_OK)
+        (_, extra), = self.configures
+        tail = extra[extra.index('-DPSX_DEBUG_TOOLS=OFF') + 1:]
+        # The file overrides rebuild's shipping default; the command line overrides the file.
+        self.assertEqual(tail, ['-DPSX_DEBUG_TOOLS=ON', '-DFLAVOR=FILE', '-DWIN=ON', '-DFLAVOR=CLI'])
+
+    def test_same_configure_as_the_equivalent_cmake_extra(self):
+        path = self.write(self.FLAVOR)
+        for platform in cli.CMAKE_OPTIONS_PLATFORMS:
+            for pgo in (False, True):
+                with self.subTest(platform=platform, pgo=pgo):
+                    self.configures = []
+                    self.rebuild(f'--cmake-options-file={path}',
+                                 f'--cmake-options-platform={platform}',
+                                 '--cmake-extra=-DPSX_GAME_VERSION=1.2.3', pgo=pgo)
+                    via_file = self.configures
+                    self.configures = []
+                    self.rebuild(*[f'--cmake-extra={o}'
+                                   for o in cli.read_cmake_options_file(path, platform)],
+                                 '--cmake-extra=-DPSX_GAME_VERSION=1.2.3', pgo=pgo)
+                    self.assertEqual(via_file, self.configures)
+
+    def test_default_platform_is_the_host(self):
+        self.write('-DA=1\nwindows: -DW=1\nlinux: -DL=1\nmacos: -DM=1\n')
+        for platform, want in (('windows', '-DW=1'), ('linux', '-DL=1'), ('macos', '-DM=1')):
+            with self.subTest(platform=platform), \
+                 mock.patch.object(cli, 'host_cmake_options_platform', return_value=platform):
+                self.configures = []
+                self.rebuild('--cmake-options-file=packaging/kit/cmake_options.txt')
+                self.assertEqual(self.configures[0][1][-2:], ['-DA=1', want])
+
+    def test_platform_none_keeps_only_unprefixed_lines(self):
+        self.write('-DA=1\nwindows: -DW=1\n')
+        self.rebuild('--cmake-options-file=packaging/kit/cmake_options.txt',
+                     '--cmake-options-platform=none')
+        self.assertEqual(self.configures[0][1][-1], '-DA=1')
+
+    def test_files_apply_in_order(self):
+        first = self.write('-DA=1\n-DB=1\n', 'first.txt')
+        second = self.write('-DB=2\n', 'second.txt')
+        self.rebuild(f'--cmake-options-file={first}', f'--cmake-options-file={second}')
+        self.assertEqual(self.configures[0][1][-3:], ['-DA=1', '-DB=1', '-DB=2'])
+
+    def test_bad_file_stops_before_configure(self):
+        self.write('-DA=1\nnot an option\n')
+        rc, progress = self.rebuild('--cmake-options-file=packaging/kit/cmake_options.txt')
+        self.assertEqual(rc, cli.EXIT_USAGE)
+        self.assertEqual(self.configures, [])
+        message = progress.error.call_args.args[0]
+        self.assertIn('cmake_options.txt:2: not a cmake option line', message)
+        rc, _ = self.rebuild('--cmake-options-file=packaging/kit/missing.txt')
+        self.assertEqual(rc, cli.EXIT_USAGE)
+        self.assertEqual(self.configures, [])
+
+    def test_unknown_platform_choice_is_a_usage_error(self):
+        with self.assertRaises(SystemExit), \
+             mock.patch('sys.stderr'):
+            cli.build_parser().parse_args(
+                ['rebuild', '--build-dir', 'b', '--cmake-options-platform', 'win32'])
+
+    def test_pgo_train_takes_the_file_too(self):
+        path = self.write('-DA=1\n')
+        args = cli.build_parser().parse_args(
+            ['pgo-train', '--build-dir', 'b', f'--cmake-options-file={path}',
+             '--cmake-options-platform=linux'])
+        self.assertEqual(args.cmake_options_file, [str(path)])
+        self.assertEqual(args.cmake_options_platform, 'linux')
 
 
 class EmitterHostToolsTest(unittest.TestCase):
