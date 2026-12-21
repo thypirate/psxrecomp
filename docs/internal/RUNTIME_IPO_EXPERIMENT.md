@@ -21,6 +21,34 @@ CMake provides the target/configuration properties and support probe used here:
 [IPO target property](https://cmake.org/cmake/help/latest/prop_tgt/INTERPROCEDURAL_OPTIMIZATION.html),
 [CheckIPOSupported](https://cmake.org/cmake/help/latest/module/CheckIPOSupported.html).
 
+## ThinLTO link cache
+
+With `PSX_RUNTIME_IPO=ON`, a MinGW Clang build whose C and C++ linker is LLD
+(`CMAKE_<LANG>_COMPILER_LINKER_ID`, CMake 3.29+) also passes
+`--thinlto-cache-dir=<build>/thinlto-cache` and
+`--thinlto-cache-policy=cache_size_bytes=1g:prune_interval=0s` to the runtime
+target's link, in the same configurations as IPO. A relink then reuses the
+backend output of every module whose bitcode and options did not change; a
+first link writes the cache and costs the same work as before. LLD prunes the
+cache on every link (least recently used first, at most 1 GiB, entries unused
+for a week). `-DPSX_THINLTO_CACHE=OFF` turns it off. Other toolchains, Debug,
+and IPO-off builds get exactly the link command they had before.
+
+The cache lives only in the build tree: source kits come from `git archive`,
+prebuilt packages copy named files, and `--prune-after build-intermediates`
+deletes `thinlto-cache/` with the other intermediates. Only llvm-mingw's LLD
+22 was verified; ELF `ld.lld` takes the same flags but is not enabled, and
+ld64 and GNU ld spell the option differently.
+
+Circuit Breakers, Clang 22.1.8, 16 cores, medians of interleaved trials
+(2026-12-21): linking the same objects took 51.6 s without the cache, 53.2 s
+into an empty cache and 1.1 s from a warm one; the outputs differed only in
+the PE and debug-directory timestamps. A one-file logic edit relinked in about
+2 s instead of about 58 s. A shared-header edit (45 translation units) relinked
+in 16-57 s instead of 53-65 s, since every module that imports from the changed
+ones misses. The cache held 55 MB after the first link and 115 MB after a
+dozen different edits. A first build gets no benefit.
+
 ## PGO is a separate variable
 
 The existing `pgo-train` command configures generate/debug-ON, builds, trains,

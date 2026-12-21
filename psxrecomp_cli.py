@@ -115,7 +115,8 @@ def prune_after_rebuild(
     if "build-intermediates" in modes or "all" in modes:
         if build_dir.is_dir():
             for name in ("CMakeFiles", ".ninja_deps", ".ninja_log", "CMakeCache.txt",
-                         "cmake_install.cmake", "build.ninja", "compile_commands.json"):
+                         "cmake_install.cmake", "build.ninja", "compile_commands.json",
+                         "thinlto-cache"):  # cmake/psx_runtime_ipo.cmake
                 p = build_dir / name
                 if p.is_dir():
                     shutil.rmtree(p, ignore_errors=True)

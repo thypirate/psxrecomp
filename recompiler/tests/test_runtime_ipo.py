@@ -50,6 +50,12 @@ get_target_property(release subject INTERPROCEDURAL_OPTIMIZATION_RELEASE)
 get_target_property(debug subject INTERPROCEDURAL_OPTIMIZATION_DEBUG)
 get_target_property(others unrelated INTERPROCEDURAL_OPTIMIZATION_RELEASE)
 file(WRITE "${CMAKE_BINARY_DIR}/properties.txt" "${base}|${release}|${debug}|${others}")
+if(MINGW AND CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+   AND CMAKE_C_COMPILER_LINKER_ID STREQUAL "LLD" AND CMAKE_CXX_COMPILER_LINKER_ID STREQUAL "LLD")
+    file(WRITE "${CMAKE_BINARY_DIR}/lto_cache_toolchain.txt" "yes")
+else()
+    file(WRITE "${CMAKE_BINARY_DIR}/lto_cache_toolchain.txt" "no")
+endif()
 ''', encoding="utf-8")
         def configure(name, *options, ok=True):
             dest = root / name
@@ -63,7 +69,8 @@ file(WRITE "${CMAKE_BINARY_DIR}/properties.txt" "${base}|${release}|${debug}|${o
         assert (parent / "properties.txt").read_text().startswith("TRUE|release-NOTFOUND|")
         _, failure = configure("unsupported", "-DPSX_RUNTIME_IPO=ON", "-DSIMULATE_UNSUPPORTED=ON", ok=False)
         assert "PSX_RUNTIME_IPO=ON was requested" in failure.stderr
-        on, result = configure("on", "-DPSX_RUNTIME_IPO=ON", ok=None)
+        # A space in the build path checks the quoting of the ThinLTO cache directory.
+        on, result = configure("ipo on", "-DPSX_RUNTIME_IPO=ON", ok=None)
         if result.returncode != 0:
             assert "PSX_RUNTIME_IPO=ON was requested" in result.stderr, result.stderr
             print("PASS: default/parent/unsupported guards; SKIP actual IPO link: toolchain reports unsupported")
@@ -73,11 +80,31 @@ file(WRITE "${CMAKE_BINARY_DIR}/properties.txt" "${base}|${release}|${debug}|${o
         # MSVC and GCC/Clang spell IPO flags differently; this test's explicit
         # Ninja/compiler arguments cover either native toolchain.
         assert any(flag in build.stdout for flag in ("-flto", "/GL", "-GL")), build.stdout
-        run([on / ("subject.exe" if os.name == "nt" else "subject")])
+        exe = "subject.exe" if os.name == "nt" else "subject"
+        run([on / exe])
+        cache_flag = "--thinlto-cache-dir="
+        cache_dir = on / "thinlto-cache"
+        cached = (on / "lto_cache_toolchain.txt").read_text() == "yes"
+        assert (cache_flag in build.stdout) == cached, build.stdout
+        assert cache_dir.is_dir() == cached
+        if cached:
+            before = sorted(p.name for p in cache_dir.glob("llvmcache-*"))
+            assert before, list(cache_dir.iterdir())
+            # A relink of unchanged objects is served from the cache: no new entries.
+            (on / exe).unlink()
+            run([args.cmake, "--build", on])
+            assert sorted(p.name for p in cache_dir.glob("llvmcache-*")) == before
+            run([on / exe])
+            off_cache, _ = configure("cache off", "-DPSX_RUNTIME_IPO=ON", "-DPSX_THINLTO_CACHE=OFF")
+            off_build = run([args.cmake, "--build", off_cache, "--verbose"])
+            assert "-flto" in off_build.stdout and cache_flag not in off_build.stdout, off_build.stdout
+            assert not (off_cache / "thinlto-cache").exists()
         debug, _ = configure("debug", "-DPSX_RUNTIME_IPO=ON", "-DCMAKE_BUILD_TYPE=Debug")
         dbg_build = run([args.cmake, "--build", debug, "--verbose"])
         assert not any(flag in dbg_build.stdout for flag in ("-flto", "/GL", "-GL"))
-        print("PASS: default OFF, parent policy, unsupported failure, scoped ON, actual IPO link/run, Debug OFF")
+        assert cache_flag not in dbg_build.stdout and not (debug / "thinlto-cache").exists()
+        print("PASS: default OFF, parent policy, unsupported failure, scoped ON, actual IPO link/run, Debug OFF, "
+              + ("ThinLTO cache hit and opt-out" if cached else "ThinLTO cache not applicable (skipped)"))
 
 if __name__ == "__main__":
     main()
