@@ -167,6 +167,29 @@ without both copies.
 Developers with `gcc` on `PATH` use the gcc tier instead; the bundled tcc matters
 only for end-user release packages (`docs/BUILDING.md`).
 
+A Windows build kit may also carry that same unmodified zip as
+`third_party/tcc-0.9.27-win64-bin.zip` (`tools/ci/vendor_deps.sh psx_tcc_win64`),
+so the player's build stages `overlay_toolchain/tcc/` with no network. The kit
+holds the framework source, so the same notice travels with it at
+`runtime/licenses/TinyCC-LICENSE.txt`, naming the pinned version, archive hash
+and source URL.
+
+## Python (embeddable package) — overlay toolchain interpreter on Windows
+
+[Python](https://www.python.org/) 3.13.1, Copyright (c) 2001-2024 Python Software
+Foundation; All Rights Reserved. Licensed under the **PSF License Agreement for
+Python** (with the BeOpen, CNRI and CWI licenses it includes), which allows
+redistribution provided the PSF license and copyright notice are retained. Not
+vendored in this repository. `tools/release_stage.py` (`stage_toolchain`)
+unpacks the pinned, unmodified python.org embeddable zip
+(`python-3.13.1-embed-amd64.zip`, SHA256 in `TOOLCHAIN_PINS['win']` and
+`third_party/deps.manifest`) into `overlay_toolchain/python/` to run
+`compile_overlays.py` on a player's machine. The zip's own `LICENSE.txt` (the
+full PSF license text and the licenses of the bundled components) is kept
+unchanged: it stays inside the zip when a Windows build kit vendors it as
+`third_party/python-3.13.1-embed-amd64.zip` (`tools/ci/vendor_deps.sh
+psx_python_embed_win64`), and it is staged as `overlay_toolchain/python/LICENSE.txt`.
+
 ## JRickey / gba-recomp — verified-enhancement shadow + screen color science
 
 The verified-enhancement QoL layer (`feat/shadow-enhancements`) reuses two

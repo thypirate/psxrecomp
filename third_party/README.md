@@ -41,6 +41,21 @@ Then configure with `-DPSX_DEPS_OFFLINE=ON` to turn any remaining download
 attempt into a hard error that names the missing archive, instead of a fetch
 that stalls behind a proxy and fails three CMake frames deep.
 
+## Overlay toolchain archives (Windows)
+
+Two rows are not CMake dependencies: `psx_python_embed_win64`
+(`python-3.13.1-embed-amd64.zip`, ~10.8 MB, PSF License) and `psx_tcc_win64`
+(`tcc-0.9.27-win64-bin.zip`, ~0.5 MB, LGPL-2.1). At the end of
+`psxrecomp_cli.py rebuild`, `tools/release_stage.py` (`stage_toolchain`)
+unpacks them into `overlay_toolchain/` beside the game. `get_pinned_archive`
+takes them from the download cache, then from this directory (same SHA256
+check), and only then from the network. A Windows build kit vendors both
+(`vendor_deps.sh psx_python_embed_win64 psx_tcc_win64`), so a player with no
+network still gets the toolchain. Their rows must equal `TOOLCHAIN_PINS['win']`;
+`runtime/tests/test_release_stage_vendored.py` checks that. They are Windows
+only: Linux and macOS stage a python-build-standalone interpreter, not these
+zips. Not committed (`.gitignore`).
+
 ## Adding a dependency
 
 Add the row to `deps.manifest`, run `tools/ci/vendor_deps.sh <name>` to stage
