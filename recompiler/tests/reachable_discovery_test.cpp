@@ -155,6 +155,49 @@ void check_filled_guard_slot_switch() {
     }
 }
 
+void check_scale_in_guard_slot_switch() {
+    // sltiu; beq; sll; lui; addiu; addu: the index scale fills the bounds
+    // BEQ's delay slot and the table constant follows it.
+    const size_t text = 2048;
+    auto f = make_ape_switch();
+    put32(f.image, text + 0x500, 0);
+    put32(f.image, text + 0x504, 0);
+    put32(f.image, text + 0x508, 0x2C620003u); // sltiu v0,v1,3
+    put32(f.image, text + 0x50C, 0x1040001Cu); // beq v0,zero,+0x580
+    put32(f.image, text + 0x510, 0x00031880u); // sll v1,v1,2 (delay slot)
+    put32(f.image, text + 0x514, 0x3C028001u); // lui v0,0x8001
+    put32(f.image, text + 0x518, 0x24420A00u); // addiu v0,v0,0xa00
+    put32(f.image, text + 0x51C, 0x00621821u); // addu v1,v1,v0
+    put32(f.image, text + 0x520, 0x8C620000u); // lw v0,0(v1)
+    auto exe = parse(f.image);
+    PSXRecomp::ExactJumpTable table;
+    CHECK(PSXRecomp::resolve_exact_bounded_jump_table(
+              exe, f.entry, kLoad + 0x600u, f.jr_pc, 2u, table) &&
+          table.table_base == f.table && table.table_count == 3u,
+          "scale in guard slot table resolves exactly");
+    std::set<uint32_t> targets;
+    for (auto target : table.targets) targets.insert(target.second);
+    CHECK(targets == std::set<uint32_t>(f.cases.begin(), f.cases.end()),
+          "scale in guard slot table has exactly the expected case targets");
+    struct Bad { size_t off; uint32_t word; size_t off2; uint32_t word2; };
+    for (const Bad& b : {
+             // lui v1 / addiu v0,v1: the constant overwrites the scaled index
+             Bad{0x514, 0x3C038001u, 0x518, 0x24620A00u},
+             // b +0x514 from before the bound skips the scale
+             Bad{0x500, 0x10000004u, 0x504, 0x00000000u},
+             // sltiu v0,a1,3: the bound checks another register
+             Bad{0x508, 0x2CA20003u, 0x508, 0x2CA20003u}}) {
+        auto bad = f;
+        put32(bad.image, text + b.off, b.word);
+        put32(bad.image, text + b.off2, b.word2);
+        auto bad_exe = parse(bad.image);
+        PSXRecomp::ExactJumpTable rejected;
+        CHECK(!PSXRecomp::resolve_exact_bounded_jump_table(
+                  bad_exe, f.entry, kLoad + 0x600u, f.jr_pc, 2u, rejected),
+              "scale in guard slot rejects a clobber, a skip or a foreign bound");
+    }
+}
+
 void check_scheduled_switch() {
     const size_t text = 2048;
     auto f = make_scheduled_switch();
@@ -432,6 +475,7 @@ int main() {
 
     check_scheduled_switch();
     check_filled_guard_slot_switch();
+    check_scale_in_guard_slot_switch();
     auto image = make_exe_buffer(0x2000);
     const size_t text = 2048;
 

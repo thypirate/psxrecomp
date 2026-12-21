@@ -1221,7 +1221,9 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
     guard's delay slot, then ADDIU completes the base on the in-range path.
     And ``sltiu; beq; D; lui; addiu; sll``: one independent instruction D
     fills the guard's delay slot (not control flow, not a load, writing
-    neither the index nor a base register).
+    neither the index nor a base register).  And ``sltiu; beq; sll; lui;
+    addiu; addu``: the scale fills the guard's delay slot and the table
+    constant follows it (LW must then be followed by one NOP before JR).
     That exact pair may not overwrite the checked index, and direct edges
     may not bypass the bound (including edges from switch cases).
 
@@ -1267,7 +1269,17 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
     addu_inputs = ((addu_word >> 21) & 0x1F,
                    (addu_word >> 16) & 0x1F)
 
+    # Fourth form: the scale is the bounds BEQ's delay slot instead, and the
+    # table constant (lui; addiu) sits between it and the add.
     sll_pc = addu_pc - 4
+    at_scale = _word_at(data, load_addr, sll_pc)
+    if at_scale is None:
+        return set()
+    scale_in_guard_slot = ((at_scale >> 26) & 0x3F) == 0x09
+    if scale_in_guard_slot:
+        if addu_pc < entry + 20:
+            return set()
+        sll_pc = addu_pc - 12
     sll_word = _word_at(data, load_addr, sll_pc)
     if sll_word is None or ((sll_word >> 26) & 0x3F) != 0 \
             or (sll_word & 0x3F) != 0 \
@@ -1285,8 +1297,27 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
     # The bound must guard this exact index on the sole fallthrough into SLL.
     sltiu_pc = sll_pc - 12
     branch_pc = sll_pc - 8
-    scheduled_base = _word_at(data, load_addr, sll_pc - 4) != 0
+    scheduled_base = (not scale_in_guard_slot and
+                      _word_at(data, load_addr, sll_pc - 4) != 0)
     filled_guard_slot = False
+    if scale_in_guard_slot:
+        # SLL runs on both paths; the table constant follows on the in-range
+        # path and may not overwrite the scaled index before the add.
+        if lw_pc != jr_pc - 8:
+            return set()
+        sltiu_pc = sll_pc - 8
+        branch_pc = sll_pc - 4
+        upper = _word_at(data, load_addr, sll_pc + 4)
+        lower = _word_at(data, load_addr, sll_pc + 8)
+        if (upper is None or lower is None or
+                (upper >> 26) != 0x0F or ((upper >> 21) & 31) != 0 or
+                ((upper >> 16) & 31) == 0 or
+                (lower >> 26) != 0x09 or ((lower >> 16) & 31) != table_reg or
+                ((upper >> 16) & 31) != ((lower >> 21) & 31) or
+                ((upper >> 16) & 31) in (scaled_reg, index_reg) or
+                index_reg == table_reg):
+            return set()
+    strict_suffix = scheduled_base or scale_in_guard_slot
     if scheduled_base:
         # R3000 load delay: JR must not consume the immediately preceding LW.
         if lw_pc != jr_pc - 8:
@@ -1335,7 +1366,7 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
     reject_target = _branch_target(branch_pc, branch_word)
     if (not (entry <= reject_target < hard_cap) or
             sll_pc <= reject_target < jr_pc + 8 or
-            (scheduled_base and sltiu_pc < reject_target < jr_pc + 8)):
+            (strict_suffix and sltiu_pc < reject_target < jr_pc + 8)):
         return set()
 
     def nearest_writer(reg: int, before: int):
@@ -1377,6 +1408,9 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
     if scheduled_base and (constant_pc != branch_pc + (8 if filled_guard_slot else 4) or
                            table_def_pc != sll_pc - 4):
         return set()
+    if scale_in_guard_slot and (constant_pc != sll_pc + 4 or
+                                table_def_pc != sll_pc + 8):
+        return set()
 
     # Calls could clobber the proven constant.  Other branches could enter the
     # suffix through an unproved path.  The one exact bounds branch is allowed.
@@ -1401,7 +1435,7 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
         target = _word_at(data, load_addr, table_base + index * 4)
         if (target is None or (target & 3) or
                 not (entry <= target < hard_cap) or
-                (scheduled_base and sltiu_pc < target < jr_pc + 8) or
+                (strict_suffix and sltiu_pc < target < jr_pc + 8) or
                 not (range_lo <= target < range_hi) or
                 not _is_valid_mips_word(_word_at(data, load_addr, target))):
             return set()
@@ -1443,7 +1477,7 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
         elif kind in ('jr', 'jr_ra'):
             case_reachable.add(delay)
 
-    protected_pc = sltiu_pc if scheduled_base else constant_pc
+    protected_pc = sltiu_pc if strict_suffix else constant_pc
     for source in range(entry, hard_cap, 4):
         source_word = _word_at(data, load_addr, source)
         if source_word is None:
@@ -1452,7 +1486,7 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
         if (kind in ('branch', 'j', 'jal') and
                 protected_pc < target <= jr_pc and
                 not (protected_pc <= source <= jr_pc) and
-                (scheduled_base or source not in case_reachable)):
+                (strict_suffix or source not in case_reachable)):
             return set()
     if proof_out is not None:
         proof_out.append({

@@ -1137,9 +1137,21 @@ bool resolve_exact_bounded_jump_table(
 
     // The address add and index scale must be the two instructions immediately
     // before the load. This deliberately excludes raw-window coincidences.
+    // Fourth form: the scale is the bounds BEQ's delay slot instead, and the
+    // table constant (lui; addiu) sits between it and the add.
     uint32_t addu_pc = lw_pc - 4u;
     uint32_t sll_pc = addu_pc - 4u;
     auto addu_word = read(addu_pc);
+    bool scale_in_guard_slot = false;
+    {
+        auto at_scale = read(sll_pc);
+        if (!at_scale.has_value()) return false;
+        if (((*at_scale >> 26) & 0x3Fu) == 0x09u) {
+            if (addu_pc < entry + 20u) return false;
+            sll_pc = addu_pc - 12u;
+            scale_in_guard_slot = true;
+        }
+    }
     auto sll_word = read(sll_pc);
     if (!addu_word.has_value() || !sll_word.has_value()) return false;
     uint32_t addu_op = (*addu_word >> 26) & 0x3Fu;
@@ -1168,16 +1180,38 @@ bool resolve_exact_bounded_jump_table(
     }
 
     // Exact guards: sltiu; beq; nop; sll, or sltiu; beq; lui; addiu; sll, or
-    // sltiu; beq; D; lui; addiu; sll with one independent D in the delay slot.
+    // sltiu; beq; D; lui; addiu; sll with one independent D in the delay slot,
+    // or sltiu; beq; sll; lui; addiu; addu with the scale in the delay slot.
     // The second schedules the table's LUI in the bounds branch's delay slot.
-    // Keep all three forms in parity with the Python capture verifier.
+    // Keep all four forms in parity with the Python capture verifier.
     if (sll_pc < entry + 12u) return false;
     uint32_t guard_pc = sll_pc - 8u;
     uint32_t bound_pc = sll_pc - 12u;
     auto before_scale = read(sll_pc - 4u);
     if (!before_scale.has_value()) return false;
-    bool scheduled_base = *before_scale != 0u;
+    bool scheduled_base = !scale_in_guard_slot && *before_scale != 0u;
     bool filled_guard_slot = false;
+    if (scale_in_guard_slot) {
+        // sll runs on both paths; the table constant follows on the in-range
+        // path and may not overwrite the scaled index before the add.
+        if (lw_pc != jr_pc - 8u) return false;
+        guard_pc = sll_pc - 4u;
+        bound_pc = sll_pc - 8u;
+        auto upper_word = read(sll_pc + 4u);
+        auto lower_word = read(sll_pc + 8u);
+        if (!upper_word.has_value() || !lower_word.has_value()) return false;
+        uint32_t upper_reg = (*upper_word >> 16) & 0x1Fu;
+        if ((*upper_word >> 26) != 0x0Fu ||
+            ((*upper_word >> 21) & 0x1Fu) != 0u || upper_reg == 0u ||
+            (*lower_word >> 26) != 0x09u ||
+            ((*lower_word >> 21) & 0x1Fu) != upper_reg ||
+            ((*lower_word >> 16) & 0x1Fu) != base_reg ||
+            upper_reg == scaled_reg || upper_reg == index_reg ||
+            base_reg == index_reg) {
+            return false;
+        }
+    }
+    const bool strict_suffix = scheduled_base || scale_in_guard_slot;
     if (scheduled_base) {
         // R3000 JR would see the old target register without this load delay.
         if (lw_pc != jr_pc - 8u) return false;
@@ -1244,7 +1278,7 @@ bool resolve_exact_bounded_jump_table(
     if ((guard_target & 3u) != 0u || guard_target < entry ||
         guard_target >= hard_cap ||
         (guard_target >= sll_pc && guard_target < jr_pc + 8u) ||
-        (scheduled_base && guard_target > bound_pc && guard_target < jr_pc + 8u)) {
+        (strict_suffix && guard_target > bound_pc && guard_target < jr_pc + 8u)) {
         return false;
     }
 
@@ -1294,6 +1328,8 @@ bool resolve_exact_bounded_jump_table(
     }
     if (scheduled_base &&
         (lui_pc != guard_pc + (filled_guard_slot ? 8u : 4u) || low_pc != sll_pc - 4u))
+        return false;
+    if (scale_in_guard_slot && (lui_pc != sll_pc + 4u || low_pc != sll_pc + 8u))
         return false;
     if (lui_pc == 0u || (in_delay_slot(lui_pc) && !scheduled_base) ||
         (low_pc != 0u && in_delay_slot(low_pc)) ||
@@ -1347,7 +1383,7 @@ bool resolve_exact_bounded_jump_table(
         uint32_t runtime_target = *target_word;
         uint32_t image_target = mapped(runtime_target);
         if (image_target < entry || image_target >= hard_cap ||
-            (scheduled_base && image_target > bound_pc && image_target < jr_pc + 8u) ||
+            (strict_suffix && image_target > bound_pc && image_target < jr_pc + 8u) ||
             image_target < producer_lo || image_target >= producer_hi ||
             (image_target & 3u) != 0u) {
             return false;
@@ -1411,7 +1447,7 @@ bool resolve_exact_bounded_jump_table(
             break;
         }
     }
-    uint32_t protected_pc = scheduled_base ? bound_pc : lui_pc;
+    uint32_t protected_pc = strict_suffix ? bound_pc : lui_pc;
     for (uint32_t source = entry; source < hard_cap; source += 4u) {
         auto word = read(source);
         if (!word.has_value()) return false;
@@ -1421,7 +1457,7 @@ bool resolve_exact_bounded_jump_table(
                       cf.kind == ExactCfKind::Jal;
         if (direct && cf.target > protected_pc && cf.target <= jr_pc &&
             (source < protected_pc || source > jr_pc) &&
-            (scheduled_base || !case_reachable.count(source))) {
+            (strict_suffix || !case_reachable.count(source))) {
             return false;
         }
     }
