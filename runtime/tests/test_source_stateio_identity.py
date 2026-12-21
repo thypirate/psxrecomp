@@ -11,6 +11,7 @@ def main():
     p.add_argument('--cc', default='gcc')
     a = p.parse_args()
     here = Path(__file__).resolve().parent
+    rmod = here.parents[1] / 'external' / 'shared-cores' / 'recomp-mod-core'
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         for opt in ['-O0', '-O2']:
@@ -20,6 +21,8 @@ def main():
                             str(here / 'test_source_stateio_identity.c'),
                             str(here.parent / 'src' / 'source_stateio_identity.c'),
                             str(here.parent / 'src' / 'psx_sha256.c'),
+                            # psx_sha256 wraps recomp-mod-core's SHA-256 primitive.
+                            '-I' + str(rmod / 'include'), str(rmod / 'src' / 'rmod_sha256.c'),
                             '-o', str(exe)], check=True)
             probe = root / ('probe' + opt + '.bin')
             base = {k: v for k, v in os.environ.items() if not k.startswith('PSX_')}
