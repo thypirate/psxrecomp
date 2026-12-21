@@ -1003,6 +1003,11 @@ if(BUILD_TESTING)
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_ipo.py
                 --cmake ${CMAKE_COMMAND} --cc ${CMAKE_C_COMPILER}
                 --cxx ${CMAKE_CXX_COMPILER} --ninja ${CMAKE_MAKE_PROGRAM})
+        add_test(NAME runtime_ccache_launcher_first_configure
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ccache_launcher.py
+                --cmake ${CMAKE_COMMAND} --cc ${CMAKE_C_COMPILER}
+                --cxx ${CMAKE_CXX_COMPILER} --ninja ${CMAKE_MAKE_PROGRAM})
     endif()
     if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING AND
        CMAKE_C_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
