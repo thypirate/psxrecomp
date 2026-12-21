@@ -1,0 +1,66 @@
+name: Recompiler tests
+
+# Builds the recompiler with its test suite and the CHD media path, then runs
+# CTest. Needs no disc, BIOS or game data: every registered test is
+# self-contained. It exists because disc_identity_test stopped compiling (a
+# missing link to recomp-mod-core::hash) and nothing noticed: no workflow ever
+# built the recompiler tests with CHD on.
+on:
+  push:
+    branches: [feat/input-schedule]
+  pull_request:
+    branches: [feat/input-schedule]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: recompiler-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Tests that already failed on feat/input-schedule (c350b874) when this job
+  # was added, measured with llvm-mingw clang 22 on Windows. They are skipped
+  # by name so that any NEW failure turns the job red. Remove a name once its
+  # test is fixed; never add one to hide a regression.
+  #   fixture link gaps: ws_cull_edge_interp_test draw_distance_interp_test
+  #     interp_load_delay_test memory_unaligned_access gpu_upload_history
+  #   source-contract guards out of date with the fork: the rest
+  #   environment: gpu_frame (needs Pillow), aot_overlay_discovery (MinGW gcc)
+  KNOWN_FAILING: >-
+    ^(mod_function_replacement_codegen_test|mod_immediate_codegen_test|ws_cull_edge_interp_test|draw_distance_interp_test|interp_load_delay_test|bios_emitter_fingerprint|overlay_guard_word_analysis_bound|overlay_segment_keys|bundled_release_layout|gpu_frame|release_channel_cmake|reachable_discovery_codegen|aot_overlay_discovery|mod_owned_display_controls|fps_telemetry_opt_in|launcher_pad_mode_wiring|netplay_start_failure_wiring|gl_internal_scale_guards|mod_load_acceleration|native_wide_line_batching|overlay_candidate_capacity|overlay_segment_gate|render_pass_guards|vk_command_buffer_batching|memory_unaligned_access|gpu_upload_history|bios_phase_report_wiring_test)$
+
+jobs:
+  ctest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      # The recompiler configure pulls in only the shared cores; lib/recomp-net
+      # and lib/retcomm-rbengine are runtime-only.
+      - name: Initialize shared cores
+        run: git submodule update --init --depth 1 --jobs 4 -- external/shared-cores
+      # No CMAKE_BUILD_TYPE on purpose: most tests check with assert(), which a
+      # Release build (NDEBUG) would compile out.
+      - name: Configure
+        run: >-
+          cmake -S recompiler -B build-tests
+          -DBUILD_TESTING=ON -DPSXRECOMP_ENABLE_CHD=ON
+      - name: Build tools
+        run: >-
+          cmake --build build-tests --parallel 4 --target
+          psxrecomp psxrecomp-game psxrecomp-bios psxrecomp-toml
+          psxrecomp-analyze disc_identity_test
+      # Keep going past the known fixture link gaps; a test whose executable
+      # fails to build for any other reason is reported by CTest as Not Run.
+      - name: Build tests
+        run: cmake --build build-tests --parallel 4 -- --keep-going || true
+      - name: Check disc_identity_test is registered
+        run: |
+          ctest --test-dir build-tests -N -R '^disc_identity_test$' | tee ctest-n.txt
+          grep -q 'Total Tests: 1$' ctest-n.txt
+      - name: Run tests
+        run: >-
+          ctest --test-dir build-tests --output-on-failure --parallel 4
+          -E "$KNOWN_FAILING"
