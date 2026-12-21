@@ -1257,7 +1257,8 @@ if(BUILD_TESTING)
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
         # psxrecomp_cli.py rebuild: the pre-build mtime clamp works without
         # lutimes (Windows), --cmake-extra wins over the shipping
-        # PSX_DEBUG_TOOLS=OFF default, and the build runs the configuring cmake.
+        # PSX_DEBUG_TOOLS=OFF default, the build runs the configuring cmake,
+        # and --cmake-options-file parses its format and goes before --cmake-extra.
         add_test(
             NAME cli_rebuild_host
             COMMAND ${Python3_EXECUTABLE}

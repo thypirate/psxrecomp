@@ -2175,6 +2175,115 @@ def run_pgo_train(
         raise RuntimeError("no PGO profiles written — train did not flush")
 
 
+# `rebuild --cmake-options-file`: a title's build flavor as a text file, so every
+# build path (kit scripts, CI, the setup wizard) reads one copy instead of each
+# keeping its own list of --cmake-extra values.
+CMAKE_OPTIONS_PLATFORMS = ("windows", "linux", "macos")
+_CMAKE_OPTIONS_LINE = re.compile(r"(?:([A-Za-z][A-Za-z0-9_]*):\s*)?(.*)")
+_CMAKE_OPTIONS_DEFINE = re.compile(r"-D[A-Za-z_][A-Za-z0-9_]*(?::[A-Z]+)?=\S+")
+
+
+class CmakeOptionsFileError(ValueError):
+    """A --cmake-options-file that is missing or has a malformed line."""
+
+
+def host_cmake_options_platform() -> str:
+    """The platform prefix whose lines apply on this host ("" when none does)."""
+    if sys.platform == "win32":
+        return "windows"
+    if sys.platform == "darwin":
+        return "macos"
+    if sys.platform.startswith("linux"):
+        return "linux"
+    return ""
+
+
+def read_cmake_options_file(path: Path, platform: str) -> list[str]:
+    """The cmake options in `path` that apply on `platform`, in file order.
+
+    Format: one option per line, `-DNAME=VALUE` or `-DNAME:TYPE=VALUE`, no
+    spaces inside an option. Blank lines and lines starting with `#` are
+    ignored. A `windows:`, `linux:` or `macos:` prefix limits a line to that
+    platform; `platform` "" (or "none") keeps only the lines without a prefix.
+    Any other line raises CmakeOptionsFileError, as does a file without a
+    single option line (a truncated or wrong file, not an empty flavor).
+    """
+    try:
+        text = Path(path).read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        raise CmakeOptionsFileError(
+            f"cannot read cmake options file {path}: {exc.strerror or exc}") from exc
+    out: list[str] = []
+    seen_options = False
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        prefix, option = _CMAKE_OPTIONS_LINE.fullmatch(line).groups()
+        if prefix is not None and prefix not in CMAKE_OPTIONS_PLATFORMS:
+            raise CmakeOptionsFileError(
+                f"{path}:{n}: unknown platform prefix {prefix!r} (use "
+                f"{', '.join(p + ':' for p in CMAKE_OPTIONS_PLATFORMS)}): {raw.strip()!r}")
+        if not _CMAKE_OPTIONS_DEFINE.fullmatch(option):
+            raise CmakeOptionsFileError(
+                f"{path}:{n}: not a cmake option line (expected -DNAME=VALUE, "
+                f"no spaces, no trailing comment): {raw.strip()!r}")
+        seen_options = True
+        if prefix is None or prefix == platform:
+            out.append(option)
+    if not seen_options:
+        raise CmakeOptionsFileError(f"{path}: holds no cmake options")
+    return out
+
+
+def resolve_cmake_options_files(
+    args: argparse.Namespace, project_root: Path
+) -> tuple[list[str], list[str]]:
+    """Options from every --cmake-options-file (in order) and a log line each.
+
+    Relative paths are taken from the project root, like --build-dir.
+    """
+    platform = getattr(args, "cmake_options_platform", "") or host_cmake_options_platform()
+    if platform == "none":
+        platform = ""
+    options: list[str] = []
+    notes: list[str] = []
+    for raw in getattr(args, "cmake_options_file", None) or []:
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            path = project_root / path
+        found = read_cmake_options_file(path, platform)
+        options += found
+        notes.append(
+            f"cmake options from {path} ({platform or 'no platform'} lines): "
+            + (" ".join(found) or "none"))
+    return options, notes
+
+
+def add_cmake_options_file_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--cmake-options-file",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help=(
+            "text file of cmake options, one per line (# comments; windows:, "
+            "linux:, macos: prefixes limit a line to that platform). Passed "
+            "before every --cmake-extra, so the command line wins. Repeatable; "
+            "a relative PATH is taken from the project root"
+        ),
+    )
+    p.add_argument(
+        "--cmake-options-platform",
+        choices=(*CMAKE_OPTIONS_PLATFORMS, "none"),
+        default="",
+        help=(
+            "which prefixed lines of --cmake-options-file apply (default: this "
+            "host's platform; none: only lines without a prefix)"
+        ),
+    )
+
+
 def cmd_rebuild(args: argparse.Namespace, progress: ProgressReporter) -> int:
     config = Path(args.config).expanduser().resolve()
     if not config.is_file():
@@ -2192,6 +2301,11 @@ def cmd_rebuild(args: argparse.Namespace, progress: ProgressReporter) -> int:
         build_dir = build_dir.resolve()
     target = args.target or "psx-runtime"
     exe_basename = args.exe_basename or "psx-runtime"
+    try:
+        file_extra, file_notes = resolve_cmake_options_files(args, project_root)
+    except CmakeOptionsFileError as exc:
+        progress.error(str(exc), code=EXIT_USAGE)
+        return EXIT_USAGE
 
     secs = load_sections(config)
     pgo = secs.get("pgo") or {}
@@ -2252,15 +2366,18 @@ def cmd_rebuild(args: argparse.Namespace, progress: ProgressReporter) -> int:
     # The legacy BPE_ alias in runtime.cmake only maps ON, so clear the
     # canonical name too; REQUIRE_GAME_C turns a marker-name skew into a
     # loud configure failure instead of a silently rebuilt setup host that
-    # reopens the wizard forever. --cmake-extra comes last so a deliberate
-    # override (e.g. -DPSXRECOMP_REQUIRE_GAME_C=OFF) still wins.
+    # reopens the wizard forever. --cmake-options-file options, then
+    # --cmake-extra, come last so a deliberate override (e.g.
+    # -DPSXRECOMP_REQUIRE_GAME_C=OFF) still wins, the command line last of all.
     cmake_extra = [
         "-DBPE_FORCE_SETUP_HOST=OFF",
         "-DPSXRECOMP_FORCE_SETUP_HOST=OFF",
         "-DPSXRECOMP_ALLOW_NO_BIOS=OFF",
         "-DPSXRECOMP_REQUIRE_GAME_C=ON",
     ]
-    user_extra = list(args.cmake_extra or [])
+    user_extra = file_extra + list(args.cmake_extra or [])
+    for note in file_notes:
+        progress.log(note)
 
     clamped = clamp_future_mtimes(project_root, skip=build_dir)
     if clamped:
@@ -2794,6 +2911,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="do not fetch cmake-clang-v1 when no local pack is found",
     )
     r.add_argument("--cmake-extra", action="append", default=[])
+    add_cmake_options_file_args(r)
     r.set_defaults(handler=cmd_rebuild)
 
     e = sub.add_parser(
@@ -2899,6 +3017,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pgo-hide-video", action="store_true")
     p.add_argument("--pgo-video", action="store_true")
     p.add_argument("--cmake-extra", action="append", default=[])
+    add_cmake_options_file_args(p)
     p.add_argument("--no-pgo", action="store_false", default=False)
     p.add_argument("--force-pgo", action="store_true", default=True)
     p.set_defaults(handler=cmd_pgo_train)

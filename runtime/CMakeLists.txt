@@ -3462,6 +3462,14 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         set_tests_properties(codegen_host_handover_launcher_test PROPERTIES
                  SKIP_RETURN_CODE 77
                  ENVIRONMENT "RECOMP_UI_ROOT=${RECOMP_UI_ROOT}")
+        # The setup host passes the title's rebuild_cmake_options_file to the
+        # rebuild (Windows: through the deferred helper, which it also runs).
+        add_test(NAME codegen_host_cmake_options_file_test
+                 COMMAND ${Python3_EXECUTABLE} -B
+                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_codegen_host_cmake_options_file.py)
+        set_tests_properties(codegen_host_cmake_options_file_test PROPERTIES
+                 SKIP_RETURN_CODE 77
+                 ENVIRONMENT "RECOMP_UI_ROOT=${RECOMP_UI_ROOT}")
         add_test(NAME compile_overlays_publish_marker_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compile_overlays_publish_marker.py)
         add_test(NAME compile_overlays_captures_retry_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compile_overlays_captures_retry.py)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

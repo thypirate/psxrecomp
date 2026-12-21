@@ -43,6 +43,13 @@ typedef struct PsxrecompCodegenHostConfig {
      * "-DMY_FLAVOR=ON") that every rebuild passes as --cmake-extra, so the
      * product the wizard builds has the title's shipped flavor. NULL → none. */
     const char* const* rebuild_cmake_extra;
+
+    /* Optional options file relative to the project root (e.g.
+     * "packaging/kit/cmake_options.txt") that every rebuild passes as
+     * --cmake-options-file, so the wizard reads the same flavor file as the
+     * kit scripts (see `psxrecomp_cli.py rebuild --help`). Its options go
+     * before rebuild_cmake_extra's. NULL → none. */
+    const char* rebuild_cmake_options_file;
 } PsxrecompCodegenHostConfig;
 
 void psxrecomp_codegen_host_apply(RecompLauncherCGameInfo* gi,
