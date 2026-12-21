@@ -28,6 +28,7 @@ from indexed_lzss_pack import members as extract_pack_members
 from sector_lz_files import unpack as unpack_sector_lz
 from mips_tagged_relocations import parse as parse_tagged_relocations, relocate as relocate_tagged_image
 from counted_mips_relocations import parse as parse_counted_relocations, relocate as relocate_counted_image
+import indexed_mips_relocations
 from mod_package_images import ModPackageView
 import prepared_files
 
@@ -421,6 +422,8 @@ def spec_sources(disc, spec):
     method = spec['method']
     if method == 'counted_relocated_members':
         return counted_relocated_sources(disc, spec)
+    if method == 'indexed_relocated_members':
+        return indexed_relocated_sources(disc, spec)
     if method == 'fixed_address_extents':
         return extent_sources(disc, spec)
     if method == 'aligned_lzss_banks':
@@ -602,6 +605,51 @@ def counted_relocated_sources(disc, spec):
     return sources
 
 
+def indexed_relocated_sources(disc, spec):
+    """Named image members of an indexed archive, each relocated by its own
+    named stream member, at declared heap placements.
+
+    Like counted containers, the archive names no destination: every placement
+    is established separately from the loader, and a new placement remains
+    interpreted until a guarded variant is added."""
+    index_file, data_file = spec['index_file'].upper(), spec['data_file'].upper()
+    index, data = disc.read(index_file), disc.read(data_file)
+    for file, body, key in ((index_file, index, 'index_sha256'), (data_file, data, 'data_sha256')):
+        require(hashlib.sha256(body).hexdigest() == spec[key], f'Indexed archive changed: {file}')
+    entries = indexed_mips_relocations.parse_index(index, len(data),
+        name_alignment=number(spec.get('name_alignment', 4)),
+        terminator=number(spec['index_terminator']))
+    found = indexed_mips_relocations.members(entries, data, image_suffix=spec['image_suffix'],
+        relocation_suffix=spec['relocation_suffix'])
+    configured = {item['name'].lower(): item for item in spec['members']}
+    excluded = {item['name'].lower(): item for item in spec.get('excluded_members', [])}
+    require(len(configured) == len(spec['members']) and
+            len(excluded) == len(spec.get('excluded_members', [])),
+            'Duplicate indexed member inventory')
+    require(not configured.keys() & excluded.keys() and
+            configured.keys() | excluded.keys() == set(found),
+            'Indexed member inventory has missing or conflicting classifications')
+    require(all(item.get('reason', '').strip() for item in excluded.values()),
+            'Excluded indexed member needs a reason')
+    sources = []
+    for stem, member in sorted(found.items()):
+        item = configured.get(stem)
+        if item is None:
+            continue
+        require(len(member.image) == number(item['image_size']) and
+                len(member.relocations) == number(item['relocation_count']),
+                f'Indexed member inventory changed: {data_file} {stem}')
+        require(item.get('placements'), 'Indexed member needs an established placement')
+        bases = [number(p['load_addr']) for p in item['placements']]
+        require(len(bases) == len(set(bases)), 'Duplicate indexed member placement')
+        for placement, base in zip(item['placements'], bases):
+            body = relocate_counted_image(member, base)
+            sources.append(dict(name=f"{data_file}:{stem.upper()}@{base:08X}",
+                base=base, body=body, spec={**spec, **item, **placement, 'allow_missing': True},
+                source_file=data_file, source_offset=member.image_offset, aliases=[]))
+    return sources
+
+
 def match_sources(record, sources):
     require(not record.get('executed_pcs'), 'Runtime observations cannot be AOT inputs')
     data = base64.b64decode(record['bytes_b64'], validate=True)
@@ -628,6 +676,11 @@ def declared_entries(source, disc):
         offset = number(item.get('file_offset', 0)) + number(item['address']) - number(item.get('base', 0))
         entries.add(struct.unpack_from('<I', view.read(item['file']), offset)[0])
     entries.update(number(x) for x in spec.get('entries', []))
+    # Image-relative entries the loader calls directly (for example image+0).
+    for value in spec.get('entry_offsets', []):
+        offset = number(value)
+        require(offset % 4 == 0 and 0 <= offset < len(body), 'Entry offset outside image')
+        entries.add(base + offset)
     # Offsets designate loader-established callback fields in this image.
     # Read after relocation so one declaration works at several heap bases.
     for value in spec.get('entry_pointer_offsets', []):
@@ -764,7 +817,7 @@ def prepare(profile, disc, records, output, views=None, resident=None):
             if (lo, hi) == (source['base'], source['base'] + len(source['body'])):
                 singles[source['name']] = record
     for source in sources:
-        if source['spec']['method'] in ('fixed_address_files', 'fixed_address_extents', 'packed_sector_members', 'sector_extent_members', 'aligned_lzss_banks', 'indexed_lzss_members', 'sector_lz_files', 'tagged_relocated_files', 'counted_relocated_members') and source['name'] not in singles:
+        if source['spec']['method'] in ('fixed_address_files', 'fixed_address_extents', 'packed_sector_members', 'sector_extent_members', 'aligned_lzss_banks', 'indexed_lzss_members', 'sector_lz_files', 'tagged_relocated_files', 'counted_relocated_members', 'indexed_relocated_members') and source['name'] not in singles:
             record = make_fixed_record(source, disc, sources, bool(profile.get('cross_image_call_roots')))
             singles[source['name']] = record
             records.append(record)

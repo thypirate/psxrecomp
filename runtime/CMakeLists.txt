@@ -794,6 +794,8 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         set_tests_properties(wtrace_dump_test PROPERTIES SKIP_RETURN_CODE 77)
         add_test(NAME counted_mips_relocations_test COMMAND "${Python3_EXECUTABLE}"
             "${PSXRECOMP_ROOT}/tools/tests/test_counted_mips_relocations.py")
+        add_test(NAME indexed_mips_relocations_test COMMAND "${Python3_EXECUTABLE}"
+            "${PSXRECOMP_ROOT}/tools/tests/test_indexed_mips_relocations.py")
         add_test(NAME interp_mod_entry_guards_test COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_interp_mod_entry_guards.py")
         add_test(NAME interp_mod_immediate_guards_test COMMAND "${Python3_EXECUTABLE}"
