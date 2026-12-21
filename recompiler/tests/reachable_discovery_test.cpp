@@ -117,6 +117,44 @@ ApeSwitchFixture make_scheduled_switch() {
     return f;
 }
 
+void check_filled_guard_slot_switch() {
+    // sltiu; beq; D; lui; addiu; sll: one independent instruction fills the
+    // bounds BEQ's delay slot before the table constant.
+    const size_t text = 2048;
+    auto f = make_ape_switch();
+    put32(f.image, text + 0x500, 0);
+    put32(f.image, text + 0x504, 0x2C620003u); // sltiu v0,v1,3
+    put32(f.image, text + 0x508, 0x1040001Du); // beq v0,zero,+0x580
+    put32(f.image, text + 0x50C, 0x00A0B021u); // addu s6,a1,zero (delay slot)
+    put32(f.image, text + 0x510, 0x3C028001u); // lui v0,0x8001
+    put32(f.image, text + 0x514, 0x24420A00u); // addiu v0,v0,0xa00
+    put32(f.image, text + 0x518, 0x00031880u); // sll v1,v1,2
+    put32(f.image, text + 0x51C, 0x00621821u); // addu v1,v1,v0
+    put32(f.image, text + 0x520, 0x8C620000u); // lw v0,0(v1)
+    auto exe = parse(f.image);
+    PSXRecomp::ExactJumpTable table;
+    CHECK(PSXRecomp::resolve_exact_bounded_jump_table(
+              exe, f.entry, kLoad + 0x600u, f.jr_pc, 2u, table) &&
+          table.table_base == f.table && table.table_count == 3u,
+          "filled guard slot table resolves exactly");
+    std::set<uint32_t> targets;
+    for (auto target : table.targets) targets.insert(target.second);
+    CHECK(targets == std::set<uint32_t>(f.cases.begin(), f.cases.end()),
+          "filled guard slot table has exactly the expected case targets");
+    for (uint32_t slot : {0x00A01821u,    // addu v1,a1,zero: writes the index
+                          0x00A01021u,    // addu v0,a1,zero: writes the base
+                          0x8CA60000u,    // lw a2,0(a1): a load
+                          0x10000002u}) { // b: control flow
+        auto bad = f;
+        put32(bad.image, text + 0x50C, slot);
+        auto bad_exe = parse(bad.image);
+        PSXRecomp::ExactJumpTable rejected;
+        CHECK(!PSXRecomp::resolve_exact_bounded_jump_table(
+                  bad_exe, f.entry, kLoad + 0x600u, f.jr_pc, 2u, rejected),
+              "filled guard slot rejects a dependent or control instruction");
+    }
+}
+
 void check_scheduled_switch() {
     const size_t text = 2048;
     auto f = make_scheduled_switch();
@@ -393,6 +431,7 @@ int main() {
     }
 
     check_scheduled_switch();
+    check_filled_guard_slot_switch();
     auto image = make_exe_buffer(0x2000);
     const size_t text = 2048;
 
