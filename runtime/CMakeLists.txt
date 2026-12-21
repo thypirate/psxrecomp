@@ -3585,6 +3585,12 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         add_test(NAME release_stage_cache_test
                  COMMAND ${Python3_EXECUTABLE}
                          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_release_stage_cache.py)
+        # The overlay toolchain archives come from third_party/ (a Windows
+        # kit vendors them) before the network, and the deps.manifest rows
+        # match TOOLCHAIN_PINS. Hermetic: synthetic archives, no network.
+        add_test(NAME release_stage_vendored_test
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_release_stage_vendored.py)
         find_program(PSX_PACKAGE_TEST_BASH NAMES bash
             HINTS "C:/Program Files/Git/bin")
         add_test(NAME package_execution_stage_test

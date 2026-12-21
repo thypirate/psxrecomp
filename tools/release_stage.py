@@ -521,6 +521,15 @@ def host_platform_tag():
     return 'linux'
 
 
+# Vendored copies of the pinned toolchain archives. tools/ci/vendor_deps.sh
+# stages them here from third_party/deps.manifest (rows psx_python_embed_win64
+# and psx_tcc_win64), and a Windows build kit ships them, so a player's build
+# stages overlay_toolchain/ with no network. Without them an offline kit build
+# printed "overlay toolchain staging failed" and every overlay outside the
+# shipped cache ran interpreted.
+VENDORED_DIR = os.path.join(os.path.dirname(_TOOLS_DIR), 'third_party')
+
+
 def get_pinned_archive(url, sha256, destination, retries=4, log=print):
     """Fetch `url` to `destination`, verifying SHA256 on EVERY use.
 
@@ -528,6 +537,10 @@ def get_pinned_archive(url, sha256, destination, retries=4, log=print):
     the download cache was first filled, forever. python.org and savannah both
     502 periodically, so transient failures retry with backoff rather than
     losing a whole release build.
+
+    Order: the download cache (`destination`), then a vendored copy of the same
+    name in VENDORED_DIR, then `url`. A vendored copy is hashed like a
+    download; one with the wrong SHA256 is ignored, never used.
     """
     name = os.path.basename(destination)
     want = sha256.lower()
@@ -548,6 +561,19 @@ def get_pinned_archive(url, sha256, destination, retries=4, log=print):
         os.remove(destination)
 
     tmp = destination + '.tmp'
+    vendored = os.path.join(VENDORED_DIR, name)
+    if os.path.isfile(vendored):
+        have = digest(vendored)
+        if have == want:
+            _mkdirs(os.path.dirname(os.path.abspath(destination)))
+            shutil.copyfile(vendored, tmp)
+            os.replace(tmp, destination)
+            log('release_stage: %s from the vendored copy in %s (no download)'
+                % (name, VENDORED_DIR))
+            return destination
+        log('release_stage: vendored %s has SHA256 %s (expected %s); ignoring '
+            'it and downloading' % (vendored, have, want))
+
     for attempt in range(1, retries + 1):
         try:
             if os.path.exists(tmp):
@@ -566,8 +592,8 @@ def get_pinned_archive(url, sha256, destination, retries=4, log=print):
         except Exception as e:                                  # noqa: BLE001
             if attempt == retries:
                 _die('failed to fetch %s after %d attempts: %s. Place a '
-                     'verified copy at %s and re-run.'
-                     % (name, retries, e, destination))
+                     'verified copy at %s (or in %s) and re-run.'
+                     % (name, retries, e, destination, VENDORED_DIR))
             delay = min(30, 2 ** attempt)
             log('release_stage: %s fetch attempt %d failed (%s); retrying in %ds'
                 % (name, attempt, e, delay))

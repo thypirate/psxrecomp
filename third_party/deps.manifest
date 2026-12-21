@@ -6,7 +6,8 @@
 # URL/hash the build would otherwise download.
 #
 # Columns, whitespace-separated:
-#   name    FetchContent name used in the CMake files
+#   name    FetchContent name used in the CMake files, or (psx_*_win64) an
+#           overlay-toolchain archive tools/release_stage.py stages on Windows
 #   file    archive name under third_party/ (vendored form)
 #   sha256  digest of that archive; also the URL_HASH of the upstream pin
 #   url     upstream download location
@@ -19,6 +20,13 @@
 # cmake-clang-v1 toolchain pack first; run tools/ci/vendor_deps.sh to stage
 # them here as well for a fully air-gapped tree.
 #
+# psx_python_embed_win64 and psx_tcc_win64 are not CMake dependencies: they are
+# the Windows overlay-toolchain archives (python.org's embeddable zip and the
+# TinyCC win64 binary zip) that tools/release_stage.py stages beside a built
+# game. Their file/sha256/url must equal TOOLCHAIN_PINS['win'] in that script
+# (runtime/tests/test_release_stage_vendored.py checks it). A Windows build kit
+# vendors them so the player's build stages the toolchain with no network.
+#
 # name          file                                                     sha256                                                            url
 psx_libchdr     libchdr-6cde5348eb118da3baf94f75a69577a005a484fd.tar.gz   a222b1f1c842f988c2aad51e5f56ba94a423ed87ccab71f1abdb757caa7444f5  https://github.com/rtissera/libchdr/archive/6cde5348eb118da3baf94f75a69577a005a484fd.tar.gz
 SDL3            SDL3-3.4.10.tar.gz                                       12b34280415ec8418c864408b93d008a20a6530687ee613d60bfbd20411f2785  https://github.com/libsdl-org/SDL/releases/download/release-3.4.10/SDL3-3.4.10.tar.gz
@@ -26,3 +34,5 @@ psx_zlib        zlib-1.3.1.tar.gz                                        9a93b2b
 libjuice        libjuice-v1.7.2.tar.gz                                   75159867c4a5a689a6559e11aa0d30c9eba12ce73a4ae3d898b521467e1f635d  https://github.com/paullouisageneau/libjuice/archive/refs/tags/v1.7.2.tar.gz
 psx_openxr_sdk OpenXR-SDK-b76b80adaf65ac3ad6cc1ce61974fb29a5d02352.tar.gz fb8962fe83ca8a5987ebb3d717aa297ea355540449fa230b25307824eab800f4  https://github.com/KhronosGroup/OpenXR-SDK/archive/b76b80adaf65ac3ad6cc1ce61974fb29a5d02352.tar.gz
 psx_libwebp     libwebp-4fa21912338357f89e4fd51cf2368325b59e9bd9.tar.gz  923f3382a47a2af185c3240c954cf004428b237bd7317413a95146d01eb4b94b  https://codeload.github.com/webmproject/libwebp/tar.gz/4fa21912338357f89e4fd51cf2368325b59e9bd9
+psx_python_embed_win64 python-3.13.1-embed-amd64.zip                    7b7923ff0183a8b8fca90f6047184b419b108cb437f75fc1c002f9d2f8bcec16  https://www.python.org/ftp/python/3.13.1/python-3.13.1-embed-amd64.zip
+psx_tcc_win64   tcc-0.9.27-win64-bin.zip                                 34a721949a2583fdff725312da092fa0f5f1f284b702e6f811c6954714faabb2  https://download.savannah.gnu.org/releases/tinycc/tcc-0.9.27-win64-bin.zip
