@@ -235,6 +235,44 @@ def check_bounded_jump_table_discovery():
         LOAD + 0x60, 2, (LOAD, LOAD + 0x180)) == set()
 
 
+def check_filled_guard_slot_jump_table_discovery():
+    # Third form: one independent instruction fills the bounds BEQ's delay
+    # slot, then lui; addiu build the table base. Synthetic bytes only.
+    data = bytearray(0x1000)
+    for offset, word in (
+        (0x504, 0x2C620003),  # sltiu v0,v1,3
+        (0x508, 0x1040001D),  # beq v0,zero,+0x580
+        (0x50C, 0x00A0B021),  # addu s6,a1,zero (guard delay slot)
+        (0x510, 0x3C028001),  # lui v0,0x8001
+        (0x514, 0x24420A00),  # addiu v0,v0,0xa00
+        (0x518, 0x00031880),  # sll v1,v1,2
+        (0x51C, 0x00621821),  # addu v1,v1,v0
+        (0x520, 0x8C640000),  # lw a0,0(v1)
+        (0x528, 0x00800008),  # jr a0
+        (0x580, 0x03E00008),
+    ):
+        put(data, offset, word)
+    cases = {LOAD + off for off in (0x540, 0x550, 0x560)}
+    for i, target in enumerate(sorted(cases)):
+        put(data, 0xA00 + i * 4, target)
+        put(data, target - LOAD, 0x24020001 + i)
+        put(data, target - LOAD + 4, 0x03E00008)
+
+    def resolve(image):
+        return MOD._find_jump_table_targets(
+            image, LOAD, len(image), LOAD + 0x500, LOAD + 0x600,
+            LOAD + 0x528, 4, None)
+
+    assert resolve(data) == cases
+    for slot in (0x00A01821,   # addu v1,a1,zero: writes the index
+                 0x00A01021,   # addu v0,a1,zero: writes the base
+                 0x8CA60000,   # lw a2,0(a1): a load
+                 0x10000002):  # b: control flow
+        bad = bytearray(data)
+        put(bad, 0x50C, slot)
+        assert resolve(bad) == set(), hex(slot)
+
+
 def check_scheduled_jump_table_discovery():
     # Independent synthetic function: a checked input in v1, the table base
     # in v0, and three cases returning distinct values. No captured game bytes.
@@ -3932,6 +3970,7 @@ def main():
     check_composite_call_boundaries()
     check_bounded_jump_table_discovery()
     check_scheduled_jump_table_discovery()
+    check_filled_guard_slot_jump_table_discovery()
     check_static_discovery_provenance()
     check_static_dispatch_provenance()
     check_owned_direct_call_is_interior()

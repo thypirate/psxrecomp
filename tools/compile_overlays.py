@@ -1219,6 +1219,9 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
 
     Also accept ``sltiu; beq; lui; addiu; sll``: the LUI executes in the
     guard's delay slot, then ADDIU completes the base on the in-range path.
+    And ``sltiu; beq; D; lui; addiu; sll``: one independent instruction D
+    fills the guard's delay slot (not control flow, not a load, writing
+    neither the index nor a base register).
     That exact pair may not overwrite the checked index, and direct edges
     may not bypass the bound (including edges from switch cases).
 
@@ -1283,6 +1286,7 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
     sltiu_pc = sll_pc - 12
     branch_pc = sll_pc - 8
     scheduled_base = _word_at(data, load_addr, sll_pc - 4) != 0
+    filled_guard_slot = False
     if scheduled_base:
         # R3000 load delay: JR must not consume the immediately preceding LW.
         if lw_pc != jr_pc - 8:
@@ -1298,6 +1302,18 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
                 ((upper >> 16) & 31) != ((lower >> 21) & 31) or
                 index_reg in (table_reg, (upper >> 16) & 31)):
             return set()
+        slot = _word_at(data, load_addr, branch_pc)
+        if slot is None:
+            return set()
+        if ((slot >> 26) & 0x3F) != 0x04:
+            slot_op = (slot >> 26) & 0x3F
+            if (_is_control_flow(slot) or 0x20 <= slot_op <= 0x26 or slot_op == 0x32 or
+                    any(_instruction_writes_gpr(slot, r)
+                        for r in (index_reg, table_reg, (upper >> 16) & 31))):
+                return set()
+            sltiu_pc -= 4
+            branch_pc -= 4
+            filled_guard_slot = True
     if sltiu_pc < entry or (sltiu_pc >= entry + 4 and
             _is_control_flow(_word_at(data, load_addr, sltiu_pc - 4))):
         return set()
@@ -1358,7 +1374,7 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
     else:
         return set()
 
-    if scheduled_base and (constant_pc != branch_pc + 4 or
+    if scheduled_base and (constant_pc != branch_pc + (8 if filled_guard_slot else 4) or
                            table_def_pc != sll_pc - 4):
         return set()
 
