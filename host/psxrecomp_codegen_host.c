@@ -80,6 +80,47 @@ static const char* g_tc_check_step = "";
 /* Set when host_persist_setup receives an explicit bios_path (including ""
  * for OpenBIOS). Distinguishes intentional OpenBIOS clear from "unset". */
 static int g_wizard_bios_explicit;
+/* --prepare (host_prepare_cli_or_return): rebuild in this process instead of
+ * through the Windows deferred helper, and start every child without a
+ * console window. The wizard leaves both off. */
+static int g_rebuild_inline;
+static int g_hide_child_windows;
+
+#if defined(_WIN32)
+/* system() with g_hide_child_windows: the same `cmd.exe /c <cmd>`, started
+ * without a console window. A GUI-subsystem setup exe has no console, so each
+ * system() would otherwise open one, visibly, for the length of the command:
+ * the toolchain download and unpack run several. Exit code as system() gives. */
+static int host_system(const char* cmd) {
+    char comspec[MAX_PATH], line[8192];
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    DWORD code = 1;
+    DWORD n;
+    if (!g_hide_child_windows || !cmd)
+        return system(cmd);
+    n = GetEnvironmentVariableA("ComSpec", comspec, (DWORD)sizeof(comspec));
+    if (n == 0 || n >= (DWORD)sizeof(comspec))
+        snprintf(comspec, sizeof(comspec), "cmd.exe");
+    /* /s /c "<cmd>": cmd strips the outer quotes and runs the rest as it is,
+     * which is what system() hands it. */
+    if ((size_t)snprintf(line, sizeof(line), "\"%s\" /d /s /c \"%s\"", comspec,
+                         cmd) >= sizeof(line))
+        return -1;
+    memset(&si, 0, sizeof(si));
+    memset(&pi, 0, sizeof(pi));
+    si.cb = sizeof(si);
+    if (!CreateProcessA(NULL, line, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL,
+                        NULL, &si, &pi))
+        return -1;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return (int)code;
+}
+#define system(cmd) host_system(cmd)
+#endif
 
 static const char* cfg_or(const char* v, const char* d) {
     return (v && v[0]) ? v : d;
@@ -2249,9 +2290,17 @@ static int run_cli_win(const char* cmdline,
     si.hStdError = wr;
     si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
 
-    char mutable_cmd[4096];
-    snprintf(mutable_cmd, sizeof(mutable_cmd), "%s", cmdline);
-    if (!CreateProcessA(NULL, mutable_cmd, NULL, NULL, TRUE, 0, NULL,
+    /* The rebuild line carries every --cmake-extra beside three long paths. */
+    char mutable_cmd[16384];
+    if ((size_t)snprintf(mutable_cmd, sizeof(mutable_cmd), "%s", cmdline) >=
+        sizeof(mutable_cmd)) {
+        CloseHandle(rd);
+        CloseHandle(wr);
+        snprintf(err_msg, err_cap, "%s: command line too long.", fail_label);
+        return 0;
+    }
+    if (!CreateProcessA(NULL, mutable_cmd, NULL, NULL, TRUE,
+                        g_hide_child_windows ? CREATE_NO_WINDOW : 0, NULL,
                         g_project_root, &si, &pi)) {
         CloseHandle(rd);
         CloseHandle(wr);
@@ -4904,7 +4953,6 @@ static int cmake_options_file_path(char* out, size_t cap) {
                      g_cfg->rebuild_cmake_options_file);
 }
 
-#if !defined(_WIN32)
 /* --cmake-options-file (when the title names one), then one --cmake-extra
  * per title entry: storage[0] holds the file argument. */
 static int append_cmake_extra_args(
@@ -4923,6 +4971,50 @@ static int append_cmake_extra_args(
         ++k;
     }
     return k;
+}
+
+#if defined(_WIN32)
+/* argv → one CreateProcess command line, each argument quoted the way the
+ * C runtime splits it again (backslashes doubled before a quote). 0 when it
+ * does not fit. */
+static int join_win_cmdline(char* const argv[], char* out, size_t cap) {
+    size_t pos = 0;
+    for (int i = 0; argv[i]; ++i) {
+        const char* a = argv[i];
+        size_t slashes = 0;
+        if (pos + 3 >= cap)
+            return 0;
+        if (i)
+            out[pos++] = ' ';
+        out[pos++] = '"';
+        for (; *a; ++a) {
+            if (*a == '\\') {
+                ++slashes;
+            } else if (*a == '"') {
+                for (size_t s = 0; s < slashes + 1; ++s) {
+                    if (pos + 1 >= cap)
+                        return 0;
+                    out[pos++] = '\\';
+                }
+                slashes = 0;
+            } else {
+                slashes = 0;
+            }
+            if (pos + 1 >= cap)
+                return 0;
+            out[pos++] = *a;
+        }
+        for (size_t s = 0; s < slashes; ++s) {
+            if (pos + 1 >= cap)
+                return 0;
+            out[pos++] = '\\';
+        }
+        if (pos + 1 >= cap)
+            return 0;
+        out[pos++] = '"';
+    }
+    out[pos] = '\0';
+    return 1;
 }
 #endif
 
@@ -5142,22 +5234,26 @@ static int host_rebuild_game_ex(const char* disc_path, int force_pgo,
     }
 
 #if defined(_WIN32)
-    if (on_progress)
-        on_progress(progress_ctx, 0.4f,
-                    force_pgo ? "Scheduling Windows PGO optimize after exit…"
-                              : "Scheduling Windows rebuild after exit…");
-    if (!write_windows_deferred_rebuild_helper(force_pgo, disc_path, err_msg,
-                                               err_cap))
-        return 0;
-    g_relaunch_is_helper = 1;
-    snprintf(out_exe_path, out_cap, "%s", g_helper_path);
-    if (on_progress)
-        on_progress(progress_ctx, 1.0f,
-                    force_pgo
-                        ? "Exiting so Windows can run PGO train + rebuild…"
-                        : "Exiting so Windows can rebuild safely…");
-    return 1;
-#else
+    /* The wizard's own process holds the product's files open, so it
+     * rebuilds after it exits. --prepare opens nothing and builds here. */
+    if (!g_rebuild_inline) {
+        if (on_progress)
+            on_progress(progress_ctx, 0.4f,
+                        force_pgo ? "Scheduling Windows PGO optimize after exit…"
+                                  : "Scheduling Windows rebuild after exit…");
+        if (!write_windows_deferred_rebuild_helper(force_pgo, disc_path,
+                                                   err_msg, err_cap))
+            return 0;
+        g_relaunch_is_helper = 1;
+        snprintf(out_exe_path, out_cap, "%s", g_helper_path);
+        if (on_progress)
+            on_progress(progress_ctx, 1.0f,
+                        force_pgo
+                            ? "Exiting so Windows can run PGO train + rebuild…"
+                            : "Exiting so Windows can rebuild safely…");
+        return 1;
+    }
+#endif
     if (on_progress)
         on_progress(progress_ctx, 0.05f,
                     force_pgo ? "Starting FMV PGO optimize…"
@@ -5197,10 +5293,26 @@ static int host_rebuild_game_ex(const char* disc_path, int force_pgo,
     argv[argc++] = "--json-progress";
     argv[argc] = NULL;
 
+#if defined(_WIN32)
+    {
+        char cmdline[16384];
+        if (!join_win_cmdline(argv, cmdline, sizeof(cmdline))) {
+            snprintf(err_msg, err_cap, "Rebuild command line too long.");
+            return 0;
+        }
+        if (!run_cli_win(cmdline, on_progress, progress_ctx, err_msg, err_cap,
+                         force_pgo ? "psxrecomp PGO optimize"
+                                   : "psxrecomp rebuild"))
+            return 0;
+    }
+#else
     if (!run_cli_posix(argv, on_progress, progress_ctx, err_msg, err_cap,
                        force_pgo ? "psxrecomp PGO optimize"
                                  : "psxrecomp rebuild"))
         return 0;
+#endif
+    /* runtime.cmake publishes the name it really used (resolve_build_paths). */
+    (void)resolve_build_paths();
     if (!path_is_file(g_exe_path)) {
         snprintf(err_msg, err_cap, "Build succeeded but binary missing: %s",
                  g_exe_path);
@@ -5211,7 +5323,6 @@ static int host_rebuild_game_ex(const char* disc_path, int force_pgo,
         on_progress(progress_ctx, 1.0f,
                     force_pgo ? "FMV optimize complete" : "Build complete");
     return 1;
-#endif
 }
 
 static int host_rebuild_game(const char* disc_path, char* out_exe_path,
@@ -5450,6 +5561,246 @@ static int handover_adds_launcher(int argc, char** argv) {
 }
 #endif
 
+#if !defined(PSX_HAS_GAME_DISPATCH)
+/* ---- --prepare: build the game without a window -----------------------
+ *
+ *   <setup exe> --prepare --disc=<.cue|.chd> [--bios=<dump>] [--input-id=<id>]
+ *
+ * What the wizard's Generate & rebuild does, for a launcher's setup step
+ * (RecompLauncher's `prepare`) or a script: the portable toolchain, generate
+ * from the disc, then rebuild, all in this process and with no window (on
+ * Windows the rebuild runs inline instead of through the deferred helper,
+ * and children start without a console). It never asks anything.
+ *
+ * stdout carries `progress <0..1> <text>` lines, UTF-8. A disc that fails
+ * verification prints `wrong-input <id> <reason>` (id from --input-id,
+ * default "game") and exits 3. Exit 2 is a usage error, 1 any other failure;
+ * the reason is the last line printed either way. Without --bios the build
+ * uses OpenBIOS. --disc=<path> and --disc <path> both work.
+ *
+ * <build dir>/psxrecomp_prepared.txt records what was built: the kit's VERSION
+ * and KIT_MANIFEST.txt and the BIOS choice. When it matches and the game exe
+ * and generated sources are there, the step prints `progress 1 Already built`
+ * and exits 0 without reading the disc, so it can run again after every kit
+ * update. The record is removed before a build starts and written only once
+ * it finished, so a build cut short never looks finished. */
+#define PREPARE_STAMP_NAME "psxrecomp_prepared.txt"
+
+typedef struct {
+    float lo, hi, last;
+} PrepareSpan;
+
+static void prepare_line(const char* kind, float pct, const char* text) {
+    char clean[600];
+    size_t n = 0;
+    for (const char* p = text ? text : ""; *p && n + 1 < sizeof(clean); ++p)
+        clean[n++] = (*p == '\r' || *p == '\n') ? ' ' : *p;
+    clean[n] = '\0';
+    if (kind)
+        printf("%s %.3f %s\n", kind, pct, clean);
+    else
+        printf("%s\n", clean);
+    fflush(stdout);
+}
+
+/* A step with a fraction is a `progress` line, shown under the step; a
+ * message without one (the CLI's log rows, compiler output) is a plain line,
+ * kept in the step's log only. */
+static void prepare_progress(void* ctx, float pct, const char* message) {
+    PrepareSpan* s = (PrepareSpan*)ctx;
+    if (!message || !message[0])
+        return;
+    if (pct < 0.0f) {
+        prepare_line(NULL, 0.0f, message);
+        return;
+    }
+    if (pct > 1.0f)
+        pct = 1.0f;
+    s->last = s->lo + (s->hi - s->lo) * pct;
+    prepare_line("progress", s->last, message);
+}
+
+static const char* prepare_arg(int argc, char** argv, const char* name) {
+    size_t len = strlen(name);
+    for (int i = 1; i < argc && argv[i]; ++i) {
+        if (strncmp(argv[i], name, len) != 0)
+            continue;
+        if (argv[i][len] == '=')
+            return argv[i] + len + 1;
+        if (argv[i][len] == '\0' && i + 1 < argc && argv[i + 1])
+            return argv[i + 1];
+    }
+    return NULL;
+}
+
+/* Appends up to 8 KiB of root/name to out (the kit's identity files). */
+static void prepare_append_file(char* out, size_t cap, const char* name) {
+    char path[1200];
+    size_t pos = strlen(out);
+    FILE* f;
+    if (!join_path(path, sizeof(path), g_project_root, name))
+        return;
+    if (pos + 1 >= cap)
+        return;
+    f = fopen(path, "rb");
+    if (!f)
+        return;
+    pos += (size_t)snprintf(out + pos, cap - pos, "[%s]\n", name);
+    if (pos + 1 < cap) {
+        size_t room = cap - pos - 1;
+        if (room > 8192)
+            room = 8192;
+        pos += fread(out + pos, 1, room, f);
+    }
+    out[pos < cap ? pos : cap - 1] = '\0';
+    fclose(f);
+}
+
+static int prepare_stamp_matches(const char* stamp, const char* want) {
+    char have[20000];
+    size_t n;
+    FILE* f = fopen(stamp, "rb");
+    if (!f)
+        return 0;
+    n = fread(have, 1, sizeof(have) - 1, f);
+    fclose(f);
+    have[n] = '\0';
+    return strcmp(have, want) == 0;
+}
+
+static void prepare_fail(int code, const char* why) {
+    prepare_line(NULL, 0.0f, why);
+    exit(code);
+}
+
+static void host_prepare_cli_or_return(const PsxrecompCodegenHostConfig* cfg,
+                                       int argc, char** argv) {
+    const char* disc_arg;
+    const char* bios_arg;
+    const char* input_id;
+    char disc[1100], bios[1100], stamp[1200], want[20000];
+    char err[1024], out_path[1100];
+    PrepareSpan span = {0.0f, 0.0f, 0.0f};
+    int i;
+    FILE* f;
+
+    for (i = 1; i < argc; ++i)
+        if (argv[i] && strcmp(argv[i], "--prepare") == 0)
+            break;
+    if (i >= argc)
+        return;
+
+    g_rebuild_inline = 1;
+    g_hide_child_windows = 1;
+    disc_arg = prepare_arg(argc, argv, "--disc");
+    bios_arg = prepare_arg(argc, argv, "--bios");
+    input_id = prepare_arg(argc, argv, "--input-id");
+    if (!input_id || !input_id[0])
+        input_id = "game";
+
+    if (!cfg || !cfg->cmake_target || !cfg->exe_basename)
+        prepare_fail(1, "This program has no build setup linked in.");
+    g_cfg = cfg;
+    snprintf(g_display, sizeof(g_display), "%s",
+             cfg_or(cfg->display_name, "Game"));
+    snprintf(g_cmake_target, sizeof(g_cmake_target), "%s", cfg->cmake_target);
+    snprintf(g_exe_basename, sizeof(g_exe_basename), "%s", cfg->exe_basename);
+    if (!discover_project_root(g_project_root, sizeof(g_project_root)))
+        prepare_fail(1, "The game's build files were not found next to this "
+                        "program. Install the build kit again.");
+    if (!resolve_cli_path(g_project_root, g_cli_path, sizeof(g_cli_path)) ||
+        !join_path(g_game_toml, sizeof(g_game_toml), g_project_root,
+                   cfg_or(cfg->game_toml_relpath, "game.toml")) ||
+        !path_is_file(g_game_toml))
+        prepare_fail(1, "The build kit is incomplete (psxrecomp or game.toml "
+                        "is missing). Install it again.");
+    g_ready = 1;
+    if (!resolve_build_paths() ||
+        !join_path(stamp, sizeof(stamp), g_build_dir, PREPARE_STAMP_NAME))
+        prepare_fail(1, "The build folder could not be formed.");
+
+    bios[0] = '\0';
+    if (bios_arg && bios_arg[0] &&
+        !absolutize_existing_file(bios, sizeof(bios), bios_arg))
+        prepare_fail(2, "The BIOS file given with --bios was not found.");
+
+    want[0] = '\0';
+    prepare_append_file(want, sizeof(want), "VERSION");
+    prepare_append_file(want, sizeof(want), "KIT_MANIFEST.txt");
+    if (want[0]) {
+        size_t pos = strlen(want);
+        snprintf(want + pos, sizeof(want) - pos, "[bios]\n%s\n",
+                 bios[0] ? bios : "OpenBIOS");
+    }
+    if (want[0] && prepare_stamp_matches(stamp, want) &&
+        !psxrecomp_codegen_host_sources_missing(cfg) &&
+        path_is_file(g_exe_path)) {
+        prepare_line("progress", 1.0f, "Already built");
+        exit(0);
+    }
+
+    if (!disc_arg || !disc_arg[0])
+        prepare_fail(2, "No disc given. Pass --disc=<your .cue or .chd>.");
+    if (!absolutize_existing_file(disc, sizeof(disc), disc_arg)) {
+        printf("wrong-input %s That file was not found. Choose your disc's "
+               ".cue (with its .bin beside it) or .chd.\n",
+               input_id);
+        fflush(stdout);
+        exit(3);
+    }
+
+    /* The wizard's semantics: an explicit "" is OpenBIOS on purpose. */
+    snprintf(g_wizard_bios, sizeof(g_wizard_bios), "%s", bios);
+    g_wizard_bios_explicit = 1;
+    remove(stamp);
+
+    span.lo = 0.0f;
+    span.hi = 0.15f;
+    prepare_progress(&span, 0.0f, "Checking the build tools");
+    if (!host_ensure_toolchain(prepare_progress, &span, err, sizeof(err)))
+        prepare_fail(1, err);
+
+    span.lo = 0.15f;
+    span.hi = 0.5f;
+    prepare_progress(&span, 0.0f, "Checking your disc and recompiling it");
+    if (!host_prepare_generate(disc, out_path, sizeof(out_path), err,
+                               sizeof(err), prepare_progress, &span)) {
+        if (strncmp(err, "Disc verification failed", 24) == 0) {
+            /* The player reads the first words; the CLI's check follows. */
+            printf("wrong-input %s This is not the disc this game needs, or "
+                   "the dump is damaged. ",
+                   input_id);
+            prepare_line(NULL, 0.0f, err);
+            exit(3);
+        }
+        prepare_fail(1, err);
+    }
+
+    span.lo = 0.5f;
+    span.hi = 1.0f;
+    prepare_progress(&span, 0.0f, "Building the game");
+    if (!host_rebuild_game_ex(NULL, 0, out_path, sizeof(out_path), err,
+                              sizeof(err), prepare_progress, &span))
+        prepare_fail(1, err);
+    if (psxrecomp_codegen_host_sources_missing(cfg))
+        prepare_fail(1, "The build finished, but the generated game code is "
+                        "missing. Please report this to the port's maintainer.");
+
+    if (want[0]) {
+        f = fopen(stamp, "wb");
+        if (!f || fwrite(want, 1, strlen(want), f) != strlen(want)) {
+            if (f)
+                fclose(f);
+            prepare_fail(1, "The game was built, but its build record could "
+                            "not be written.");
+        }
+        fclose(f);
+    }
+    prepare_line("progress", 1.0f, "Built");
+    exit(0);
+}
+#endif /* !PSX_HAS_GAME_DISPATCH */
+
 /* Setup-host zip-root exe → build-release product (bios/mods/assets/settings). */
 void psxrecomp_codegen_host_forward_if_built(
     const PsxrecompCodegenHostConfig* cfg, int argc, char** argv) {
@@ -5466,6 +5817,7 @@ void psxrecomp_codegen_host_forward_if_built(
     const char* force_env;
     const char* force;
 
+    host_prepare_cli_or_return(cfg, argc, argv); /* exits when requested */
     if (!cfg || !cfg->cmake_target || !cfg->exe_basename)
         return;
 
