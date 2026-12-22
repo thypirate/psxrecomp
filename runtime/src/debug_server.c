@@ -8689,6 +8689,14 @@ static void handle_pad_status(int id, const char *json)
     sio_get_pad_sticks(1, sticks1);
     sio_get_pad_negcon(0, neg0);
     sio_get_pad_negcon(1, neg1);
+    /* Host seat 1: the SDL pad it reads, whether it was adopted, and the pads
+     * listened to so the seat can follow a press (main.cpp). */
+    extern int psx_host_seat1_pad(int *instance, int *adopted, int *listeners, int max);
+    int seat_inst = -1, seat_adopted = 0, listen[8];
+    const int listen_n = psx_host_seat1_pad(&seat_inst, &seat_adopted, listen, 8);
+    char listen_txt[96] = {0};
+    for (int i = 0, o = 0; i < listen_n && o < (int)sizeof(listen_txt) - 12; i++)
+        o += snprintf(listen_txt + o, sizeof(listen_txt) - (size_t)o, "%s%d", i ? "," : "", listen[i]);
     send_fmt("{\"id\":%d,\"ok\":true,\"pad\":\"0x%04X\","
              "\"slot0\":{\"buttons\":\"0x%04X\",\"connected\":%s,\"analog\":%s,\"type\":%d,\"sticks\":[%u,%u,%u,%u],"
              "\"negcon\":[%u,%u,%u],\"mode_locked\":%s},"
@@ -8698,7 +8706,8 @@ static void handle_pad_status(int id, const char *json)
              "\"override_p2\":%d,\"override_p2_frames\":%d,"
              "\"override_axes\":[%u,%u,%u,%u],\"override_axes_valid\":%s,"
              "\"host_layer\":%s,\"host_buttons\":\"0x%04X\",\"host_axes\":[%u,%u,%u,%u],"
-             "\"host_lt\":%u,\"host_rt\":%u}\n",
+             "\"host_lt\":%u,\"host_rt\":%u,"
+             "\"seat1_pad\":{\"instance\":%d,\"adopted\":%s,\"listeners\":[%s]}}\n",
              id, pad0,
              pad0, sio_get_pad_connected(0) ? "true" : "false", sio_get_pad_analog(0) ? "true" : "false",
              sio_get_pad_analog(0),
@@ -8714,7 +8723,8 @@ static void handle_pad_status(int id, const char *json)
              s_axis_override ? "true" : "false",
              s_host_layer ? "true" : "false", s_host_buttons,
              s_host_axes[0], s_host_axes[1], s_host_axes[2], s_host_axes[3],
-             s_host_lt, s_host_rt);
+             s_host_lt, s_host_rt,
+             seat_inst, seat_adopted ? "true" : "false", listen_txt);
 }
 
 static void handle_clear_input(int id, const char *json)

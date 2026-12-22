@@ -6408,7 +6408,9 @@ static void close_player(PlayerInput& p) {
     p.steering_wheel = false;
 }
 
+static void close_pad_listeners(void);
 static void close_controller(void) {
+    close_pad_listeners();
     for (int s = 0; s < PSX_MAX_PLAYERS; s++)
         close_player(g_players[s]);
 }
@@ -6668,13 +6670,97 @@ static int assert_sio_pad_profile(int s, bool dev_here) {
  * PSX connection + pad type. Safe to call repeatedly (hotplug, boot).
  * While delay-sync netplay is active, SIO connection/type are owned by
  * psx_netplay (session slots stay plugged); only refresh host SDL handles. */
+struct PadPresentation {
+    int source = -1, device = -1;
+    SDL_JoystickID instance = 0;
+    bool automatic = false;
+};
+static PadPresentation g_pad_presented[PSX_MAX_PLAYERS];
+
+/* Listeners: while seat 1 holds an adopted pad, every other connected pad no
+ * seat holds stays open, so its presses arrive as events and the seat can
+ * follow them (psx_adopted_pad_should_follow). Host-only; no guest state. */
+static std::vector<SDL_GameController*> g_pad_listeners;
+/* Snapshot for the debug server's pad_status (written where the set changes). */
+#define PSX_PAD_LISTEN_SNAP 8
+static std::atomic<int> g_pad_snap_instance{-1}, g_pad_snap_adopted{0}, g_pad_snap_count{0};
+static std::atomic<int> g_pad_snap_listen[PSX_PAD_LISTEN_SNAP];
+static void pad_listen_snapshot(void);
+extern "C" int psx_host_seat1_pad(int* instance, int* adopted, int* listeners, int max) {
+    *instance = g_pad_snap_instance.load(); *adopted = g_pad_snap_adopted.load();
+    int n = g_pad_snap_count.load();
+    if (n > max) n = max;
+    for (int i = 0; i < n; i++) listeners[i] = g_pad_snap_listen[i].load();
+    return n;
+}
+
+static SDL_JoystickID pad_listener_instance(SDL_GameController* c) {
+    SDL_Joystick* joy = c ? SDL_GameControllerGetJoystick(c) : nullptr;
+    return joy ? SDL_JoystickInstanceID(joy) : -1;
+}
+
+static void close_pad_listeners(void) {
+    for (SDL_GameController* c : g_pad_listeners) SDL_GameControllerClose(c);
+    g_pad_listeners.clear();
+    pad_listen_snapshot();
+}
+
+static void refresh_pad_listeners(void) {
+    const PlayerInput& p = g_players[0];
+    close_pad_listeners();
+    if (!p.adopted_pad || p.kind != 2 || !p.handle || psx_netplay_active()) return;
+    const int joysticks = SDL_NumJoysticks();
+    for (int i = 0; i < joysticks; i++) {
+        if (!SDL_IsGameController(i)) continue;
+        const SDL_JoystickID inst = SDL_JoystickGetDeviceInstanceID(i);
+        bool held = false;
+        for (int o = 0; o < PSX_MAX_PLAYERS; o++)
+            if (g_players[o].handle && g_players[o].instance == inst) held = true;
+        if (held) continue;
+        if (SDL_GameController* c = SDL_GameControllerOpen(i)) g_pad_listeners.push_back(c);
+    }
+    pad_listen_snapshot();
+}
+
+static void pad_listen_snapshot(void) {
+    const PlayerInput& p = g_players[0];
+    g_pad_snap_instance.store(p.handle ? (int)p.instance : -1);
+    g_pad_snap_adopted.store(p.adopted_pad ? 1 : 0);
+    int n = 0;
+    for (SDL_GameController* c : g_pad_listeners)
+        if (n < PSX_PAD_LISTEN_SNAP) g_pad_snap_listen[n++].store((int)pad_listener_instance(c));
+    g_pad_snap_count.store(n);
+}
+
+/* A press on a listened pad: move seat 1's adopted pad there. The PSX side
+ * keeps the same controller, so the pad mode the game set stays. */
+static void follow_pressed_pad(SDL_JoystickID instance) {
+    PlayerInput& p = g_players[0];
+    bool listened = false;
+    for (SDL_GameController* c : g_pad_listeners)
+        if (pad_listener_instance(c) == instance) listened = true;
+    if (!listened) return;
+    const bool from_current = p.handle && p.instance == instance;
+    if (!psx_adopted_pad_should_follow(p.adopted_pad, p.kind, from_current,
+                                       device_claimed_by_other(0, instance) != 0,
+                                       psx_netplay_active() != 0) ||
+        psx_selfcheck_input_locked())
+        return;
+    close_pad_listeners();
+    close_player(p);
+    p.guid[0] = '\0';
+    p.preferred_instance = instance;
+    open_player(p, 0);
+    if (p.handle) {
+        g_pad_presented[0].instance = p.instance;
+        std::fprintf(stdout, "psxrecomp runtime: keyboard seat 1 follows the "
+                     "pressed controller (instance %d)\n", (int)p.instance);
+    }
+    refresh_pad_listeners();
+}
+
 static void refresh_player_devices(void) {
-    struct Presentation {
-        int source = -1, device = -1;
-        SDL_JoystickID instance = 0;
-        bool automatic = false;
-    };
-    static Presentation presented[PSX_MAX_PLAYERS];
+    PadPresentation* presented = g_pad_presented;
     psx_local_mouse_reset();
     const int netplay = psx_netplay_active();
     for (int s = 0; s < PSX_MAX_PLAYERS; s++) {
@@ -6736,6 +6822,7 @@ static void refresh_player_devices(void) {
         const uint8_t released = boot_type == SIO_PAD_NEGCON ? 0 : 0x80;
         sio_set_pad_type(s, boot_type, 0x80, released, released, released);
     }
+    refresh_pad_listeners();
 }
 
 /* Parse a [controller] device string into a player slot:
@@ -10138,10 +10225,20 @@ static bool drain_host_events() {
             const auto button = ev.cbutton.button;
             const auto instance = ev.cbutton.which;
 #endif
+            follow_pressed_pad(instance);
             if (button == SDL_CONTROLLER_BUTTON_MISC1 && host_hotkey_input_focused())
                 for (int s = 0; s < PSX_MAX_PLAYERS; ++s)
                     if (g_players[s].kind == 2 && g_players[s].instance == instance)
                         toggle_live_pad_mode(s);
+        } else if (ev.type == SDL_CONTROLLERAXISMOTION) {
+#if defined(PSX_SDL3)
+            const int value = ev.gaxis.value;
+            const auto instance = ev.gaxis.which;
+#else
+            const int value = ev.caxis.value;
+            const auto instance = ev.caxis.which;
+#endif
+            if (value > 16384 || value < -16384) follow_pressed_pad(instance);
         } else if (ev.type == SDL_MOUSEBUTTONDOWN) {
             latch_mouse_button_down(ev.button);
         } else if (ev.type == SDL_KEYDOWN) {

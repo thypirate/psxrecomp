@@ -51,6 +51,15 @@ int main() {
         std::fprintf(stderr, "valve pad classification failed\n");
         return 1;
     }
+    if (!psx_adopted_pad_should_follow(true, 2, false, false, false) ||
+        psx_adopted_pad_should_follow(false, 2, false, false, false) ||
+        psx_adopted_pad_should_follow(true, 1, false, false, false) ||
+        psx_adopted_pad_should_follow(true, 2, true, false, false) ||
+        psx_adopted_pad_should_follow(true, 2, false, true, false) ||
+        psx_adopted_pad_should_follow(true, 2, false, false, true)) {
+        std::fprintf(stderr, "adopted pad follow policy failed\n");
+        return 1;
+    }
     if (!psx_keyboard_seat_should_adopt_pad(0, 1, false, false) ||
         psx_keyboard_seat_should_adopt_pad(1, 1, false, false) ||
         psx_keyboard_seat_should_adopt_pad(0, 2, false, false) ||
