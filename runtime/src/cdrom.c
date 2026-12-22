@@ -315,6 +315,19 @@ static uint8_t xa_stream_coding;
 static int xa_stream_active;
 static int xa_data_end_pending;
 
+/* The CD controller's XA interpolator (37.8/18.9 kHz -> 44.1 kHz): seven
+ * phases of a 25-tap filter over the last decoded samples, one output per
+ * 44.1 kHz tick, the phase advancing 6 (37.8 kHz) or 3 (18.9 kHz) sevenths of
+ * an input sample per output. Table and stepping as Beetle PSX cdc.cpp
+ * (CDADPCMImpulse, GetCDAudio). The ring keeps 32 samples per side, written
+ * twice (+0 and +32) so a 25-sample window never wraps. It carries across
+ * sectors and is cleared with the ADPCM history. */
+#define XA_RESAMP_TAPS 25
+#define XA_RESAMP_RING 32
+static int16_t xa_resamp_ring[2][XA_RESAMP_RING * 2];
+static int32_t xa_resamp_pos;
+static int32_t xa_resamp_phase;
+
 /* Red Book CD-DA playback state. One raw audio sector contains exactly 588
  * stereo frames; at 75 sectors/second this is the SPU's native 44.1 kHz. */
 #define CDDA_SECTOR_FRAMES 588
@@ -1269,6 +1282,9 @@ static int16_t clamp16_cd(int32_t v) {
 static void xa_reset_decode(void) {
     xa_hist_l[0] = xa_hist_l[1] = 0;
     xa_hist_r[0] = xa_hist_r[1] = 0;
+    memset(xa_resamp_ring, 0, sizeof(xa_resamp_ring));
+    xa_resamp_pos = 0;
+    xa_resamp_phase = 0;
     xa_stream_file = 0xFF;
     xa_stream_channel = 0xFF;
     xa_stream_coding = 0xFF;
@@ -1384,26 +1400,50 @@ static int xa_decode_sector_4bit_mono(const uint8_t* data, int16_t* out) {
     return pair;
 }
 
+static const int16_t xa_resamp_table[7][XA_RESAMP_TAPS] = {
+    {     0,    -5,    17,   -35,    70,   -23,   -68,   347,  -839,  2062, -4681, 15367, 21472, -5882,  2810, -1352,   635,  -235,    26,    43,   -35,    16,    -8,     2,     0 },
+    {     0,    -2,    10,   -34,    65,   -84,    52,     9,  -266,  1024, -2680,  9036, 26516, -6016,  3021, -1571,   848,  -365,   107,    10,   -16,    17,    -8,     3,    -1 },
+    {    -2,     0,     3,   -19,    60,   -75,   162,  -227,   306,   -67,  -615,  3229, 29883, -4532,  2488, -1471,   882,  -424,   166,   -27,     5,     6,    -8,     3,    -1 },
+    {    -1,     3,    -2,    -5,    31,   -74,   179,  -402,   689,  -926,  1272, -1446, 31033, -1446,  1272,  -926,   689,  -402,   179,   -74,    31,    -5,    -2,     3,    -1 },
+    {    -1,     3,    -8,     6,     5,   -27,   166,  -424,   882, -1471,  2488, -4532, 29883,  3229,  -615,   -67,   306,  -227,   162,   -75,    60,   -19,     3,     0,    -2 },
+    {    -1,     3,    -8,    17,   -16,    10,   107,  -365,   848, -1571,  3021, -6016, 26516,  9036, -2680,  1024,  -266,     9,    52,   -84,    65,   -34,    10,    -2,     0 },
+    {     0,     2,    -8,    16,   -35,    43,    26,  -235,   635, -1352,  2810, -5882, 21472, 15367, -4681,  2062,  -839,   347,   -68,   -23,    70,   -35,    17,    -5,     0 },
+};
+
+/* Feed one sector's decoded frames through the interpolator. Each output is
+ * taken from the window before the phase step, and an input frame enters the
+ * ring each time the phase passes 7, so the outputs stop once the last frame
+ * of the sector is in. A whole sector gives at most 2352 (37.8 kHz stereo),
+ * 4704 (37.8 kHz mono) or 9408 (18.9 kHz mono) frames, one or two fewer from some
+ * phases; seven sectors in a row always give exactly seven times that. */
 static int xa_resample_to_44100(const int16_t* in, int in_frames,
                                 int sample_rate, int16_t* out, int max_frames) {
-    if (!in || !out || in_frames <= 0 || sample_rate <= 0 || max_frames <= 0) return 0;
+    if (!in || !out || in_frames <= 0 || max_frames <= 0) return 0;
+    const int32_t step = sample_rate == 37800 ? 6 : sample_rate == 18900 ? 3 : 0;
+    if (!step) return 0;
     int out_frames = 0;
     int in_pos = 0;
-    int phase = 0;
 
     while (in_pos < in_frames && out_frames < max_frames) {
-        int next_pos = (in_pos + 1 < in_frames) ? in_pos + 1 : in_pos;
-        int32_t cur_l = in[in_pos * 2 + 0];
-        int32_t cur_r = in[in_pos * 2 + 1];
-        int32_t next_l = in[next_pos * 2 + 0];
-        int32_t next_r = in[next_pos * 2 + 1];
-        out[out_frames * 2 + 0] = (int16_t)(cur_l + ((next_l - cur_l) * phase) / 44100);
-        out[out_frames * 2 + 1] = (int16_t)(cur_r + ((next_r - cur_r) * phase) / 44100);
+        const int16_t* imp = xa_resamp_table[xa_resamp_phase];
+        for (int side = 0; side < 2; side++) {
+            const int16_t* wf = &xa_resamp_ring[side][(xa_resamp_pos + XA_RESAMP_RING - XA_RESAMP_TAPS) &
+                                                      (XA_RESAMP_RING - 1)];
+            int32_t acc = 0;
+            for (int t = 0; t < XA_RESAMP_TAPS; t++) acc += (int32_t)imp[t] * wf[t];
+            out[out_frames * 2 + side] = clamp16_cd(acc >> 15);
+        }
         out_frames++;
 
-        phase += sample_rate;
-        while (phase >= 44100) {
-            phase -= 44100;
+        xa_resamp_phase += step;
+        if (xa_resamp_phase >= 7) {
+            xa_resamp_phase -= 7;
+            for (int side = 0; side < 2; side++) {
+                const int16_t v = in[in_pos * 2 + side];
+                xa_resamp_ring[side][xa_resamp_pos] = v;
+                xa_resamp_ring[side][xa_resamp_pos + XA_RESAMP_RING] = v;
+            }
+            xa_resamp_pos = (xa_resamp_pos + 1) & (XA_RESAMP_RING - 1);
             in_pos++;
         }
     }
@@ -3809,6 +3849,17 @@ static int cdrom_snap_emit(PstW *w, int extended) {
                     WU(0x36464443u);
                     WI(queued_release_due
                        ? cycles_until_due(queued_release_due) + 1 : 0);
+                    if (extended >= 5) {
+                        /* CDF7: the XA interpolator's window and phase, so
+                         * XA after a load continues without a step. */
+                        WU(0x37464443u);
+                        WI(xa_resamp_pos); WI(xa_resamp_phase);
+                        for (int side = 0; side < 2; side++)
+                            for (int k = 0; k < XA_RESAMP_RING; k++) {
+                                const uint16_t v = (uint16_t)xa_resamp_ring[side][k];
+                                W8(v & 0xFFu); W8(v >> 8);
+                            }
+                    }
                 }
             }
         }
@@ -3842,6 +3893,10 @@ static int cdrom_snap_parse(PstR *r, int extended) {
     RB(s_data_fifo.data);
     RI(s_data_fifo.pos);
     { int avail; RI(avail); (void)avail; }
+    /* States before CDF7 hold no interpolator window: start it empty. */
+    memset(xa_resamp_ring, 0, sizeof(xa_resamp_ring));
+    xa_resamp_pos = 0;
+    xa_resamp_phase = 0;
     RI(s_data_fifo.size);
     if (s_data_fifo.size < 0 || s_data_fifo.size > SECTOR_BUFFER_SIZE)
         s_data_fifo.size = 0;
@@ -3898,6 +3953,18 @@ static int cdrom_snap_parse(PstR *r, int extended) {
                     RI(i);
                     queued_release_due =
                         i > 0 ? psx_cycle_count + (uint32_t)(i - 1) : 0;
+                    if (extended >= 5) {
+                        RU(u); /* validated CDF7 marker */
+                        RI(xa_resamp_pos); RI(xa_resamp_phase);
+                        for (int side = 0; side < 2; side++)
+                            for (int k = 0; k < XA_RESAMP_RING; k++) {
+                                uint8_t lo, hi;
+                                if (!pst_r_u8(r, &lo) || !pst_r_u8(r, &hi)) return 0;
+                                xa_resamp_ring[side][k] =
+                                    xa_resamp_ring[side][k + XA_RESAMP_RING] =
+                                        (int16_t)(uint16_t)(lo | (hi << 8));
+                            }
+                    }
                 }
             }
         }
@@ -3919,6 +3986,7 @@ static int cdrom_snap_parse(PstR *r, int extended) {
 #define CDROM_SNAP_CDF4_BYTES 6u
 #define CDROM_SNAP_CDF5_BYTES (4u + sizeof cd_pending_vol + sizeof cd_decode_vol)
 #define CDROM_SNAP_CDF6_BYTES 8u
+#define CDROM_SNAP_CDF7_BYTES (12u + 2u * XA_RESAMP_RING * 2u)
 
 static uint32_t cdrom_snapshot_legacy_bytes(void) {
     PstW w;
@@ -3932,9 +4000,10 @@ int cdrom_snapshot_validate(const uint8_t *p, uint32_t len) {
     const uint32_t current = cdrom_snapshot_bytes();
     if (!p) return 0;
     if (len == legacy) return 1;
-    /* CDF6, CDF5, CDF4 or CDF2. */
-    const uint32_t cdf5 = current - CDROM_SNAP_CDF6_BYTES;
-    if (len != current && len != cdf5 && len != cdf5 - CDROM_SNAP_CDF5_BYTES &&
+    /* CDF7, CDF6, CDF5, CDF4 or CDF2. */
+    const uint32_t cdf6 = current - CDROM_SNAP_CDF7_BYTES;
+    const uint32_t cdf5 = cdf6 - CDROM_SNAP_CDF6_BYTES;
+    if (len != current && len != cdf6 && len != cdf5 && len != cdf5 - CDROM_SNAP_CDF5_BYTES &&
         len != cdf5 - CDROM_SNAP_CDF5_BYTES - CDROM_SNAP_CDF4_BYTES)
         return 0;
     PstR r;
@@ -3965,10 +4034,18 @@ int cdrom_snapshot_validate(const uint8_t *p, uint32_t len) {
             !pst_r_bytes(&r, NULL, sizeof cd_pending_vol + sizeof cd_decode_vol))
             return 0;
     }
-    if (len == current) {
+    if (len >= cdf6) {
         if (!pst_r_u32(&r, &magic) || magic != 0x36464443u ||
             !pst_r_i32(&r, &delay) || delay < 0 ||
             delay > CDROM_IRQ_PRESENT_DELAY + 1)
+            return 0;
+    }
+    if (len == current) {
+        int32_t rpos, rphase;
+        if (!pst_r_u32(&r, &magic) || magic != 0x37464443u ||
+            !pst_r_i32(&r, &rpos) || rpos < 0 || rpos >= XA_RESAMP_RING ||
+            !pst_r_i32(&r, &rphase) || rphase < 0 || rphase >= 7 ||
+            !pst_r_bytes(&r, NULL, 2u * XA_RESAMP_RING * 2u))
             return 0;
     }
     return r.p == r.end;
@@ -3977,23 +4054,25 @@ int cdrom_snapshot_validate(const uint8_t *p, uint32_t len) {
 uint32_t cdrom_snapshot_bytes(void) {
     PstW w;
     pst_w_init(&w, NULL, 0);
-    (void)cdrom_snap_emit(&w, 4);
+    (void)cdrom_snap_emit(&w, 5);
     return (uint32_t)w.written;
 }
 void cdrom_snapshot_write(uint8_t *p) {
     PstW w;
     uint32_t n = cdrom_snapshot_bytes();
     pst_w_init(&w, p, n);
-    (void)cdrom_snap_emit(&w, 4);
+    (void)cdrom_snap_emit(&w, 5);
 }
 int cdrom_snapshot_read(const uint8_t *p, uint32_t len) {
     PstR r;
     if (!cdrom_snapshot_validate(p, len)) return 0;
     pst_r_init(&r, p, len);
     const uint32_t current = cdrom_snapshot_bytes();
-    const uint32_t cdf5 = current - CDROM_SNAP_CDF6_BYTES;
+    const uint32_t cdf6 = current - CDROM_SNAP_CDF7_BYTES;
+    const uint32_t cdf5 = cdf6 - CDROM_SNAP_CDF6_BYTES;
     const int extended = len == cdrom_snapshot_legacy_bytes() ? 0 :
-                         len == current ? 4 :
+                         len == current ? 5 :
+                         len == cdf6 ? 4 :
                          len == cdf5 ? 3 :
                          len == cdf5 - CDROM_SNAP_CDF5_BYTES ? 2 : 1;
     if (!cdrom_snap_parse(&r, extended))
