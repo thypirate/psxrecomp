@@ -66,6 +66,8 @@ int sio_snapshot_validate(const uint8_t* p,uint32_t n){(void)p;return n==4;}
 int mdec_snapshot_validate(const uint8_t* p,uint32_t n){(void)p;return n==4;}
 int cdrom_snapshot_validate(const uint8_t* p,uint32_t n){(void)p;return n==4;}
 int spu_snapshot_len_ok(uint32_t n){return n==4;}
+int gpu_snapshot_validate_ex(const uint8_t* p,uint32_t n,char* why,size_t cap){
+    (void)p;if(why&&cap){why[0]=0;if(n!=4)snprintf(why,cap,"length %u (want 4)",(unsigned)n);}return n==4;}
 void psx_devices_service_to_now(void) {if(pending_arena_bytes>=0){arena_bytes=(uint32_t)pending_arena_bytes;pending_arena_bytes=-1;}}
 void spu_catch_up(void) { if(pending_cd_frames) {cd_frames=pending_cd_frames;pending_cd_frames=0;} }
 uint32_t spu_cd_snapshot_bytes(void) {return 4+4*cd_frames;}

@@ -8970,8 +8970,16 @@ void gpu_write_gp1(uint32_t val) {
     X(vram_read_col) X(vram_read_row)
 #include "pst_wire.h"
 
-/* GPU snap fields are scalars / u32 arrays — emit as LE u32/i32 (no struct pad). */
-static int gpu_snap_emit(PstW *w) {
+/* GPU snap fields are scalars / u32 arrays — emit as LE u32/i32 (no struct pad).
+ *
+ * Wire formats of the savestate GPU section that a loader can still meet
+ * (states older than BOOT_STATE_VERSION_MIN_READ never reach this code):
+ *   - current: the registers below, then the draw-time timeline (gpu_timing.h);
+ *   - legacy:  the same registers without the timeline. psxrecomp c0c18ad61
+ *              appended it; every state saved before has this length.
+ * A legacy section loads with an idle timeline: the build that saved it had no
+ * draw time, so nothing was drawing or queued. Any other length is refused. */
+static int gpu_snap_emit_regs(PstW *w) {
 #define WU(f) do { if (!pst_w_u32(w, (uint32_t)(f))) return 0; } while (0)
 #define WI(f) do { if (!pst_w_i32(w, (int32_t)(f))) return 0; } while (0)
 #define WH(f) do { if (!pst_w_u16(w, (uint16_t)(f))) return 0; } while (0)
@@ -9008,7 +9016,14 @@ static int gpu_snap_emit(PstW *w) {
             rows |= (uint32_t)(s_d24_rows[first + bit] != 0) << bit;
         WU(rows);
     }
-    /* GPU draw-time / FIFO timeline (gpu_timing.h). */
+#undef WU
+#undef WI
+#undef WH
+    return 1;
+}
+/* GPU draw-time / FIFO timeline (gpu_timing.h). */
+static int gpu_snap_emit_timing(PstW *w) {
+#define WU(f) do { if (!pst_w_u32(w, (uint32_t)(f))) return 0; } while (0)
     WU((uint32_t)s_gpu_timing.busy_until); WU((uint32_t)(s_gpu_timing.busy_until >> 32));
     WU(s_gpu_timing.head); WU(s_gpu_timing.count);
     for (unsigned q = 0; q < GPU_TIMING_QUEUE; ++q) {
@@ -9018,11 +9033,12 @@ static int gpu_snap_emit(PstW *w) {
     WU((uint32_t)s_gpu_timing.clock_rem); WU((uint32_t)(s_gpu_timing.clock_rem >> 32));
     WU(s_gpu_timing.pal);
 #undef WU
-#undef WI
-#undef WH
     return 1;
 }
-static int gpu_snap_parse(PstR *r) {
+static int gpu_snap_emit(PstW *w) {
+    return gpu_snap_emit_regs(w) && gpu_snap_emit_timing(w);
+}
+static int gpu_snap_parse_regs(PstR *r) {
     uint32_t u; int32_t i; uint16_t h;
 #define RU(f) do { if (!pst_r_u32(r, &u)) return 0; (f) = u; } while (0)
 #define RI(f) do { if (!pst_r_i32(r, &i)) return 0; (f) = i; } while (0)
@@ -9066,31 +9082,83 @@ static int gpu_snap_parse(PstR *r) {
         for (unsigned bit = 0; bit < 32u; ++bit)
             s_d24_rows[first + bit] = (uint8_t)((rows >> bit) & 1u);
     }
-    {
-        uint32_t lo, hi, v;
-        GpuTiming t;
-        memset(&t, 0, sizeof t);
-        RU(lo); RU(hi); t.busy_until = (uint64_t)hi << 32 | lo;
-        RU(t.head); RU(t.count);
-        for (unsigned q = 0; q < GPU_TIMING_QUEUE; ++q) {
-            RU(lo); RU(hi); t.start[q] = (uint64_t)hi << 32 | lo;
-            RU(v); t.words[q] = (uint8_t)v;
-        }
-        RU(lo); RU(hi); t.clock_rem = (uint64_t)hi << 32 | lo;
-        RU(t.pal);
-        if (t.head >= GPU_TIMING_QUEUE || t.count > GPU_TIMING_QUEUE) return 0;
-        s_gpu_timing = t;
-    }
 #undef RU
 #undef RI
 #undef RH
     return 1;
 }
+/* Reads the timeline into *t without touching the live one. */
+static int gpu_snap_read_timing(PstR *r, GpuTiming *t) {
+    uint32_t lo, hi, v;
+    memset(t, 0, sizeof *t);
+    if (!pst_r_u32(r, &lo) || !pst_r_u32(r, &hi)) return 0;
+    t->busy_until = (uint64_t)hi << 32 | lo;
+    if (!pst_r_u32(r, &t->head) || !pst_r_u32(r, &t->count)) return 0;
+    for (unsigned q = 0; q < GPU_TIMING_QUEUE; ++q) {
+        if (!pst_r_u32(r, &lo) || !pst_r_u32(r, &hi) || !pst_r_u32(r, &v)) return 0;
+        t->start[q] = (uint64_t)hi << 32 | lo;
+        t->words[q] = (uint8_t)v;
+    }
+    if (!pst_r_u32(r, &lo) || !pst_r_u32(r, &hi)) return 0;
+    t->clock_rem = (uint64_t)hi << 32 | lo;
+    if (!pst_r_u32(r, &t->pal)) return 0;
+    return t->head < GPU_TIMING_QUEUE && t->count <= GPU_TIMING_QUEUE;
+}
+/* The timeline of a GPU that is drawing nothing and has nothing queued: a
+ * power-on GPU (static zero state) on the restored video standard. */
+static void gpu_snap_idle_timing(void) {
+    memset(&s_gpu_timing, 0, sizeof s_gpu_timing);
+    s_gpu_timing.pal = video_mode ? 1u : 0u;   /* as GP1(08h) sets it */
+}
+static int gpu_snap_parse(PstR *r) {
+    GpuTiming t;
+    if (!gpu_snap_parse_regs(r)) return 0;
+    if (!gpu_snap_read_timing(r, &t)) return 0;
+    s_gpu_timing = t;
+    return 1;
+}
 
+static uint32_t gpu_snapshot_legacy_bytes(void) {
+    PstW w; pst_w_init(&w, NULL, 0);
+    (void)gpu_snap_emit_regs(&w);
+    return (uint32_t)w.written;
+}
 uint32_t gpu_snapshot_bytes(void) {
     PstW w; pst_w_init(&w, NULL, 0);
     (void)gpu_snap_emit(&w);
     return (uint32_t)w.written;
+}
+/* 1 when `p` is a GPU section this build can load: the current format with a
+ * well-formed timeline, or the legacy format without one (see above). On
+ * refusal, `why` (when given) says what was wrong in one phrase. */
+int gpu_snapshot_validate_ex(const uint8_t *p, uint32_t len, char *why, size_t why_cap) {
+    const uint32_t cur = gpu_snapshot_bytes(), legacy = gpu_snapshot_legacy_bytes();
+    if (why && why_cap) why[0] = '\0';
+    if (!p) {
+        if (why && why_cap) snprintf(why, why_cap, "no data");
+        return 0;
+    }
+    if (len == legacy) return 1;
+    if (len != cur) {
+        if (why && why_cap)
+            snprintf(why, why_cap, "length %u (want %u, or %u from before GPU draw time)",
+                     (unsigned)len, (unsigned)cur, (unsigned)legacy);
+        return 0;
+    }
+    {
+        PstR r; GpuTiming t;
+        pst_r_init(&r, p + legacy, len - legacy);
+        if (!gpu_snap_read_timing(&r, &t)) {
+            if (why && why_cap)
+                snprintf(why, why_cap, "draw-time queue head %u count %u (max %u)",
+                         (unsigned)t.head, (unsigned)t.count, (unsigned)GPU_TIMING_QUEUE);
+            return 0;
+        }
+    }
+    return 1;
+}
+int gpu_snapshot_validate(const uint8_t *p, uint32_t len) {
+    return gpu_snapshot_validate_ex(p, len, NULL, 0);
 }
 void gpu_snapshot_write(uint8_t *p) {
     PstW w; uint32_t n = gpu_snapshot_bytes();
@@ -9140,9 +9208,14 @@ void gpu_cosim_dump(char *out, int cap) {
 }
 int gpu_snapshot_read(const uint8_t *p, uint32_t len) {
     PstR r;
-    if (len != gpu_snapshot_bytes()) return 0;
+    if (!gpu_snapshot_validate(p, len)) return 0;
     pst_r_init(&r, p, len);
-    if (!gpu_snap_parse(&r)) return 0;
+    if (len == gpu_snapshot_legacy_bytes()) {
+        if (!gpu_snap_parse_regs(&r)) return 0;
+        gpu_snap_idle_timing();
+    } else if (!gpu_snap_parse(&r)) {
+        return 0;
+    }
     (void)psx_video_timing_set_pal((int)video_mode);
     ws_reset_scene_history();
     ws_scene_hold_reset(&s_ws_scene_hold);

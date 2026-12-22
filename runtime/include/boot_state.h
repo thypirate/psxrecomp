@@ -214,6 +214,10 @@ int boot_state_load_buffer_quiet(const uint8_t* file, size_t file_len,
                                  uint32_t bios_checksum, uint32_t entry_pc,
                                  CPUState* cpu);
 
+/* Why the last boot_state_load* call refused the state, in one line (also
+ * logged as "boot_state: reject — ..."); "" after a successful load. */
+const char* boot_state_last_load_error(void);
+
 /* Header-only integrity check (no section inflate/apply). Returns 1 if this
  * build can load the image; 0 and fills reason (when non-NULL) on reject. */
 int  boot_state_check_buffer(const uint8_t* file, size_t file_len,

@@ -22,6 +22,7 @@
 #include "psx_memory.h"
 #include "psx_scheduler.h" /* switch-back TCB in BS_SEC_SCHED */
 #include "pst_wire.h"
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -81,6 +82,9 @@ extern void timers_set_snapshot(const uint16_t counter[3], const uint32_t mode[3
 extern uint32_t gpu_snapshot_bytes(void);
 extern void     gpu_snapshot_write(uint8_t* p);
 extern int      gpu_snapshot_read(const uint8_t* p, uint32_t len);
+/* Current or legacy (pre draw-time) GPU section; `why` names the refusal. */
+extern int      gpu_snapshot_validate_ex(const uint8_t* p, uint32_t len,
+                                         char* why, size_t why_cap);
 extern uint32_t spu_snapshot_bytes(void);
 extern void     spu_snapshot_write(uint8_t* p);
 extern int      spu_snapshot_read(const uint8_t* p, uint32_t len);
@@ -1251,7 +1255,7 @@ static int validate_section(uint32_t tag, const uint8_t* p, uint32_t len) {
     case BS_SEC_IRQ:    return len == 8u || len == 12u;
     case BS_SEC_TIMER:  return len == TIMER_REGS_WIRE_BYTES;
     case BS_SEC_CLOCK:  return len == 8u;
-    case BS_SEC_GPU:    return len == gpu_snapshot_bytes();
+    case BS_SEC_GPU:    return gpu_snapshot_validate_ex(p, len, NULL, 0);
     case BS_SEC_VRAM:   return len == VRAM_SIZE;
     case BS_SEC_SPU:    return spu_snapshot_len_ok(len);
     case BS_SEC_SPURAM: return len == spu_get_ram_bytes();
@@ -1287,6 +1291,83 @@ static int validate_section(uint32_t tag, const uint8_t* p, uint32_t len) {
     case BS_SEC_SCHED:  return len == BS_SCHED_BYTES;
     default:            return 1;
     }
+}
+
+static const char* bs_section_name(uint32_t tag) {
+    switch (tag) {
+    case BS_SEC_CPU: return "CPU";          case BS_SEC_RAM: return "RAM";
+    case BS_SEC_SPAD: return "SPAD";        case BS_SEC_IRQ: return "IRQ";
+    case BS_SEC_TIMER: return "TIMER";      case BS_SEC_CLOCK: return "CLOCK";
+    case BS_SEC_GPU: return "GPU";          case BS_SEC_VRAM: return "VRAM";
+    case BS_SEC_SPU: return "SPU";          case BS_SEC_SPURAM: return "SPURAM";
+    case BS_SEC_CDROM: return "CDROM";      case BS_SEC_DMA: return "DMA";
+    case BS_SEC_SIO: return "SIO";          case BS_SEC_DIRTY: return "DIRTY";
+    case BS_SEC_MDEC: return "MDEC";        case BS_SEC_ICACHE: return "ICACHE";
+    case BS_SEC_MODMEM: return "MODMEM";    case BS_SEC_GAME_START: return "GAME_START";
+    case BS_SEC_GCS: return "GCS";          case BS_SEC_CPUTIM: return "CPUTIM";
+    case BS_SEC_SPUCD: return "SPUCD";      case BS_SEC_MOD_HOST: return "MOD_HOST";
+    case BS_SEC_CPU_EXEC: return "CPU_EXEC"; case BS_SEC_SCHED: return "SCHED";
+    case BS_SEC_MEMCTRL: return "MEMCTRL";  case BS_SEC_IRQ_TIMING: return "IRQ_TIMING";
+    default: return "unknown";
+    }
+}
+
+/* One phrase for a section validate_section refused: got vs want. */
+static void bs_describe_section_refusal(uint32_t tag, const uint8_t* p, uint32_t len,
+                                        char* out, size_t cap) {
+    uint32_t want = 0;
+    char why[128];
+    switch (tag) {
+    case BS_SEC_CPU:    want = CPU_REGS_WIRE_BYTES; break;
+    case BS_SEC_RAM:    want = memory_get_ram_bytes(); break;
+    case BS_SEC_SPAD:   want = SPAD_SIZE; break;
+    case BS_SEC_TIMER:  want = TIMER_REGS_WIRE_BYTES; break;
+    case BS_SEC_CLOCK:  want = 8u; break;
+    case BS_SEC_VRAM:   want = VRAM_SIZE; break;
+    case BS_SEC_SPURAM: want = spu_get_ram_bytes(); break;
+    case BS_SEC_DMA:    want = dma_snapshot_bytes(); break;
+    case BS_SEC_ICACHE: want = 1024u * 4u; break;
+    case BS_SEC_GCS:    want = PSX_GCS_SNAPSHOT_BYTES; break;
+    case BS_SEC_CPUTIM: want = BS_CPUTIM_BYTES; break;
+    case BS_SEC_SCHED:  want = BS_SCHED_BYTES; break;
+    case BS_SEC_IRQ:
+        snprintf(out, cap, "length %u (want 8 or 12)", (unsigned)len);
+        return;
+    case BS_SEC_GPU:
+        (void)gpu_snapshot_validate_ex(p, len, why, sizeof why);
+        snprintf(out, cap, "%s", why[0] ? why : "refused");
+        return;
+    case BS_SEC_DIRTY:
+        snprintf(out, cap, "length %u (want a multiple of 4, at most %u)",
+                 (unsigned)len, (unsigned)(dirty_ram_get_bitmap_word_count() * 4u));
+        return;
+    case BS_SEC_GAME_START:
+        snprintf(out, cap, "length %u (want 4 bytes holding 0 or 1)", (unsigned)len);
+        return;
+    case BS_SEC_SPUCD:
+        snprintf(out, cap, "length %u (want 4 + 4 per frame)", (unsigned)len);
+        return;
+    default:
+        snprintf(out, cap, "length %u: content refused by its reader", (unsigned)len);
+        return;
+    }
+    snprintf(out, cap, "length %u (want %u)", (unsigned)len, (unsigned)want);
+}
+
+/* The reason of the last refused load: logged once, kept for the caller. */
+static char s_last_load_error[320];
+
+const char* boot_state_last_load_error(void) { return s_last_load_error; }
+
+#if defined(__GNUC__)
+__attribute__((format(printf, 1, 2)))
+#endif
+static void bs_load_reject(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(s_last_load_error, sizeof s_last_load_error, fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "boot_state: reject — %s\n", s_last_load_error);
 }
 
 static int boot_state_parse_header(const uint8_t* file, size_t file_len,
@@ -1437,19 +1518,30 @@ static int boot_state_load_buffer_impl(const uint8_t* file, size_t file_len,
         (1u<<BS_SEC_IRQ_TIMING)|(1u<<BS_SEC_MEMCTRL);
     uint32_t n_sections = 0;
 
-    if (!psx_mod_snapshot_ready()) return 0;
-    if (!boot_state_check_buffer(file, file_len, bios_checksum, entry_pc,
-                                 reject, sizeof(reject))) {
-        fprintf(stderr, "boot_state: reject — %s\n",
-                reject[0] ? reject : "unknown");
+    s_last_load_error[0] = '\0';
+    if (!psx_mod_snapshot_ready()) {
+        bs_load_reject("host snapshot providers not ready");
         return 0;
     }
-    if (!boot_state_parse_header(file, file_len, &h))
+    if (!boot_state_check_buffer(file, file_len, bios_checksum, entry_pc,
+                                 reject, sizeof(reject))) {
+        bs_load_reject("header %s", reject[0] ? reject : "unknown");
         return 0;
-    if (h.section_count == 0u || h.section_count > BOOT_STATE_MAX_SECTIONS)
+    }
+    if (!boot_state_parse_header(file, file_len, &h)) {
+        bs_load_reject("header_parse");
         return 0;
+    }
+    if (h.section_count == 0u || h.section_count > BOOT_STATE_MAX_SECTIONS) {
+        bs_load_reject("section_count=%u (want 1..%u)", (unsigned)h.section_count,
+                       (unsigned)BOOT_STATE_MAX_SECTIONS);
+        return 0;
+    }
     sections = (BsSection*)calloc(h.section_count, sizeof(*sections));
-    if (!sections) return 0;
+    if (!sections) {
+        bs_load_reject("out of memory for %u sections", (unsigned)h.section_count);
+        return 0;
+    }
 
     cur = file + BOOT_STATE_HEADER_WIRE_BYTES;
     end = file + file_len;
@@ -1467,13 +1559,22 @@ static int boot_state_load_buffer_impl(const uint8_t* file, size_t file_len,
         const uint8_t* payload;
         BsSection* s = &sections[n_sections];
 
-        if ((size_t)(end - cur) < 16u) { ok = 0; break; }
+        if ((size_t)(end - cur) < 16u) {
+            bs_load_reject("truncated: section %u of %u header needs 16 bytes, %zu left (file %zu)",
+                           (unsigned)i + 1u, (unsigned)h.section_count,
+                           (size_t)(end - cur), file_len);
+            ok = 0; break;
+        }
         pst_r_init(&sh, cur, 16);
         if (!pst_r_u32(&sh, &tag) || !pst_r_u32(&sh, &pad) || !pst_r_u64(&sh, &len)) {
+            bs_load_reject("section %u header unreadable", (unsigned)i + 1u);
             ok = 0; break;
         }
         cur += 16;
         if (len > 64u * 1024u * 1024u || (uint64_t)(end - cur) < len) {
+            bs_load_reject("truncated: section %s (0x%02X) length %llu, %zu bytes left (file %zu)",
+                           bs_section_name(tag), (unsigned)tag, (unsigned long long)len,
+                           (size_t)(end - cur), file_len);
             ok = 0; break;
         }
         payload = cur;
@@ -1484,20 +1585,32 @@ static int boot_state_load_buffer_impl(const uint8_t* file, size_t file_len,
             uint32_t raw_len = 0;
             uLong dest_len;
             double t_inf;
-            if (len < 4u) { ok = 0; break; }
+            if (len < 4u) {
+                bs_load_reject("section %s (0x%02X) compressed length %llu (want >= 4)",
+                               bs_section_name(tag), (unsigned)tag, (unsigned long long)len);
+                ok = 0; break;
+            }
             pst_r_init(&lr, payload, 4);
             if (!pst_r_u32(&lr, &raw_len) || raw_len == 0 ||
                 raw_len > 64u * 1024u * 1024u) {
+                bs_load_reject("section %s (0x%02X) inflated length %u (want 1..64 MiB)",
+                               bs_section_name(tag), (unsigned)tag, (unsigned)raw_len);
                 ok = 0; break;
             }
             s->owned = (uint8_t*)malloc(raw_len);
-            if (!s->owned) { ok = 0; break; }
+            if (!s->owned) {
+                bs_load_reject("out of memory inflating section %s (%u bytes)",
+                               bs_section_name(tag), (unsigned)raw_len);
+                ok = 0; break;
+            }
             n_sections++;   /* owned buffer is freed below on every path */
             dest_len = (uLong)raw_len;
             t_inf = boot_state_mono_ms();
             if (uncompress(s->owned, &dest_len, payload + 4,
                            (uLong)(len - 4u)) != Z_OK ||
                 dest_len != (uLong)raw_len) {
+                bs_load_reject("section %s (0x%02X) does not inflate to its %u bytes (corrupt)",
+                               bs_section_name(tag), (unsigned)tag, (unsigned)raw_len);
                 ok = 0;
                 break;
             }
@@ -1506,21 +1619,41 @@ static int boot_state_load_buffer_impl(const uint8_t* file, size_t file_len,
             s->len = raw_len;
         } else if (pad != 0u) {
             /* v3 requires pad==0; v4 unknown/extra flags are a hard reject. */
+            bs_load_reject("section %s (0x%02X) flags 0x%X (want 0 or zlib, version %u)",
+                           bs_section_name(tag), (unsigned)tag, (unsigned)pad,
+                           (unsigned)h.version);
             ok = 0;
             break;
         } else {
-            if (len > 0xffffffffu) { ok = 0; break; }
+            if (len > 0xffffffffu) {
+                bs_load_reject("section %s (0x%02X) length %llu too large",
+                               bs_section_name(tag), (unsigned)tag, (unsigned long long)len);
+                ok = 0; break;
+            }
             n_sections++;
             s->p = payload;
             s->len = (uint32_t)len;
         }
         s->tag = tag;
         if (tag == BS_SEC_MOD_HOST) {
-            if (h.version < BOOT_STATE_VERSION || host_section) { ok = 0; break; }
+            if (h.version < BOOT_STATE_VERSION || host_section) {
+                if (host_section)
+                    bs_load_reject("section MOD_HOST (0x16) appears twice");
+                else
+                    bs_load_reject("section MOD_HOST (0x16) in a version %u state (want %u)",
+                                   (unsigned)h.version, (unsigned)BOOT_STATE_VERSION);
+                ok = 0; break;
+            }
             host_section = s;
         }
-        if (!validate_section(tag, s->p, s->len)) { ok = 0; break; }
+        if (!validate_section(tag, s->p, s->len)) {
+            char why[192];
+            bs_describe_section_refusal(tag, s->p, s->len, why, sizeof why);
+            bs_load_reject("section %s (0x%02X) %s", bs_section_name(tag), (unsigned)tag, why);
+            ok = 0; break;
+        }
         if (tag < 32 && (once & (1u << tag)) && (seen & (1u << tag))) {
+            bs_load_reject("section %s (0x%02X) appears twice", bs_section_name(tag), (unsigned)tag);
             ok = 0; break;
         }
         if (tag == BS_SEC_RAM) ram_section = s;
@@ -1531,13 +1664,27 @@ static int boot_state_load_buffer_impl(const uint8_t* file, size_t file_len,
         uint32_t tcb;
         ok = ram_section && resume_sched_parse(sched_section->p, sched_section->len,
                                                ram_section->p, &tcb);
+        if (!ok)
+            bs_load_reject("section SCHED (0x18) switch-back TCB is not valid in the state's RAM");
     }
-    if (ok && (seen & required) != required)
+    if (ok && (seen & required) != required) {
+        const uint32_t missing = required & ~seen;
+        int first = 0;
+        while (first < 31 && !(missing & (1u << first))) first++;
+        bs_load_reject("missing required section %s (0x%02X) (missing mask 0x%08X)",
+                       bs_section_name((uint32_t)first), (unsigned)first, (unsigned)missing);
         ok = 0;
-    if (ok && h.version >= 9u && !(seen & (1u << BS_SEC_GAME_START)))
+    }
+    if (ok && h.version >= 9u && !(seen & (1u << BS_SEC_GAME_START))) {
+        bs_load_reject("missing section GAME_START (0x12) in a version %u state",
+                       (unsigned)h.version);
         ok = 0;
-    if (ok && h.version >= BOOT_STATE_VERSION && !host_section)
+    }
+    if (ok && h.version >= BOOT_STATE_VERSION && !host_section) {
+        bs_load_reject("missing section MOD_HOST (0x16) in a version %u state",
+                       (unsigned)h.version);
         ok = 0;
+    }
 
     /* PASS 2 -- apply. Every section passed validate_section, whose checks
      * are exactly the preconditions apply_section can fail on, so this pass
@@ -1547,8 +1694,12 @@ static int boot_state_load_buffer_impl(const uint8_t* file, size_t file_len,
         const double t_sec = boot_state_mono_ms();
         if (sections[i].tag == BS_SEC_MOD_HOST) continue;
         if (!apply_section(sections[i].tag, sections[i].p, sections[i].len,
-                           cpu, entry_pc))
+                           cpu, entry_pc)) {
+            bs_load_reject("section %s (0x%02X) length %u failed to apply after validation",
+                           bs_section_name(sections[i].tag), (unsigned)sections[i].tag,
+                           (unsigned)sections[i].len);
             ok = 0;
+        }
         {
             const double dt = boot_state_mono_ms() - t_sec;
             if (sections[i].tag == BS_SEC_RAM) apply_ram_ms += dt;
@@ -1574,7 +1725,7 @@ static int boot_state_load_buffer_impl(const uint8_t* file, size_t file_len,
      * hold a rollback image and decide acceptance before observers see a
      * successful load. Rollback itself must never create a new input segment. */
     if (accept && !accept(cpu->pc)) {
-        fprintf(stderr, "boot_state: reject restored resume pc=0x%08X\n", cpu->pc);
+        bs_load_reject("restored resume pc=0x%08X is not dispatchable", cpu->pc);
         return 0;
     }
     if (notify_loaded)
@@ -1625,24 +1776,37 @@ int boot_state_load_checked(const char* path, uint32_t bios_checksum,
     const double t0 = boot_state_mono_ms();
     double t_after_read;
 
+    s_last_load_error[0] = '\0';
     if (!f) {
-        fprintf(stderr, "boot_state: reject — missing %s\n",
-                path ? path : "(null)");
+        bs_load_reject("missing %s", path ? path : "(null)");
         return 0;
     }
-    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
-    sz = ftell(f);
-    if (sz < (long)BOOT_STATE_HEADER_WIRE_BYTES || sz > 64L * 1024L * 1024L) {
-        fprintf(stderr, "boot_state: reject — bad size %ld for %s\n",
-                sz, path ? path : "(null)");
+    if (fseek(f, 0, SEEK_END) != 0) {
+        bs_load_reject("cannot seek %s", path);
         fclose(f);
         return 0;
     }
-    if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return 0; }
+    sz = ftell(f);
+    if (sz < (long)BOOT_STATE_HEADER_WIRE_BYTES || sz > 64L * 1024L * 1024L) {
+        bs_load_reject("bad size %ld (want %u..64 MiB) for %s",
+                       sz, (unsigned)BOOT_STATE_HEADER_WIRE_BYTES, path);
+        fclose(f);
+        return 0;
+    }
+    if (fseek(f, 0, SEEK_SET) != 0) {
+        bs_load_reject("cannot seek %s", path);
+        fclose(f);
+        return 0;
+    }
     file_len = (size_t)sz;
     file = (uint8_t*)malloc(file_len);
-    if (!file) { fclose(f); return 0; }
+    if (!file) {
+        bs_load_reject("out of memory reading %ld bytes of %s", sz, path);
+        fclose(f);
+        return 0;
+    }
     if (fread(file, 1, file_len, f) != file_len) {
+        bs_load_reject("short read of %s", path);
         free(file);
         fclose(f);
         return 0;
