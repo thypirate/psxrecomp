@@ -70,6 +70,19 @@ inline bool psx_keyboard_seat_should_adopt_pad(int seat, int seat_kind,
     return seat == 0 && seat_kind == 1 && !other_seat_has_pad && !netplay;
 }
 
+/* An adopted pad follows the player's hands: with several pads connected the
+ * first one may be a virtual pad that never sends input (Steam Input's pad
+ * while the game is not started from Steam, a remapper's pad). While seat 1
+ * holds an adopted pad, a press on another pad no seat holds moves the seat
+ * to that pad. An explicitly chosen pad never moves. Never under netplay. */
+inline bool psx_adopted_pad_should_follow(bool adopted, int seat_kind,
+                                          bool event_from_current,
+                                          bool claimed_by_other_seat,
+                                          bool netplay) {
+    return adopted && seat_kind == 2 && !event_from_current &&
+           !claimed_by_other_seat && !netplay;
+}
+
 /* Steam desktop-layout echo guard: while P1's pad is a physical Valve pad
  * and it has input held (or released within the trailing window), keyboard
  * and mouse input is Steam's synthesized echo of that same press and must
