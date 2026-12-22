@@ -166,16 +166,16 @@ static void snapshot_keeps_pickup_relative(void) {
     CHECK(!queued_cmd.pending && irq_flag == CDIRQ_ACK);
 
     /* An impossible window is rejected before the controller changes. */
-    memset(wire + size - 4, 0x7f, 4);
+    memset(wire + size - CDROM_SNAP_CDF7_BYTES - 4, 0x7f, 4);
     CHECK(!cdrom_snapshot_validate(wire, size));
     CHECK(!cdrom_snapshot_read(wire, size));
     CHECK(!queued_cmd.pending && irq_flag == CDIRQ_ACK);
 
     /* A CDF5 state (no window on the wire) still validates and loads. */
     memcpy(wire, after, size);
-    CHECK(cdrom_snapshot_validate(wire, size - CDROM_SNAP_CDF6_BYTES));
+    CHECK(cdrom_snapshot_validate(wire, size - CDROM_SNAP_CDF7_BYTES - CDROM_SNAP_CDF6_BYTES));
     setup();
-    CHECK(cdrom_snapshot_read(wire, size - CDROM_SNAP_CDF6_BYTES));
+    CHECK(cdrom_snapshot_read(wire, size - CDROM_SNAP_CDF7_BYTES - CDROM_SNAP_CDF6_BYTES));
     CHECK(queued_release_due == 0);
     free(wire); free(after);
 }
