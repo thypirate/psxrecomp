@@ -167,8 +167,81 @@ void gr_refresh_backend(void) {
     }
 }
 
+/* ---- Seam debug view (PSX_SEAM_DEBUG, debug command "seam_debug") ----
+ * Shows the lines through characters: cracks between their polygons and holes
+ * in their textures. Debug only, off unless asked for.
+ *   0 off.
+ *   1 every 3D polygon that is not a character is drawn flat magenta. Each
+ *     character polygon (one a title marks for its selective depth test) is
+ *     drawn as usual, over a flat red copy of itself. Magenta inside a
+ *     character = a gap between its polygons (the world behind shows through);
+ *     red = its texture drew nothing there (transparent texel 0x0000).
+ *   2 as 1, but characters flat grey, no texture: only geometry gaps remain,
+ *     so a dark line that is gone here comes from the texture.
+ * 3D = the triangle carries a precise (PGXP) position or a valid depth. The
+ * backend consumes the per-triangle state (precise, perspective, depth) on each
+ * draw, so it is kept here and set again before the second draw. Frame
+ * generation's in-between frames are drawn by the presentation GPU and keep
+ * their normal colours: look with it off. */
+#include "mod_plugins.h"
+#include <stdlib.h>
+#include <string.h>
+static volatile int g_sd_mode = -1;
+static struct { int on; int32_t x[3], y[3]; } g_sd_prec;
+static struct { int on; float q[3]; } g_sd_persp;
+static struct { int flags; float z[3]; } g_sd_depth;
+enum { SD_MAGENTA = 0x7C1F, SD_RED = 0x001F, SD_GREY = 0x4210 };
+static int sd_command(const char *args, char *reply, int cap) {
+    if (args && *args >= '0' && *args <= '2' && !args[1]) g_sd_mode = *args - '0';
+    snprintf(reply, (size_t)cap, "seam_debug=%d", g_sd_mode < 0 ? 0 : g_sd_mode);
+    return 0;
+}
+static int sd_mode(void) {
+    if (g_sd_mode < 0) {
+        const char *e = getenv("PSX_SEAM_DEBUG");
+        const int m = e && *e ? atoi(e) : 0;
+        g_sd_mode = m < 0 ? 0 : m > 2 ? 2 : m;
+    }
+    return g_sd_mode;
+}
+/* 0 not 3D (HUD, sprites, menus), 1 world 3D, 2 character. */
+static int sd_class(void) {
+    if ((g_sd_depth.flags & GR_PGXP_DEPTH_VALID) && (g_sd_depth.flags & GR_PGXP_DEPTH_SELECTIVE)) return 2;
+    return g_sd_prec.on || (g_sd_depth.flags & GR_PGXP_DEPTH_VALID) ? 1 : 0;
+}
+static void sd_replay(void) {
+    if (g_b->set_precise_triangle)
+        g_b->set_precise_triangle(g_sd_prec.on, g_sd_prec.x[0], g_sd_prec.y[0], g_sd_prec.x[1], g_sd_prec.y[1],
+                                  g_sd_prec.x[2], g_sd_prec.y[2]);
+    if (g_b->set_perspective_triangle)
+        g_b->set_perspective_triangle(g_sd_persp.on, g_sd_persp.q[0], g_sd_persp.q[1], g_sd_persp.q[2]);
+    if (g_b->set_depth_triangle)
+        g_b->set_depth_triangle(g_sd_depth.flags, g_sd_depth.z[0], g_sd_depth.z[1], g_sd_depth.z[2]);
+}
+static void sd_consumed(void) {
+    g_sd_prec.on = 0; g_sd_persp.on = 0; g_sd_depth.flags = 0;
+}
+/* Before a triangle draw: returns 1 when the debug view drew it instead. A
+ * textured character triangle in mode 1 gets its red copy here and returns 0. */
+static int sd_triangle(int textured, int x0, int y0, int x1, int y1, int x2, int y2) {
+    const int mode = sd_mode();
+    if (!mode) return 0;
+    const int cls = sd_class();
+    if (cls == 1 || (cls == 2 && mode == 2)) {
+        g_b->draw_flat_triangle(x0, y0, x1, y1, x2, y2, cls == 1 ? SD_MAGENTA : SD_GREY);
+        sd_consumed();
+        return 1;
+    }
+    if (cls == 2 && textured) {
+        g_b->draw_flat_triangle(x0, y0, x1, y1, x2, y2, SD_RED);
+        sd_replay();
+    }
+    sd_consumed();
+    return 0;
+}
+
 /* ---- Dispatch wrappers (one line each; forward to the active backend) ---- */
-void gr_init(uint16_t *vram)                         { gpu_hd_textures_set_vram(vram); g_b->init(vram); g_hd_offset_x = g_hd_offset_y = 0; g_hd_texture_window = 0; g_hd_semi = g_hd_perspective = 0; }
+void gr_init(uint16_t *vram)                         { gpu_hd_textures_set_vram(vram); g_b->init(vram); g_hd_offset_x = g_hd_offset_y = 0; g_hd_texture_window = 0; g_hd_semi = g_hd_perspective = 0; (void)psx_mod_register_command("seam_debug", sd_command); }
 void gr_set_scale(int scale)                         { g_b->set_scale(scale); }
 int  gr_scale(void)                                  { return g_b->scale(); }
 void gr_set_texture_filter(int bilinear)             { g_b->set_texture_filter(bilinear); }
@@ -179,11 +252,15 @@ void gr_set_texture_window(uint32_t raw)             { g_b->set_texture_window(r
 void gr_set_color_modulation(int r, int g, int b, int raw) { g_b->set_color_modulation(r, g, b, raw); }
 void gr_set_precise_triangle(int enabled, int32_t x0, int32_t y0, int32_t x1, int32_t y1,
                              int32_t x2, int32_t y2) {
+    g_sd_prec.on = enabled;
+    g_sd_prec.x[0] = x0; g_sd_prec.y[0] = y0; g_sd_prec.x[1] = x1; g_sd_prec.y[1] = y1;
+    g_sd_prec.x[2] = x2; g_sd_prec.y[2] = y2;
     if (g_b->set_precise_triangle)
         g_b->set_precise_triangle(enabled, x0, y0, x1, y1, x2, y2);
 }
 void gr_set_perspective_triangle(int enabled, float q0, float q1, float q2) {
     g_hd_perspective = enabled && q0 > 0 && q1 > 0 && q2 > 0;
+    g_sd_persp.on = enabled; g_sd_persp.q[0] = q0; g_sd_persp.q[1] = q1; g_sd_persp.q[2] = q2;
     if (g_b->set_perspective_triangle)
         g_b->set_perspective_triangle(enabled, q0, q1, q2);
 }
@@ -194,6 +271,7 @@ void gr_set_polygon_rect(int on) {
     if (g_b->set_polygon_rect) g_b->set_polygon_rect(on);
 }
 void gr_set_depth_triangle(int enabled, float z0, float z1, float z2) {
+    g_sd_depth.flags = enabled; g_sd_depth.z[0] = z0; g_sd_depth.z[1] = z1; g_sd_depth.z[2] = z2;
     if (g_b->set_depth_triangle)
         g_b->set_depth_triangle(enabled, z0, z1, z2);
 }
@@ -214,13 +292,15 @@ void gr_copy_rect(int sx, int sy, int dx, int dy, int w, int h) {
     gpu_hd_textures_end_copy();
 }
 void gr_draw_flat_triangle(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t c) {
-    g_b->draw_flat_triangle(x0, y0, x1, y1, x2, y2, c);
+    if (!sd_triangle(0, x0, y0, x1, y1, x2, y2))
+        g_b->draw_flat_triangle(x0, y0, x1, y1, x2, y2, c);
     hd_invalidate_triangle(x0, y0, x1, y1, x2, y2);
     g_hd_perspective = 0;
 }
 void gr_draw_gouraud_triangle(int x0, int y0, uint16_t c0, int x1, int y1, uint16_t c1,
                               int x2, int y2, uint16_t c2) {
-    g_b->draw_gouraud_triangle(x0, y0, c0, x1, y1, c1, x2, y2, c2);
+    if (!sd_triangle(0, x0, y0, x1, y1, x2, y2))
+        g_b->draw_gouraud_triangle(x0, y0, c0, x1, y1, c1, x2, y2, c2);
     hd_invalidate_triangle(x0, y0, x1, y1, x2, y2);
     g_hd_perspective = 0;
 }
@@ -228,8 +308,9 @@ void gr_draw_textured_triangle(int x0, int y0, int u0, int v0, int x1, int y1, i
                                int x2, int y2, int u2, int v2,
                                uint16_t clut_x, uint16_t clut_y, uint16_t texpage) {
     hd_observe_triangle(x0,y0,u0,v0,x1,y1,u1,v1,x2,y2,u2,v2,clut_x,clut_y,texpage);
-    g_b->draw_textured_triangle(x0, y0, u0, v0, x1, y1, u1, v1, x2, y2, u2, v2,
-                                clut_x, clut_y, texpage);
+    if (!sd_triangle(1, x0, y0, x1, y1, x2, y2))
+        g_b->draw_textured_triangle(x0, y0, u0, v0, x1, y1, u1, v1, x2, y2, u2, v2,
+                                    clut_x, clut_y, texpage);
     hd_invalidate_triangle(x0, y0, x1, y1, x2, y2);
     g_hd_perspective = 0;
 }
@@ -239,8 +320,9 @@ void gr_draw_shaded_textured_triangle(int x0, int y0, int u0, int v0, uint32_t c
                                       uint16_t clut_x, uint16_t clut_y,
                                       uint16_t texpage, int raw) {
     hd_observe_triangle(x0,y0,u0,v0,x1,y1,u1,v1,x2,y2,u2,v2,clut_x,clut_y,texpage);
-    g_b->draw_shaded_textured_triangle(x0, y0, u0, v0, c0, x1, y1, u1, v1, c1,
-                                       x2, y2, u2, v2, c2, clut_x, clut_y, texpage, raw);
+    if (!sd_triangle(1, x0, y0, x1, y1, x2, y2))
+        g_b->draw_shaded_textured_triangle(x0, y0, u0, v0, c0, x1, y1, u1, v1, c1,
+                                           x2, y2, u2, v2, c2, clut_x, clut_y, texpage, raw);
     hd_invalidate_triangle(x0, y0, x1, y1, x2, y2);
     g_hd_perspective = 0;
 }
