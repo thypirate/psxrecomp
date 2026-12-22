@@ -96,7 +96,9 @@ int main(void) {
 
     /* Use the actual GPU wire snapshot and frontend load notification.
      * The current snapshot keeps partial coverage, not the later live rows. */
-    uint8_t snapshot[sizeof s_pass_regs];
+    /* The GPU section is 772 bytes since the draw-time timeline (c0c18ad61),
+     * more than the 512-byte s_pass_regs this buffer used to borrow its size from. */
+    uint8_t snapshot[4096];
     uint32_t snapshot_size = gpu_snapshot_bytes();
     assert(snapshot_size <= sizeof snapshot);
     gpu_snapshot_write(snapshot);

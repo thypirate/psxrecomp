@@ -816,17 +816,19 @@ int savestate_slot_compatible(int slot, char* reason, size_t reason_cap) {
 }
 
 /* 1 when the file's header carries this build's integrity key. Reads the
- * header only; no machine state is touched. */
-static int state_file_header_ok(const char* path) {
+ * header only; no machine state is touched. On 0, reason says why. */
+static int state_file_header_ok(const char* path, char* reason, size_t reason_cap) {
     uint8_t head[256];
-    char reason[160];
     size_t got;
     FILE* f = fopen(path, "rb");
-    if (!f) return 0;
+    if (!f) {
+        snprintf(reason, reason_cap, "cannot open");
+        return 0;
+    }
     got = fread(head, 1, sizeof(head), f);
     fclose(f);
     return boot_state_check_buffer(head, got, s_bios_checksum, s_entry_pc,
-                                   reason, sizeof(reason));
+                                   reason, reason_cap);
 }
 
 static int read_state_file(const char* path, uint8_t** data_out, size_t* size_out) {
@@ -1016,7 +1018,12 @@ int savestate_request_load_file_quiet(const char* path) {
     size_t size;
     char reason[160] = {0};
     int ok;
-    if (!path || !read_state_file(path, &data, &size)) return 0;
+    if (!path) return 0;
+    if (!read_state_file(path, &data, &size)) {
+        fprintf(stderr, "savestate: cannot load '%s': cannot read the file "
+                        "(missing, empty or over 16 MiB)\n", path);
+        return 0;
+    }
     ok = boot_state_check_buffer(data, size, s_bios_checksum, s_entry_pc,
                                  reason, sizeof(reason));
     if (ok) {
@@ -1334,8 +1341,8 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
             clear_load_blob();
             if (!loaded) {
                 fprintf(stderr,
-                        "savestate: LOAD FAILED blob (%zu bytes, entry=%08X)\n",
-                        blob_len, (unsigned)s_entry_pc);
+                        "savestate: LOAD FAILED blob (%zu bytes, entry=%08X): %s\n",
+                        blob_len, (unsigned)s_entry_pc, boot_state_last_load_error());
                 s_load_failed = 1;
                 if (!quiet) psx_frontend_on_savestate_notify(1, slot, 0);
             }
@@ -1347,20 +1354,27 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
              * event. Nothing is mounted for a state this build cannot load. */
             const int state_disc = slot_view_disc(slot);
             char refusal[160];
+            char header_reason[256];
+            const char* why = NULL;
             refusal[0] = '\0';
+            header_reason[0] = '\0';
             if (state_disc == s_disc_number) {
                 loaded = boot_state_load_checked(path, s_bios_checksum, s_entry_pc,
                                                  cpu, savestate_resume_pc_ok);
-            } else if (!state_file_header_ok(path)) {
+                why = boot_state_last_load_error();
+            } else if (!state_file_header_ok(path, header_reason, sizeof header_reason)) {
                 fprintf(stderr, "savestate: slot %d (disc %d) is not a state of this build\n",
                         slot, state_disc);
+                why = header_reason;
             } else if (!cdrom_disc_restore_begin(local_disc_for_token(state_disc))) {
                 snprintf(refusal, sizeof(refusal),
                          "This state needs disc %d, which could not be mounted",
                          state_disc);
+                why = refusal;
             } else {
                 loaded = boot_state_load_checked(path, s_bios_checksum, s_entry_pc,
                                                  cpu, savestate_resume_pc_ok);
+                why = boot_state_last_load_error();
                 /* A refused load puts the previous disc back before the
                  * rollback below restores the machine that ran on it. */
                 cdrom_disc_restore_end(loaded);
@@ -1376,8 +1390,8 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
             }
             if (!loaded) {
                 fprintf(stderr,
-                        "savestate: LOAD FAILED slot %d %s\n",
-                        slot, path);
+                        "savestate: LOAD FAILED slot %d %s: %s\n",
+                        slot, path, why && why[0] ? why : "unknown");
                 s_load_failed = 1;
                 if (refusal[0]) {
                     fprintf(stderr, "savestate: %s\n", refusal);

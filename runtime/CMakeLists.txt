@@ -467,6 +467,14 @@ if(BUILD_TESTING)
         target_link_options(boot_state_resume_sections_test PRIVATE -flto -Wl,--gc-sections)
         target_link_libraries(boot_state_resume_sections_test PRIVATE ZLIB::ZLIB)
         add_test(NAME boot_state_resume_sections_test COMMAND boot_state_resume_sections_test)
+        # A refused state load names its reason (section, got/want, header word).
+        add_executable(boot_state_load_reason_test tests/test_boot_state_load_reason.c src/mod_snapshot.c)
+        target_include_directories(boot_state_load_reason_test PRIVATE include src)
+        target_compile_definitions(boot_state_load_reason_test PRIVATE PSX_COSIM=1)
+        target_compile_options(boot_state_load_reason_test PRIVATE -O2 -flto -ffunction-sections -fdata-sections -UNDEBUG)
+        target_link_options(boot_state_load_reason_test PRIVATE -flto -Wl,--gc-sections)
+        target_link_libraries(boot_state_load_reason_test PRIVATE ZLIB::ZLIB)
+        add_test(NAME boot_state_load_reason_test COMMAND boot_state_load_reason_test)
         add_executable(boot_state_resume_sections_nodebug_test tests/test_boot_state_resume_sections.c src/mod_snapshot.c)
         target_include_directories(boot_state_resume_sections_nodebug_test PRIVATE include src)
         target_compile_definitions(boot_state_resume_sections_nodebug_test PRIVATE PSX_COSIM=1 PSX_NO_DEBUG_TOOLS=1)
@@ -1823,7 +1831,8 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_executable(depth24_present_hold_exec_test
         tests/test_depth24_present_hold_exec.c
         src/psx_video_timing.c
-        src/gpu_timeline.c)
+        src/gpu_timeline.c
+        src/gpu_timing.c)
     target_include_directories(depth24_present_hold_exec_test PRIVATE include src)
     if(MINGW)
         target_compile_options(depth24_present_hold_exec_test PRIVATE -flto)
@@ -1843,7 +1852,8 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_executable(depth24_row_policy_test
         tests/test_depth24_row_policy.c
         src/psx_video_timing.c
-        src/gpu_timeline.c)
+        src/gpu_timeline.c
+        src/gpu_timing.c)
     target_include_directories(depth24_row_policy_test PRIVATE include src)
     if(MINGW)
         target_compile_options(depth24_row_policy_test PRIVATE -flto)
@@ -1856,6 +1866,27 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
             $<IF:$<PLATFORM_ID:Darwin>,-Wl$<COMMA>-dead_strip,-Wl$<COMMA>--gc-sections>)
     endif()
     add_test(NAME depth24_row_policy_test COMMAND depth24_row_policy_test)
+
+    # Savestate GPU section: the current format round-trips, the legacy format
+    # (before the draw-time timeline) loads with an idle GPU, any other length
+    # is refused with a reason.
+    add_executable(gpu_snapshot_legacy_test
+        tests/test_gpu_snapshot_legacy.c
+        src/psx_video_timing.c
+        src/gpu_timeline.c
+        src/gpu_timing.c)
+    target_include_directories(gpu_snapshot_legacy_test PRIVATE include src)
+    if(MINGW)
+        target_compile_options(gpu_snapshot_legacy_test PRIVATE -flto)
+        target_link_options(gpu_snapshot_legacy_test PRIVATE -flto)
+    endif()
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(gpu_snapshot_legacy_test PRIVATE
+            -ffunction-sections -fdata-sections)
+        target_link_options(gpu_snapshot_legacy_test PRIVATE
+            $<IF:$<PLATFORM_ID:Darwin>,-Wl$<COMMA>-dead_strip,-Wl$<COMMA>--gc-sections>)
+    endif()
+    add_test(NAME gpu_snapshot_legacy_test COMMAND gpu_snapshot_legacy_test)
 
     add_executable(ws_view_anchor_test tests/test_ws_view_anchor.c)
     add_executable(ws_view_anchor_gpu_test tests/test_ws_view_anchor_gpu.c

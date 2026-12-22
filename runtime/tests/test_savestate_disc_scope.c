@@ -66,6 +66,7 @@ int boot_state_load_buffer_checked(const uint8_t* data, size_t size, uint32_t bi
     cpu->pc = RESUME_PC;
     return 1;
 }
+const char* boot_state_last_load_error(void) { return "fixture refusal"; }
 int boot_state_load_buffer_quiet(const uint8_t* data, size_t size, uint32_t bios,
                                  uint32_t entry, CPUState* cpu) {
     (void)data; (void)size; (void)bios; (void)entry; (void)cpu;
