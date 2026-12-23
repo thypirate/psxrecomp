@@ -4348,6 +4348,14 @@ static void gpu_timing_charge_segment(int32_t x0, int32_t y0, int32_t x1, int32_
                        gpu_timing_scaled(gpu_timing_line_cost(x0, y0, x1, y1)));
 }
 
+/* The last GP1(08h) word and whether it is known. Many titles write the same
+ * display mode every frame (Spider-Man, from its per-frame display setup). Only
+ * a write that changes the mode moves VRAM ownership, so only that one needs
+ * the backend's display-mode transition (a render-thread sync point). Unknown
+ * after a GPU reset and a savestate load, so the next write always counts. */
+static uint32_t s_gp1_mode_last;
+static int s_gp1_mode_known;
+
 static void gpu_reset_state(int clear_vram) {
     ws_reset_scene_history();
     if (clear_vram) {
@@ -4450,6 +4458,7 @@ static void gpu_reset_state(int clear_vram) {
     s_d24_present_skip = 0;
     s_d24_prev_disp_h = 0;
     depth24_reset_rows();
+    s_gp1_mode_known = 0;
     gr_display_mode_changed();
 }
 
@@ -4831,6 +4840,7 @@ void gpu_depth24_on_savestate_loaded(void) {
      * Upload span / prev_h were restored from the GPU snap. */
     s_d24_present_hold = 0;
     s_d24_present_skip = 0;
+    s_gp1_mode_known = 0;  /* the restored mode is not the last write seen */
     /* Row coverage and its stream latch were restored with the GPU snapshot.
      * Clearing them here would black out already-restored movie pixels. */
 }
@@ -8853,8 +8863,12 @@ static void gp1_display_mode(uint32_t val) {
     reverse_flag = (val >> 7) & 1;
     /* Hand VRAM ownership over now, in command order. Waiting for the next
      * CPU->VRAM write let a GP0 copy or draw issued after a 24-bit to 15-bit
-     * switch be wiped by the late movie-band clear. */
-    gr_display_mode_changed();
+     * switch be wiped by the late movie-band clear. A repeat of the same mode
+     * changes nothing, so it is not a transition. */
+    if (!s_gp1_mode_known || val != s_gp1_mode_last)
+        gr_display_mode_changed();
+    s_gp1_mode_last = val;
+    s_gp1_mode_known = 1;
 }
 
 static void gp1_get_info(uint32_t val) {

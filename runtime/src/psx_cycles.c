@@ -739,6 +739,14 @@ static int      s_idle_have_snap = 0; /* GPR snapshot valid for s_idle_pc */
 static uint32_t s_idle_gpr[32];
 static uint32_t s_idle_hi = 0, s_idle_lo = 0;
 static int      s_idle_progress_reg = -2; /* -2 unknown, -1 stable, 1..31 countdown */
+/* A scaled CPU ([timing] guest_cycle_scale) charges a fractional cost per
+ * instruction, so a pure poll loop's pass costs 2, 1, 2, 2, 1, ... cycles: the
+ * same cycles repeat every P passes (the scale's carry pattern), never the same
+ * count on two passes in a row. s_idle_period is P (1 = the classic equal
+ * quantum); s_idle_quantum is then the cycles of one whole period. */
+static uint32_t s_idle_period = 1;
+static uint32_t s_idle_qhist[8];
+static uint32_t s_idle_qhist_n = 0;
 static int32_t  s_idle_progress_delta = 0;
 static uint64_t s_idle_last_cycle = 0;
 static uint64_t s_idle_last_stores = 0;
@@ -859,6 +867,8 @@ static int idle_stores_ok(uint64_t stores_now, int ext, uint32_t *addr, uint32_t
 static void idle_reset_progress(void) {
     s_idle_streak = 0;
     s_idle_quantum = 0;
+    s_idle_period = 1;
+    s_idle_qhist_n = 0;
     s_idle_progress_reg = -2;
     s_idle_progress_delta = 0;
     s_idle_mem_progress = 0;
@@ -872,6 +882,13 @@ void psx_idle_skip_set_audited_only(int enabled) {
     idle_reset_progress();
     if (s_idle_audited_only) *s_track = 0;
 }
+
+/* Why the detector did not skip, per check (debug server idle_skip "why"):
+ * 0 bail, 1 new pc, 2 same pc but stores/mmio, 3 baseline taken, 4 streak up,
+ * 5 shape reset, 6 streak short, 7 multi-edge without counter, 8 event inside
+ * lag, 9 event within one pass, 10 k 0 or too far, 11 skipped. */
+uint64_t g_idle_why[12];
+uint32_t g_idle_why_pc, g_idle_why_quantum, g_idle_why_streak;
 
 void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
 #ifdef PSX_COSIM
@@ -904,6 +921,7 @@ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
     }
     if (check_pc == 0 || psx_get_in_exception() || g_psx_call_bail ||
         g_precise_mode || g_ls_mode != 0) {
+        g_idle_why[0]++;
         s_idle_pc = 0;
         s_idle_streak = 0;
         s_idle_have_snap = 0;
@@ -961,13 +979,49 @@ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
         }
         uint32_t quantum = (uint32_t)(cyc - s_idle_last_cycle);
         if (progress_reg != -2 && quantum > 0 && quantum <= IDLE_QUANTUM_MAX) {
-            if (quantum == s_idle_quantum &&
+            g_idle_why[4]++;
+            /* Pass history for the periodic (scaled) shape: an invariant
+             * loop (no countdown, no counter store, one edge per pass). */
+            const int plain = progress_reg == -1 && !mem_progress && s_idle_edges == 0;
+            uint32_t period = 0, period_q = 0;
+            if (plain) {
+                for (int i = 7; i > 0; i--) s_idle_qhist[i] = s_idle_qhist[i - 1];
+                s_idle_qhist[0] = quantum;
+                if (s_idle_qhist_n < 8u) s_idle_qhist_n++;
+                for (uint32_t pp = 2; pp <= 4 && !period; pp++) {
+                    if (s_idle_qhist_n < 2u * pp) break;
+                    uint32_t sum = 0; int same = 1;
+                    for (uint32_t j = 0; j < pp; j++) {
+                        if (s_idle_qhist[j] != s_idle_qhist[j + pp]) { same = 0; break; }
+                        sum += s_idle_qhist[j];
+                    }
+                    if (same) { period = pp; period_q = sum; }
+                }
+            } else {
+                s_idle_qhist_n = 0;
+            }
+            if (quantum == s_idle_quantum && s_idle_period == 1 &&
                 progress_reg == s_idle_progress_reg &&
                 progress_delta == s_idle_progress_delta &&
                 mem_progress == s_idle_mem_progress &&
                 s_idle_edges == s_idle_iter_edges) {
                 if (s_idle_streak < 1000000u) s_idle_streak++;
+            } else if (period && period_q <= IDLE_QUANTUM_MAX) {
+                /* Periodic: a pass that keeps the same period and period sum
+                 * extends the streak; a change of either starts it again. */
+                if (s_idle_period == period && s_idle_quantum == period_q &&
+                    progress_reg == s_idle_progress_reg) {
+                    if (s_idle_streak < 1000000u) s_idle_streak++;
+                } else {
+                    s_idle_period = period;
+                    s_idle_quantum = period_q;
+                    s_idle_progress_reg = progress_reg;
+                    s_idle_progress_delta = progress_delta;
+                    s_idle_mem_progress = mem_progress;
+                    s_idle_streak = 1;
+                }
             } else {
+                s_idle_period = 1;
                 s_idle_quantum = quantum;
                 s_idle_progress_reg = progress_reg;
                 s_idle_progress_delta = progress_delta;
@@ -975,6 +1029,7 @@ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
                 s_idle_streak = 1;
             }
         } else {
+            g_idle_why[5]++;
             idle_reset_progress();
         }
         s_idle_store_addr = st_addr;
@@ -987,6 +1042,7 @@ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
          * take the baseline snapshot; the next hit can compare. Defers the
          * 31-GPR copy away from branchy VLC/decode edges that change resume
          * PC every check (pure host cost, never skipped). */
+        g_idle_why[3]++;
         idle_snapshot_regs(cpu);
         s_idle_have_snap = 1;
         s_idle_store_addr = st_addr;
@@ -994,6 +1050,7 @@ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
         s_idle_iter_edges = s_idle_edges;
         idle_reset_progress();
     } else {
+        g_idle_why[check_pc == s_idle_pc ? 2 : 1]++;
         s_idle_pc = check_pc;
         idle_reset_progress();
         s_idle_have_snap = 0;
@@ -1004,33 +1061,34 @@ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
     s_idle_last_stores = g_guest_store_count;
     s_idle_last_mmio   = g_mmio_access_count;
 
-    if (s_idle_streak < IDLE_STREAK_MIN) return;
+    g_idle_why_pc = s_idle_pc; g_idle_why_quantum = s_idle_quantum; g_idle_why_streak = s_idle_streak;
+    if (s_idle_streak < IDLE_STREAK_MIN) { g_idle_why[6]++; return; }
     /* Several edges per pass are accepted only for the store-counter shape
      * (v_wait). Multi-edge loops with no counter store -- OpenBIOS's
      * 0xBFC057C0 poll, kernel 0x16BC -- moved R4's boot timing when skipped
      * (frame 192, cyc +3857), so they keep running for real. */
-    if (s_idle_iter_edges && !s_idle_mem_progress) return;
+    if (s_idle_iter_edges && !s_idle_mem_progress) { g_idle_why[7]++; return; }
     uint32_t q = s_idle_quantum;
     uint32_t dist = devices_cycles_to_next_idle_event();
     /* The devices report distances from where they were last serviced
      * (s_devices_synced_cycle), which can trail psx_cycle_count by a few
-     * hundred cycles. For the store-counter shape, measure from now: an
+     * hundred cycles. Measure from now for every shape: an
      * overstated distance lands the skip after the event and delivers the
      * IRQ late (R4 boot, frame 961: +402 cycles). */
 #if !defined(PSX_OBSERVATION_TIME) || !PSX_OBSERVATION_TIME
-    if (s_idle_iter_edges || s_idle_mem_progress) {
+    {
         const uint64_t lag = psx_cycle_count > s_devices_synced_cycle
             ? psx_cycle_count - s_devices_synced_cycle : 0;
-        if ((uint64_t)dist <= lag) return;
+        if ((uint64_t)dist <= lag) { g_idle_why[8]++; return; }
         dist -= (uint32_t)lag;
     }
 #endif
-    if (dist <= q) return;               /* one real iteration reaches it */
+    if (dist <= q) { g_idle_why[9]++; return; }  /* one real iteration reaches it */
     uint32_t k;
-    if (s_idle_iter_edges == 0)
-        k = (dist + q - 1u) / q;         /* first check boundary >= event */
-    else
-        k = (dist - 1u) / q;             /* land on the anchor before it */
+    /* Land on an anchor strictly before the event (whole periods when the
+     * pass cost repeats with a period): the real passes then reach the event
+     * and take the interrupt at the same edge as without the skip. */
+    k = (dist - 1u) / q;
     if (s_idle_progress_reg > 0) {
         uint32_t value = cpu->gpr[s_idle_progress_reg];
         uint32_t max_k = value > 1u ? value - 1u : 0u;
@@ -1040,9 +1098,10 @@ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
         uint32_t max_k = (int32_t)s_idle_store_val > 1 ? s_idle_store_val - 1u : 0u;
         if (k > max_k) k = max_k;
     }
-    if (k == 0) return;
+    if (k == 0) { g_idle_why[10]++; return; }
     uint64_t skip = (uint64_t)k * q;
-    if (skip > IDLE_SKIP_MAX_CYCLES) return;
+    if (skip > IDLE_SKIP_MAX_CYCLES) { g_idle_why[10]++; return; }
+    g_idle_why[11]++;
 
     if (s_idle_progress_reg > 0)
         cpu->gpr[s_idle_progress_reg] -= k;

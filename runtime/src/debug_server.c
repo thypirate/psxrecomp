@@ -16925,15 +16925,22 @@ static void handle_idle_skip(int id, const char *json)
     extern int      g_idle_skip_enabled;
     extern uint64_t g_idle_skip_count, g_idle_skip_cycles;
     extern uint32_t g_idle_skip_last_pc, g_idle_skip_last_quantum;
+    extern uint64_t g_idle_why[12];
+    extern uint32_t g_idle_why_pc, g_idle_why_quantum, g_idle_why_streak;
     int en = json_get_int(json, "enable", -1);
     if (en == 0 || en == 1) g_idle_skip_enabled = en;
+    char why[512]; int n = 0;
+    for (int i = 0; i < 12 && n < (int)sizeof why - 24; i++)
+        n += snprintf(why + n, sizeof why - (size_t)n, "%s%llu", i ? "," : "", (unsigned long long)g_idle_why[i]);
     send_fmt("{\"id\":%d,\"ok\":true,\"enabled\":%d,"
              "\"skips\":%llu,\"cycles_skipped\":%llu,"
-             "\"last_pc\":\"0x%08X\",\"last_quantum\":%u}",
+             "\"last_pc\":\"0x%08X\",\"last_quantum\":%u,"
+             "\"why\":[%s],\"why_pc\":\"0x%08X\",\"why_quantum\":%u,\"why_streak\":%u}",
              id, g_idle_skip_enabled,
              (unsigned long long)g_idle_skip_count,
              (unsigned long long)g_idle_skip_cycles,
-             g_idle_skip_last_pc, g_idle_skip_last_quantum);
+             g_idle_skip_last_pc, g_idle_skip_last_quantum,
+             why, g_idle_why_pc, g_idle_why_quantum, g_idle_why_streak);
 }
 
 /* starv_ring: query the always-on starvation/PC-sample ring (16K entries,
