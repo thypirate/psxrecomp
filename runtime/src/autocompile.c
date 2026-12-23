@@ -255,10 +255,26 @@ static HANDLE           s_proc = NULL;
 /* Kill-on-close job tying the whole cmd->python->gcc compile tree to this
  * process: any exit path (including a crash) closes the handle and the kernel
  * reaps the tree, so a compiler can never keep writing into the cache after
- * the runtime is gone. Owned exclusively by the emulation thread. */
+ * the runtime is gone. The watcher thread creates it and publishes it under
+ * s_out_lock together with s_proc; from then on only the emulation thread
+ * uses or closes it (shutdown, or poll_main after joining the watcher). */
 static HANDLE           s_job = NULL;
 static HANDLE           s_watch_thread = NULL;
 static HANDLE           s_prepare_thread = NULL;
+/* The compiler start (environment block, pipe, job, CreateProcess) runs on the
+ * watcher thread; the emulation thread only queues the run. Measured on Syphon
+ * Filter 2 (2026-12-22) when it ran on the emulation thread: CreateProcessA
+ * was nearly the whole start (193 of 194 ms, 470 of 470 ms); the environment
+ * block, pipe, job and thread starts were each under 0.3 ms. s_launch_failed
+ * (guarded by s_out_lock) tells poll_main that the run ended because no child
+ * could be started. */
+static int              s_launch_failed = 0;
+/* A request the provider accepted whose child could not be started is kept and
+ * started again by poll_main once the retry gate opens, as the caller used to
+ * retry a request that returned 0. Emulation thread only. */
+static int              s_relaunch_pending = 0;
+static unsigned         s_relaunch_failures = 0;
+#define AC_RELAUNCH_MAX 3u
 
 typedef struct PublishItem {
     struct PublishItem *next;
@@ -765,10 +781,180 @@ void autocompile_test_discard_all(void) {
 }
 #endif
 
-typedef struct { HANDLE read_pipe; HANDLE proc; } WatchCtx;
+/* Everything the watcher needs to start the child, copied on the emulation
+ * thread when the run is queued, so a later autocompile_configure() cannot
+ * change a start that is already under way. */
+typedef struct {
+    HANDLE read_pipe;
+    HANDLE proc;
+    char   cmdline[sizeof(s_cmd) + 32];   /* grows with s_cmd: the wrapper must never be the new truncation point */
+    char   cwd[sizeof(s_cwd)];
+    char   cache_dir[sizeof(s_cache_dir)];
+    char   captures[sizeof(s_captures)];
+} WatchCtx;
+
+/* Start the compiler child for one queued run (watcher thread). On success the
+ * child runs, ctx->read_pipe/ctx->proc are set, and s_proc/s_job are published
+ * under s_out_lock. On failure nothing is left open and 0 is returned; the
+ * emulation thread accounts the failure in poll_main. */
+static int ac_spawn_child(WatchCtx *ctx) {
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+    HANDLE rd = NULL, wr = NULL;
+    if (!CreatePipe(&rd, &wr, &sa, 0))
+        return 0;
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+
+    /* Pin the WRITE cache + READ captures to the loader's canonical locations.
+     * Set on the PARENT env so the child (CreateProcessA lpEnvironment=NULL =>
+     * inherit) sees them; compile_overlays.py / coverage_vault.py prefer these
+     * over any CLI --out-dir/--captures, so the cache can never drift from where
+     * the loader reads. This is THE fix for the read/write-location divergence.
+     * (SetEnvironmentVariableA changes the process block under the PEB lock;
+     * the CRT's getenv copy is not touched, so no other thread can see a torn
+     * value.) */
+    if (ctx->cache_dir[0]) SetEnvironmentVariableA("PSX_OVERLAY_CACHE_DIR", ctx->cache_dir);
+    if (ctx->captures[0])  SetEnvironmentVariableA("PSX_OVERLAY_CAPTURES",  ctx->captures);
+    SetEnvironmentVariableA("PSX_OVERLAY_LIVE_AUTOCOMPILE", "1");
+    /* Pin the FLAVOR the same way: the tool's --flavor defaults to 0 (play),
+     * so an instrumented (flavor 2) runtime spawned a compile whose shards it
+     * could never load — the loader's flavor guard rejected them and EVERY
+     * overlay ran interpreted, forever, on debug builds. The child must
+     * always write the flavor this runtime reads. */
+    {
+        char flavor_buf[16];
+        snprintf(flavor_buf, sizeof flavor_buf, "%d", (int)PSX_OVERLAY_FLAVOR);
+        SetEnvironmentVariableA("PSX_OVERLAY_FLAVOR", flavor_buf);
+    }
+    /* And the ARCHITECTURE: shards must be this runtime's "<os>-<arch>"
+     * (overlay_loader.h), whatever the Python or the compiler binary runs as.
+     * On Windows the bundled Python, MinGW gcc and tcc are all x64, so this
+     * names what the tool derives anyway; on macOS it is what makes an x64
+     * runtime under Rosetta get x86_64 shards from an arm64-only clang. */
+    SetEnvironmentVariableA("PSX_OVERLAY_ARCH_ABI", PSX_OVERLAY_ARCH_ABI);
+
+    STARTUPINFOEXA si;
+    memset(&si, 0, sizeof(si));
+    si.StartupInfo.cb = sizeof(si);
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdOutput = wr;
+    si.StartupInfo.hStdError  = wr;
+    /* Only the log pipe belongs to the compiler. With inheritance on and no
+     * handle list the child gets every inheritable handle open at this
+     * instant (every fopen() handle is one), and an open save, replay or
+     * settings file then cannot be renamed or removed until the compile run
+     * ends. Without the list no child is started; the provider retries. */
+    HANDLE inherit_list[1] = { wr };   /* stdout and stderr share it */
+    SIZE_T attr_size = 0;
+    (void)InitializeProcThreadAttributeList(NULL, 1, 0, &attr_size);
+    si.lpAttributeList = attr_size
+        ? (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), 0, attr_size)
+        : NULL;
+    if (!si.lpAttributeList ||
+        !InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &attr_size)) {
+        if (si.lpAttributeList) HeapFree(GetProcessHeap(), 0, si.lpAttributeList);
+        CloseHandle(wr); CloseHandle(rd);
+        return 0;
+    }
+    if (!UpdateProcThreadAttribute(si.lpAttributeList, 0,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit_list, sizeof(inherit_list),
+            NULL, NULL)) {
+        DeleteProcThreadAttributeList(si.lpAttributeList);
+        HeapFree(GetProcessHeap(), 0, si.lpAttributeList);
+        CloseHandle(wr); CloseHandle(rd);
+        return 0;
+    }
+    PROCESS_INFORMATION pi;
+    memset(&pi, 0, sizeof(pi));
+    /* Kill-on-close job for the whole compile tree. Created before the child
+     * and assigned while the child is still SUSPENDED, so cmd.exe cannot spawn
+     * python/gcc grandchildren outside the job. If job setup fails (rare),
+     * proceed without it — the shutdown path still terminates the direct
+     * child; only crash-orphan protection is lost. */
+    HANDLE job = CreateJobObjectA(NULL, NULL);
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli;
+        memset(&jeli, 0, sizeof(jeli));
+        jeli.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation,
+                                     &jeli, sizeof(jeli))) {
+            CloseHandle(job);
+            job = NULL;
+        }
+    }
+
+    /* Compilation is opportunistic: it must never outrank the interpreter that
+     * keeps the current frame alive. cmd -> python -> gcc inherit below-normal
+     * priority, while the live compile script also defaults to one worker. */
+    char *child_env = ctx->cache_dir[0] ? ac_child_environment(ctx->cache_dir) : NULL;
+    if (ctx->cache_dir[0] && !child_env) {
+        DeleteProcThreadAttributeList(si.lpAttributeList);
+        HeapFree(GetProcessHeap(), 0, si.lpAttributeList);
+        if (job) CloseHandle(job);
+        CloseHandle(rd); CloseHandle(wr);
+        return 0;
+    }
+    BOOL ok = CreateProcessA(NULL, ctx->cmdline, NULL, NULL, TRUE,
+                             CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS |
+                                 CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
+                             child_env, ctx->cwd[0] ? ctx->cwd : NULL,
+                             &si.StartupInfo, &pi);
+    DeleteProcThreadAttributeList(si.lpAttributeList);
+    HeapFree(GetProcessHeap(), 0, si.lpAttributeList);
+    free(child_env);
+    CloseHandle(wr);
+    if (!ok) {
+        if (job) CloseHandle(job);
+        CloseHandle(rd);
+        return 0;
+    }
+    if (job && !AssignProcessToJobObject(job, pi.hProcess)) {
+        CloseHandle(job);
+        job = NULL;
+    }
+    /* Publish the child before it runs. A shutdown that already began must
+     * not find a child it cannot see: it set s_publish_stop under this lock
+     * before it looked for s_proc/s_job, so a child created meanwhile is
+     * terminated here, still suspended, and the run ends as not started. */
+    EnterCriticalSection(&s_out_lock);
+    const int stopping = s_publish_stop;
+    if (!stopping) {
+        s_proc = pi.hProcess;
+        s_job  = job;
+    }
+    LeaveCriticalSection(&s_out_lock);
+    if (stopping) {
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        if (job) CloseHandle(job);
+        CloseHandle(rd);
+        return 0;
+    }
+    ResumeThread(pi.hThread);
+    CloseHandle(pi.hThread);
+    ctx->read_pipe = rd;
+    ctx->proc      = pi.hProcess;
+    return 1;
+}
 
 static DWORD WINAPI watch_thread(LPVOID arg) {
     WatchCtx *ctx = (WatchCtx *)arg;
+    const uint64_t spawn_t0 = host_span_begin();
+    const int started = ac_spawn_child(ctx);
+    host_span_end(HSPAN_AC_SPAWN, spawn_t0, started ? 1u : 0u);
+    if (!started) {
+        /* No child: end the run with exit -1. The preparer sees the input end,
+         * stores DONE, and poll_main accounts the failed start. */
+        HeapFree(GetProcessHeap(), 0, ctx);
+        EnterCriticalSection(&s_out_lock);
+        s_launch_failed = 1;
+        s_publish_input_done = 1;
+        WakeAllConditionVariable(&s_publish_cv);
+        LeaveCriticalSection(&s_out_lock);
+        return 0;
+    }
     const uint64_t watch_t0 = host_span_begin();
     char buf[1024];
     DWORD got;
@@ -1175,13 +1361,20 @@ void autocompile_set_cache_paths(const char *cache_dir, const char *captures) {
 }
 
 int autocompile_configured(void) { return !s_session_interpreted && s_cmd[0] != '\0'; }
-int autocompile_busy(void)       { return ac_state_load() != AC_IDLE; }
+int autocompile_busy(void) {
+#ifdef _WIN32
+    /* A kept request (its child could not be started) is still owed a run. */
+    if (s_relaunch_pending) return 1;
+#endif
+    return ac_state_load() != AC_IDLE;
+}
 
 int autocompile_session_set_interpreted(int sealed) {
     if (!!sealed == s_session_interpreted) return 1;
     if (ac_state_load() != AC_IDLE) return 0;
 #ifdef _WIN32
-    if (s_prepare_thread || s_watch_thread || s_proc || s_job) return 0;
+    if (s_prepare_thread || s_watch_thread || s_proc || s_job ||
+        s_relaunch_pending) return 0;
     if (s_out_lock_init) {
         EnterCriticalSection(&s_out_lock);
         int pending = s_publish_raw_head || s_publish_ready_head ||
@@ -1276,40 +1469,19 @@ static int autocompile_request_impl(void) {
     s_shard_result_seen = 0;
     s_pending_error[0] = '\0';
     s_after_compile_error = 0;
+    s_launch_failed = 0;
     LeaveCriticalSection(&s_out_lock);
-    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
-    HANDLE rd = NULL, wr = NULL;
-    if (!CreatePipe(&rd, &wr, &sa, 0)) {
+
+    /* Queue the run; the watcher thread starts the child (ac_spawn_child).
+     * Only the command, the directories and two thread starts are left here:
+     * the environment block, pipe, job and CreateProcessA used to run on this
+     * thread and are what held the frame. */
+    WatchCtx *ctx = (WatchCtx *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                                          sizeof(*ctx));
+    if (!ctx) {
         autocompile_note_failure();
         return 0;
     }
-    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
-
-    /* Pin the WRITE cache + READ captures to the loader's canonical locations.
-     * Set on the PARENT env so the child (CreateProcessA lpEnvironment=NULL =>
-     * inherit) sees them; compile_overlays.py / coverage_vault.py prefer these
-     * over any CLI --out-dir/--captures, so the cache can never drift from where
-     * the loader reads. This is THE fix for the read/write-location divergence. */
-    if (s_cache_dir[0]) SetEnvironmentVariableA("PSX_OVERLAY_CACHE_DIR", s_cache_dir);
-    if (s_captures[0])  SetEnvironmentVariableA("PSX_OVERLAY_CAPTURES",  s_captures);
-    SetEnvironmentVariableA("PSX_OVERLAY_LIVE_AUTOCOMPILE", "1");
-    /* Pin the FLAVOR the same way: the tool's --flavor defaults to 0 (play),
-     * so an instrumented (flavor 2) runtime spawned a compile whose shards it
-     * could never load — the loader's flavor guard rejected them and EVERY
-     * overlay ran interpreted, forever, on debug builds. The child must
-     * always write the flavor this runtime reads. */
-    {
-        char flavor_buf[16];
-        snprintf(flavor_buf, sizeof flavor_buf, "%d", (int)PSX_OVERLAY_FLAVOR);
-        SetEnvironmentVariableA("PSX_OVERLAY_FLAVOR", flavor_buf);
-    }
-    /* And the ARCHITECTURE: shards must be this runtime's "<os>-<arch>"
-     * (overlay_loader.h), whatever the Python or the compiler binary runs as.
-     * On Windows the bundled Python, MinGW gcc and tcc are all x64, so this
-     * names what the tool derives anyway; on macOS it is what makes an x64
-     * runtime under Rosetta get x86_64 shards from an arm64-only clang. */
-    SetEnvironmentVariableA("PSX_OVERLAY_ARCH_ABI", PSX_OVERLAY_ARCH_ABI);
-
     /* cmd.exe /C resolves the command via PATH and supports the relative
      * paths in the configured line (cwd = project root). The WHOLE command is
      * wrapped in one extra pair of quotes: when the line after /C BEGINS with
@@ -1319,137 +1491,28 @@ static int autocompile_request_impl(void) {
      * is incorrect" — every autocompile run failed and the reshard silently
      * never happened). With the outer quotes cmd strips exactly those two and
      * executes the inner command verbatim. */
-    char full[sizeof(s_cmd) + 32];   /* grows with s_cmd: the wrapper must never be the new truncation point */
-    snprintf(full, sizeof(full), "cmd.exe /C \"%s\"", s_cmd);
+    snprintf(ctx->cmdline, sizeof(ctx->cmdline), "cmd.exe /C \"%s\"", s_cmd);
+    memcpy(ctx->cwd, s_cwd, sizeof(ctx->cwd));
+    memcpy(ctx->cache_dir, s_cache_dir, sizeof(ctx->cache_dir));
+    memcpy(ctx->captures, s_captures, sizeof(ctx->captures));
 
-    STARTUPINFOEXA si;
-    memset(&si, 0, sizeof(si));
-    si.StartupInfo.cb = sizeof(si);
-    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    si.StartupInfo.hStdOutput = wr;
-    si.StartupInfo.hStdError  = wr;
-    /* Only the log pipe belongs to the compiler. With inheritance on and no
-     * handle list the child gets every inheritable handle open at this
-     * instant (every fopen() handle is one), and an open save, replay or
-     * settings file then cannot be renamed or removed until the compile run
-     * ends. Without the list no child is started; the provider retries. */
-    HANDLE inherit_list[1] = { wr };   /* stdout and stderr share it */
-    SIZE_T attr_size = 0;
-    (void)InitializeProcThreadAttributeList(NULL, 1, 0, &attr_size);
-    si.lpAttributeList = attr_size
-        ? (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), 0, attr_size)
-        : NULL;
-    if (!si.lpAttributeList ||
-        !InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &attr_size)) {
-        if (si.lpAttributeList) HeapFree(GetProcessHeap(), 0, si.lpAttributeList);
-        CloseHandle(wr); CloseHandle(rd);
-        autocompile_note_failure();
-        return 0;
-    }
-    if (!UpdateProcThreadAttribute(si.lpAttributeList, 0,
-            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit_list, sizeof(inherit_list),
-            NULL, NULL)) {
-        DeleteProcThreadAttributeList(si.lpAttributeList);
-        HeapFree(GetProcessHeap(), 0, si.lpAttributeList);
-        CloseHandle(wr); CloseHandle(rd);
-        autocompile_note_failure();
-        return 0;
-    }
-    PROCESS_INFORMATION pi;
-    memset(&pi, 0, sizeof(pi));
-    /* Kill-on-close job for the whole compile tree. Created before the child
-     * and assigned while the child is still SUSPENDED, so cmd.exe cannot spawn
-     * python/gcc grandchildren outside the job. If job setup fails (rare),
-     * proceed without it — the shutdown path still terminates the direct
-     * child; only crash-orphan protection is lost. */
-    HANDLE job = CreateJobObjectA(NULL, NULL);
-    if (job) {
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli;
-        memset(&jeli, 0, sizeof(jeli));
-        jeli.BasicLimitInformation.LimitFlags =
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation,
-                                     &jeli, sizeof(jeli))) {
-            CloseHandle(job);
-            job = NULL;
-        }
-    }
-
-    /* Compilation is opportunistic: it must never outrank the interpreter that
-     * keeps the current frame alive. cmd -> python -> gcc inherit below-normal
-     * priority, while the live compile script also defaults to one worker. */
-    char *child_env = s_cache_dir[0] ? ac_child_environment(s_cache_dir) : NULL;
-    if (s_cache_dir[0] && !child_env) {
-        DeleteProcThreadAttributeList(si.lpAttributeList);
-        HeapFree(GetProcessHeap(), 0, si.lpAttributeList);
-        if (job) CloseHandle(job);
-        CloseHandle(rd); CloseHandle(wr);
-        autocompile_note_failure();
-        return 0;
-    }
-    BOOL ok = CreateProcessA(NULL, full, NULL, NULL, TRUE,
-                             CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS |
-                                 CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
-                             child_env, s_cwd[0] ? s_cwd : NULL, &si.StartupInfo, &pi);
-    DeleteProcThreadAttributeList(si.lpAttributeList);
-    HeapFree(GetProcessHeap(), 0, si.lpAttributeList);
-    free(child_env);
-    CloseHandle(wr);
-    if (!ok) {
-        if (job) CloseHandle(job);
-        CloseHandle(rd);
-        autocompile_note_failure();
-        return 0;
-    }
-    if (job && !AssignProcessToJobObject(job, pi.hProcess)) {
-        CloseHandle(job);
-        job = NULL;
-    }
-    ResumeThread(pi.hThread);
-    CloseHandle(pi.hThread);
-
-    WatchCtx *ctx = (WatchCtx *)HeapAlloc(GetProcessHeap(), 0, sizeof(*ctx));
-    if (!ctx) {
-        /* The child is already running. Leaving it detached would permit the
-         * state to remain IDLE and a second writer to enter the same cache. */
-        TerminateProcess(pi.hProcess, ERROR_NOT_ENOUGH_MEMORY);
-        WaitForSingleObject(pi.hProcess, INFINITE);
-        CloseHandle(rd);
-        CloseHandle(pi.hProcess);
-        if (job) CloseHandle(job);   /* reaps any grandchild */
-        autocompile_note_failure();
-        return 0;
-    }
-    ctx->read_pipe = rd;
-    ctx->proc      = pi.hProcess;
-    s_proc = pi.hProcess;
-    s_job  = job;
     ac_state_store(AC_RUNNING);
     s_runs++;
+    s_relaunch_pending = 0;   /* this run carries any request kept after a failed start */
     s_prepare_thread = CreateThread(NULL, 0, publish_prepare_thread_main,
                                     NULL, 0, NULL);
     if (!s_prepare_thread) {
-        TerminateProcess(pi.hProcess, ERROR_NOT_ENOUGH_MEMORY);
-        WaitForSingleObject(pi.hProcess, INFINITE);
-        CloseHandle(rd);
-        CloseHandle(pi.hProcess);
         HeapFree(GetProcessHeap(), 0, ctx);
-        s_proc = NULL;
-        if (s_job) { CloseHandle(s_job); s_job = NULL; }
+        s_runs--;
         ac_state_store(AC_IDLE);
         autocompile_note_failure();
         return 0;
     }
     s_watch_thread = CreateThread(NULL, 0, watch_thread, ctx, 0, NULL);
     if (!s_watch_thread) {
-        /* Without the watcher nobody drains stdout, observes completion, or
-         * closes the process handle. Cancel the just-created child fail-closed. */
-        TerminateProcess(pi.hProcess, ERROR_NOT_ENOUGH_MEMORY);
-        WaitForSingleObject(pi.hProcess, INFINITE);
-        CloseHandle(rd);
-        CloseHandle(pi.hProcess);
+        /* Without the watcher no child starts and nobody ends the run. Stop
+         * the preparer it would have fed and give the run back. */
         HeapFree(GetProcessHeap(), 0, ctx);
-        s_proc = NULL;
         EnterCriticalSection(&s_out_lock);
         s_publish_stop = 1;
         WakeAllConditionVariable(&s_publish_cv);
@@ -1457,7 +1520,7 @@ static int autocompile_request_impl(void) {
         WaitForSingleObject(s_prepare_thread, INFINITE);
         CloseHandle(s_prepare_thread);
         s_prepare_thread = NULL;
-        if (s_job) { CloseHandle(s_job); s_job = NULL; }
+        s_runs--;
         ac_state_store(AC_IDLE);
         autocompile_note_failure();
         return 0;
@@ -1625,6 +1688,12 @@ void autocompile_poll_main(void) {
         s_rescans++;
     }
     if (ac_state_load() == AC_RUNNING) return;
+    if (s_relaunch_pending && ac_state_load() == AC_IDLE) {
+        /* Start again the accepted request whose child could not be started;
+         * request() itself waits for the retry gate. */
+        (void)autocompile_request();
+        return;
+    }
 #else
     if (!s_out_lock_init) return;
 #endif
@@ -1659,6 +1728,26 @@ void autocompile_poll_main(void) {
         s_job = NULL;
     }
     host_span_end(HSPAN_AC_DONE_JOIN, join_t0, 0);
+    if (s_launch_failed) {
+        /* No child was started (the watcher is joined, so the flag is
+         * stable). Account it as the old synchronous start did: no run, one
+         * failure with its retry gate, nothing written, so no cache rescan.
+         * The caller already took the request as accepted, so keep it and
+         * start it again after the gate (poll_main above), unless the starts
+         * keep failing; then drop it and let the caller ask again. */
+        s_launch_failed = 0;
+        if (s_runs) s_runs--;
+        ac_state_store(AC_IDLE);
+        autocompile_note_failure();
+        if (++s_relaunch_failures < AC_RELAUNCH_MAX) {
+            s_relaunch_pending = 1;
+        } else {
+            s_relaunch_pending = 0;
+            s_relaunch_failures = 0;
+        }
+        return;
+    }
+    s_relaunch_failures = 0;
 #endif
     /* Streaming parsing survives arbitrarily large chained post-processing
      * output.  Retain the tail scan as a compatibility fallback for output
@@ -1717,18 +1806,23 @@ void autocompile_shutdown(void) {
      * LoadLibrary; one already in flight is waited out below (terminating a
      * thread that holds the Windows loader lock can deadlock ExitProcess). */
     HANDLE proc_dup = NULL;
+    HANDLE job = NULL;
     EnterCriticalSection(&s_out_lock);
     s_publish_stop = 1;
     WakeAllConditionVariable(&s_publish_cv);
     /* s_proc is cleared+closed by the watcher on child exit; duplicate under
      * the lock so the kill below can never race that close onto a reused
-     * handle value. */
+     * handle value. The watcher publishes s_proc/s_job under this lock and,
+     * once it sees s_publish_stop, terminates a child it has just created
+     * instead of publishing it: whichever side is first, the child dies. Only
+     * this thread closes a published s_job, so it stays valid below. */
     if (s_proc)
         DuplicateHandle(GetCurrentProcess(), s_proc, GetCurrentProcess(),
                         &proc_dup, 0, FALSE, DUPLICATE_SAME_ACCESS);
+    job = s_job;
     LeaveCriticalSection(&s_out_lock);
     /* Kill the compile tree; the dying pipe write end unblocks the watcher. */
-    if (s_job) TerminateJobObject(s_job, 1);
+    if (job) TerminateJobObject(job, 1);
     else if (proc_dup) TerminateProcess(proc_dup, 1);
     if (proc_dup) CloseHandle(proc_dup);
     if (s_prepare_thread) {
@@ -1748,7 +1842,14 @@ void autocompile_shutdown(void) {
     /* Both workers are joined and this is the emulation thread, so nothing is
      * preparing or committing: the discard cannot be refused. */
     (void)publish_discard_all();
-    account_run_at_quit(state_at_quit);
+    /* A run whose child never started (or was stopped before it ran) is no
+     * run: the old synchronous start never counted one. */
+    const int launch_failed = s_launch_failed;
+    s_launch_failed = 0;
+    s_relaunch_pending = 0;
+    s_relaunch_failures = 0;
+    if (launch_failed && s_runs) s_runs--;
+    account_run_at_quit(launch_failed ? AC_IDLE : state_at_quit);
     ac_state_store(AC_IDLE);
 #else
     if (!s_out_lock_init) return;   /* never configured — nothing to stop */
@@ -1793,10 +1894,12 @@ int autocompile_status_json(char *out, int cap) {
     unsigned publish_prepare_retry = 0, publish_prepare_giveup = 0;
     uint64_t publish_prepare_total_us = 0, publish_prepare_max_us = 0;
     uint64_t publish_prepare_last_us = 0;
+    int child_live = 0;   /* a compiler child exists (Windows: started by the watcher) */
     tail[0] = '\0';
 #ifdef _WIN32
     if (s_out_lock_init) {
         EnterCriticalSection(&s_out_lock);
+        child_live = s_proc != NULL;
         int take = s_out_len < 900 ? s_out_len : 900;   /* newest tail */
         tn = json_escape_into(tail, sizeof(tail),
                               s_out + (s_out_len - take), take);
@@ -1815,6 +1918,7 @@ int autocompile_status_json(char *out, int cap) {
 #else
     if (s_out_lock_init) {
         pthread_mutex_lock(&s_out_lock);
+        child_live = s_child != 0;
         int take = s_out_len < 900 ? s_out_len : 900;   /* newest tail */
         tn = json_escape_into(tail, sizeof(tail),
                               s_out + (s_out_len - take), take);
@@ -1838,7 +1942,7 @@ int autocompile_status_json(char *out, int cap) {
     return snprintf(out, cap,
         "{\"degraded\":%d,\"degraded_reason\":\"%s\","
         "\"configured\":%d,\"state\":\"%s\",\"runs\":%u,\"fails\":%u,"
-        "\"rescans\":%u,\"last_exit\":%d,"
+        "\"rescans\":%u,\"last_exit\":%d,\"child_live\":%d,"
         "\"consecutive_fails\":%u,\"retry_ms\":%llu,"
         "\"shard_ok\":%u,\"shard_fail\":%u,\"shard_skipped\":%u,"
         "\"shard_fail_total\":%u,\"shard_result_seen\":%d,"
@@ -1852,7 +1956,7 @@ int autocompile_status_json(char *out, int cap) {
         "\"output_tail\":\"%s\"}",
         s_degraded[0] ? 1 : 0, degr,
         autocompile_configured(), names[ac_state_load() & 3], s_runs, s_fails,
-        s_rescans, (int)s_exit_code, s_consecutive_fails,
+        s_rescans, (int)s_exit_code, child_live, s_consecutive_fails,
         (unsigned long long)retry_ms,
         s_shard_ok, s_shard_fail, s_shard_skipped,
         s_shard_fail_total, s_shard_result_seen,
