@@ -585,6 +585,15 @@ int psx_mod_option_value(const char* package_id, const char* feature_id,
  * The same committed-plan and buffer rules as psx_mod_option_value apply. */
 int psx_mod_current_option_value(const char* option_id,
                                  char* out, uint32_t out_size);
+/* 1 when the running plugin's option OPTION_ID has exactly VALUE; 0 for any
+ * other value, when the option has no value (not in the plan, unknown id) and
+ * outside a plugin callback. A default-on switch is the negation of its off
+ * value: !psx_mod_option_is("full_models", "false"). */
+int psx_mod_option_is(const char* option_id, const char* value);
+/* An on/off setting with its test-run override: CHOICE (the launcher's, often
+ * from psx_mod_option_is), unless environment variable ENV_NAME is set and not
+ * empty; then on unless its first character is '0'. ENV_NAME may be NULL. */
+int psx_mod_option_bool(int choice, const char* env_name);
 /*
  * Live option changes (in-game overlay P5). A trusted plugin that can re-read
  * an option on a running game registers an option-changed callback under its
@@ -1271,6 +1280,27 @@ enum {
     PSX_MOD_MOVIE_FIT_FILL = 1
 };
 int psx_mod_set_movie_fit(int mode);
+
+/*
+ * A title's widescreen options, read and applied at activation. Option
+ * "aspect" ("4_3", "16_9", "21_9", "fit"; N_D or N:D), unless test variable
+ * ASPECT_ENV is set and not empty ("16:9", "fit", ...). "fit" starts at 16:9
+ * and follows the window from 4:3 up to 21:9; any aspect is capped at 21:9.
+ * 4:3, no value or an unreadable value keeps the original view: returns 0 and
+ * sets nothing. Otherwise the aspect is set, then option "side_fill" ("black",
+ * "mirror", "stretch", "repeat"; SIDE_FILL_ENV overrides) and, unless
+ * MOVIE_FIT_ENV is NULL (the title has no such option), option "movie_fit"
+ * ("full" fills; MOVIE_FIT_ENV overrides). Returns 1 and fills OUT (may be
+ * NULL) with the aspect set. The title's own wide hooks stay in its plugin.
+ */
+typedef struct PSXModWidescreenChoice {
+    uint32_t num, den; /* the display aspect set (the starting one for fit) */
+    int fit;           /* fit to window */
+} PSXModWidescreenChoice;
+int psx_mod_apply_widescreen_options(const char* aspect_env,
+                                     const char* side_fill_env,
+                                     const char* movie_fit_env,
+                                     PSXModWidescreenChoice* out);
 
 /*
  * Title-owned load window for host load acceleration. The generic detector
