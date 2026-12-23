@@ -2614,6 +2614,18 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         target_include_directories(autocompile_toolchain_hash_test PRIVATE include)
         add_test(NAME autocompile_toolchain_hash_test
                  COMMAND autocompile_toolchain_hash_test)
+
+        # The watcher thread starts the compiler; request() only queues the
+        # run. A failed start is no run and is retried; a quit kills a child
+        # the watcher is still creating.
+        add_executable(autocompile_async_start_test
+            tests/test_autocompile_async_start.c
+            src/autocompile.c
+            src/host_span_ring.c)
+        target_include_directories(autocompile_async_start_test PRIVATE include)
+        add_test(NAME autocompile_async_start_test
+                 COMMAND autocompile_async_start_test)
+        set_tests_properties(autocompile_async_start_test PROPERTIES TIMEOUT 120)
     endif()
 
     # The compiler child must inherit its log pipe and nothing else, or an

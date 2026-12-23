@@ -171,6 +171,13 @@ int main(void) {
 
         autocompile_configure(CHILD_COMMAND, cwd);
         CHECK(autocompile_request() == 1, "subject: autocompile_request starts the child");
+        /* The watcher thread starts the child after request() returns. Keep
+         * the files open until it exists, or the child could start after they
+         * close and this test would see nothing. */
+        for (int i = 0; i < 200 && !status_has("\"child_live\":1"); i++)
+            Sleep(25);
+        CHECK(status_has("\"child_live\":1"),
+              "subject: the child started while the files were open");
         if (w) fclose(w);
         if (r) fclose(r);
 

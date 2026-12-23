@@ -49,7 +49,9 @@ int autocompile_check_toolchain_hash(const char *toolchain_include_dir, uint32_t
  * Memoized; safe to call repeatedly. */
 int  autocompile_toolchain_available(void);
 
-/* 1 while a compile process is running. */
+/* 1 while a compile run is queued, starting or running, until poll_main has
+ * accounted it; also while a request whose child could not be started is kept
+ * for another start (Windows). */
 int  autocompile_busy(void);
 
 /* Owner-thread startup/teardown gate. Sealing rejects any child, worker or
@@ -57,7 +59,13 @@ int  autocompile_busy(void);
 int autocompile_session_set_interpreted(int sealed);
 int autocompile_session_interpreted_sealed(void);
 
-/* Kick a compile if configured and idle. Returns 1 if started. */
+/* Kick a compile if configured and idle. Returns 1 if the run was accepted.
+ * On Windows the caller (the emulation thread) only queues the run: the
+ * watcher thread builds the environment, pipe and job and calls
+ * CreateProcessA, which used to hold the frame for up to ~0.5 s. A child that
+ * cannot be started then counts as a failure, not a run, and the accepted
+ * request is started again by poll_main after the retry gate (at most three
+ * starts). Linux/macOS still fork/exec here. */
 int  autocompile_request(void);
 
 /* Actual start and completion failures. Read on the emulation thread. */
