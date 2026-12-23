@@ -7439,7 +7439,22 @@ static void restore_input_override_profile(int slot) {
     assert_sio_pad_profile(slot, slot == 0 && dev_any_input_enabled());
     s_debug_profile_injected[slot] = false;
 }
+/* Ending a P1 injection releases the pad to neutral, as port 2 does. The
+ * injected word and the sticks (an injected D-pad is folded onto the left
+ * stick below) stay in the SIO model until something writes them again: the
+ * headless sampler rewrites only the button word, and a window with no device
+ * in port 1 writes neither, so a route that ended on D-pad Up left the left
+ * stick held up. A real device in port 1 is resampled in the same frame. */
+static bool s_debug_input_injected = false;
+static void release_input_override_p1(void) {
+    restore_input_override_profile(0);
+    if (!s_debug_input_injected) return;
+    s_debug_input_injected = false;
+    sio_set_pad_state_slot(0, 0xFFFFu);
+    sio_set_pad_sticks(0, 0x80, 0x80, 0x80, 0x80);
+}
 static void apply_input_override_to_sio(int override_word) {
+    s_debug_input_injected = true;
     if (debug_server_get_pad_type_override() < 0 &&
         debug_server_get_pad_connected_override(0) < 0)
         restore_input_override_profile(0);
@@ -8684,7 +8699,7 @@ static void sample_pad_into_sio(int override) {
         apply_input_override_to_sio(override);
         return;
     }
-    restore_input_override_profile(0);
+    release_input_override_p1();
     int n = g_offline_pad_count;
     if(mouse_seat_configured() && n<2) n=2;
     if (n < 1) n = 1;
@@ -8747,7 +8762,7 @@ static void sample_headless_pad_into_sio(int override) {
         apply_input_override_to_sio(override);
         return;
     }
-    restore_input_override_profile(0);
+    release_input_override_p1();
     if (host_pad_layer(nullptr, nullptr, nullptr, nullptr)) {
         /* Debug host layer: P1 goes through the full offline resolution
          * (source, title transform) exactly as a windowed gamepad would. */
