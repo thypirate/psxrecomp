@@ -5534,12 +5534,22 @@ static void handle_geom_correction(int id, const char *json)
  * {"cmd":"host_profile","frames":N} (the last N guest frames), optional
  * "frame_lo"/"frame_hi" (an absolute guest-frame window), "pass":1 (only samples inside render passes) / "pass":0 (outside), "top":K.
  * Addresses are executable-relative; tools/host_profile.py names them. Take
- * "seq" from one reply as "since" of the next to profile what ran between. */
+ * "seq" from one reply as "since" of the next to profile what ran between.
+ * Up to 65536 distinct addresses are binned ("unbinned" counts the rest) and "top" may ask for all of them, so
+ * code spread over many addresses (the recompiled game functions) is counted too, not only the hottest loops. */
+static uint32_t s_hp_counts[65536];
+static int hp_count_desc(const void *a, const void *b)
+{
+    const uint32_t ca = s_hp_counts[*(const int *)a], cb = s_hp_counts[*(const int *)b];
+    return ca < cb ? 1 : ca > cb ? -1 : 0;
+}
 static void handle_host_profile(int id, const char *json)
 {
-    enum { MAXB = 4096 };
+    enum { MAXB = 65536, HASH = 131072 };
     static uint64_t rvas[MAXB];
-    static uint32_t counts[MAXB];
+    uint32_t *const counts = s_hp_counts;
+    static int32_t slot[HASH];
+    static int order[MAXB];
     const uint64_t seq = host_sampler_seq();
     const uint64_t oldest = seq > HOST_SAMPLER_CAP ? seq - HOST_SAMPLER_CAP : 0;
     int since = json_get_int(json, "since", -1);
@@ -5550,13 +5560,14 @@ static void handle_host_profile(int id, const char *json)
     const int pass = json_get_int(json, "pass", -1);
     int top = json_get_int(json, "top", 60);
     if (top < 1) top = 1;
-    if (top > 400) top = 400;
+    if (top > MAXB) top = MAXB;
     uint64_t from = since >= 0 ? (uint64_t)since : oldest;
     if (from < oldest) from = oldest;
     uint32_t frame_lo = 0;
     if (frames > 0) frame_lo = (uint32_t)s_frame_count - (uint32_t)frames;
     int nb = 0;
     uint64_t total = 0, dropped = 0;
+    for (int h = 0; h < HASH; h++) slot[h] = -1;
     for (uint64_t i = from; i < seq; i++) {
         HostSample smp;
         if (!host_sampler_get(i, &smp)) continue;
@@ -5565,11 +5576,12 @@ static void handle_host_profile(int id, const char *json)
         if (frame_hi_abs >= 0 && smp.frame > (uint32_t)frame_hi_abs) continue;
         if (pass >= 0 && (int)smp.in_pass != pass) continue;
         total++;
-        int b = 0;
-        while (b < nb && rvas[b] != smp.rva) b++;
-        if (b == nb) {
+        uint32_t h = (uint32_t)((smp.rva * 0x9E3779B97F4A7C15ull) >> 47) & (HASH - 1u);
+        while (slot[h] >= 0 && rvas[slot[h]] != smp.rva) h = (h + 1u) & (HASH - 1u);
+        int b = slot[h];
+        if (b < 0) {
             if (nb == MAXB) { dropped++; continue; }
-            rvas[nb] = smp.rva; counts[nb] = 0; nb++;
+            b = nb++; slot[h] = b; rvas[b] = smp.rva; counts[b] = 0;
         }
         counts[b]++;
     }
@@ -5616,14 +5628,12 @@ static void handle_host_profile(int id, const char *json)
         id, host_sampler_supported(), (unsigned long long)seq,
         (unsigned long long)host_sampler_image_base(),
         (unsigned long long)total, (unsigned long long)dropped);
-    for (int k = 0; k < top; k++) {
-        int best = -1;
-        for (int b = 0; b < nb; b++)
-            if (counts[b] && (best < 0 || counts[b] > counts[best])) best = b;
-        if (best < 0) break;
+    for (int b = 0; b < nb; b++) order[b] = b;
+    qsort(order, (size_t)nb, sizeof order[0], hp_count_desc);
+    for (int k = 0; k < top && k < nb; k++) {
+        const int best = order[k];
         n += (size_t)snprintf(buf + n, cap - n, "%s[\"0x%llX\",%u]", k ? "," : "",
                               (unsigned long long)rvas[best], counts[best]);
-        counts[best] = 0;
     }
     n += (size_t)snprintf(buf + n, cap - n, "],\"modules\":[");
     for (int m = 0; m < nmod; m++)
