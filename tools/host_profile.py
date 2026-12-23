@@ -92,7 +92,7 @@ def main():
     ap.add_argument("--top", type=int, default=40)
     ap.add_argument("--nm")
     a = ap.parse_args()
-    kw = {"top": 400}
+    kw = {"top": 65536}
     if a.frames > 0:
         kw["frames"] = a.frames
     if a.since >= 0:
@@ -115,7 +115,7 @@ def main():
             name = table[i][1]
         per[name] = per.get(name, 0) + n
     total = r["samples"] or 1
-    print("samples %d (binned top 400 addresses; %d not binned) seq %d" %
+    print("samples %d (%d past the 65536 binned addresses) seq %d" %
           (r["samples"], r["unbinned"], r["seq"]))
     for name, n in sorted(per.items(), key=lambda kv: -kv[1])[:a.top]:
         print("%6d %5.1f%%  %s" % (n, 100.0 * n / total, name))
