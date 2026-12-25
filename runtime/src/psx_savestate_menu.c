@@ -59,6 +59,8 @@ static int s_selected;
 static int s_dirty = 1;
 static char s_unavailable[96];
 static uint32_t s_panel[SSM_W * SSM_H];
+static int s_panel_w = SSM_W, s_panel_h = SSM_H;
+static const PsxSavestateMenuPainter *s_painter;
 static uint32_t s_thumbs[SAVESTATE_SLOTS][SAVESTATE_THUMB_W * SAVESTATE_THUMB_H];
 static int s_have_thumb[SAVESTATE_SLOTS];
 
@@ -221,12 +223,50 @@ static void refresh_thumbs(void)
     }
 }
 
+void psx_savestate_menu_set_painter(const PsxSavestateMenuPainter *painter)
+{
+    s_painter = painter && painter->paint && painter->width > 0 && painter->height > 0 &&
+                painter->width <= SSM_W && painter->height <= SSM_H ? painter : NULL;
+    s_dirty = 1;
+}
+
+/* The title's own drawing; 0 leaves the panel to rasterize_panel(). */
+static int paint_title_panel(void)
+{
+    static PsxSavestateMenuSlot slots[SAVESTATE_SLOTS];
+    PsxSavestateMenuView view;
+    int i;
+    if (!s_painter) return 0;
+    refresh_thumbs();
+    for (i = 0; i < SAVESTATE_SLOTS; i++) {
+        const int disc = savestate_slot_disc(i);
+        slots[i].saved_at = 0;
+        slots[i].used = savestate_slot_mtime(i, &slots[i].saved_at) ? 1 : 0;
+        slots[i].thumb = s_have_thumb[i] ? s_thumbs[i] : NULL;
+        slots[i].disc = disc >= 1 && disc != savestate_disc_scope() ? disc : 0;
+    }
+    view.selected = s_selected;
+    view.slot_count = SAVESTATE_SLOTS;
+    view.slots = slots;
+    view.thumb_w = SAVESTATE_THUMB_W;
+    view.thumb_h = SAVESTATE_THUMB_H;
+    view.unavailable = s_unavailable;
+    if (!s_painter->paint(s_painter->context, &view, s_panel)) return 0;
+    s_panel_w = s_painter->width;
+    s_panel_h = s_painter->height;
+    s_dirty = 0;
+    return 1;
+}
+
 static void rasterize_panel(void)
 {
     int i, first;
     char buf[96];
     char key[32];
 
+    if (paint_title_panel()) return;
+    s_panel_w = SSM_W;
+    s_panel_h = SSM_H;
     for (i = 0; i < SSM_W * SSM_H; i++)
         s_panel[i] = 0xFF0F1118u;
 
@@ -346,7 +386,7 @@ int psx_savestate_menu_overlay_image(const uint32_t **pixels, int *w, int *h)
     if (s_dirty)
         rasterize_panel();
     if (pixels) *pixels = s_panel;
-    if (w) *w = SSM_W;
-    if (h) *h = SSM_H;
+    if (w) *w = s_panel_w;
+    if (h) *h = s_panel_h;
     return 1;
 }

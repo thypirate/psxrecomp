@@ -10508,8 +10508,16 @@ static void gl_swap_with_osd(void) {
                 vy = wh - (int)((float)dh * slide + 0.5f);
                 gl_draw_osd_image(px, ow, oh, dw, dh, 0, vy, ww, wh);
             }
-            if (!cap_on && ov_image(3, &px, &ow, &oh) && px)
-                gl_draw_osd_image(px, ow, oh, ww, wh, 0, 0, ww, wh);
+            if (!cap_on && ov_image(3, &px, &ow, &oh) && px) {
+                int mx, my, mw, mh;
+                if (psx_host_menu_fit(ow, oh, ww, wh, &mx, &my, &mw, &mh)) {
+                    p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
+                    glDisable(GL_SCISSOR_TEST);
+                    glClearColor(0.f, 0.f, 0.f, 1.f);
+                    glClear(GL_COLOR_BUFFER_BIT);
+                }
+                gl_draw_osd_image(px, ow, oh, mw, mh, mx, my, ww, wh);
+            }
             /* The title's HUD layer, then the in-game overlay provider
              * (host_overlay.h P2) over everything; each a no-op unless one
              * registered. */

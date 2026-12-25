@@ -692,10 +692,14 @@ void host_osd_draw_sdl(struct SDL_Renderer *renderer) {
                           px, w, h, 0, y, dw, dh);
         }
         if (psx_host_menu_overlay_image(&px, &w, &h) && px) {
-            int lw = 640, lh = 480;
+            int lw = 640, lh = 480, mx, my, mw, mh;
             sdl_logical_size(renderer, &lw, &lh);
+            if (psx_host_menu_fit(w, h, lw, lh, &mx, &my, &mw, &mh)) {
+                SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+                SDL_RenderClear(renderer);
+            }
             sdl_blit_argb(renderer, &s_sdl_ssm_tex, &s_sdl_ssm_tw,
-                          &s_sdl_ssm_th, px, w, h, 0, 0, lw, lh);
+                          &s_sdl_ssm_th, px, w, h, mx, my, mw, mh);
         }
     }
 #else
