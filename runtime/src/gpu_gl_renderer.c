@@ -548,7 +548,7 @@ static _Atomic uint32_t s_hd_auto_switches;
 
 static int  rth_record_mode(void);
 static int presentation_gpu_source(int x,int y,int w,int h,int wide_w,int wide_off,int repeated,
-    int crop[4],GLuint *fbo,GLuint *texture,int *scale);
+    int crop[4],GLuint *fbo,GLuint *texture,int *scale,int *columns);
 static void presentation_gpu_capture_record(const void *payload);
 static uint64_t presentation_display_tick(void *user, uint64_t now);
 static void presentation_display_cancel(void);
@@ -10947,11 +10947,11 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
     flush_tex_batch();
     flush_cpu_upload();
     if (stereo_present(w, h)) return;
-    int geometry_crop[4]={0},geometry_scale=1;GLuint geometry_fbo=0,geometry_tex=0;
+    int geometry_crop[4]={0},geometry_scale=1,geometry_tw=VRAM_W;GLuint geometry_fbo=0,geometry_tex=0;
     const int native_repeated=(s_last_present_path==GL_PRES_VRAM || s_last_present_path==GL_PRES_GEOMETRY) &&
         s_last_dx==disp_x && s_last_dy==disp_y && s_last_dw==w && s_last_dh==h;
     const int geometry=presentation_gpu_source(disp_x,disp_y,w,h,0,0,native_repeated,
-        geometry_crop,&geometry_fbo,&geometry_tex,&geometry_scale);
+        geometry_crop,&geometry_fbo,&geometry_tex,&geometry_scale,&geometry_tw);
     if (!s_native_surface_enabled && s_force_present_remaining <= 0 &&
         !geometry &&
         s_last_present_path == GL_PRES_VRAM &&
@@ -10998,7 +10998,7 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
     }
 
     if(geometry) {
-        src_fbo=geometry_fbo;src_tex=geometry_tex;src_tw=VRAM_W;
+        src_fbo=geometry_fbo;src_tex=geometry_tex;src_tw=geometry_tw;
         src_x=geometry_crop[0];src_y=geometry_crop[1];src_scale=geometry_scale;
     }
     p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
@@ -11161,16 +11161,17 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear)
      * private target, which is presented like the wide surface. A geometry
      * present records GL_PRES_GEOMETRY with the wide width, so the next
      * native wide present is never skipped as unchanged. */
-    int geometry_crop[4] = {0}, geometry_scale = 1;
+    int geometry_crop[4] = {0}, geometry_scale = 1, geometry_tw = VRAM_W;
     GLuint geometry_fbo = 0, geometry_tex = 0;
     const int native_repeated =
         (s_last_present_path == GL_PRES_WIDE || s_last_present_path == GL_PRES_GEOMETRY) &&
         s_last_dx == disp_x && s_last_dy == disp_y &&
         s_last_dw == g_wide_w && s_last_dh == disp_h;
-    const int geometry = !s_hiw &&
+    const int geometry =
         presentation_gpu_source(disp_x, disp_y, gpu_ws_display_width(), disp_h,
                                 g_wide_w, g_wide_off + view_shift, native_repeated,
-                                geometry_crop, &geometry_fbo, &geometry_tex, &geometry_scale);
+                                geometry_crop, &geometry_fbo, &geometry_tex, &geometry_scale,
+                                &geometry_tw);
     if (!s_native_surface_enabled && s_force_present_remaining <= 0 && !geometry &&
         s_last_present_path == GL_PRES_WIDE &&
         s_last_dx == disp_x && s_last_dy == disp_y &&
@@ -11203,10 +11204,10 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear)
     const float wext = (wide_as > s_out_scale && s_out_scale >= 1)
                            ? (float)wide_as / (float)s_out_scale : 1.0f;
     if (geometry) {
-        present_target_quad(geometry_tex, (float)VRAM_W, (float)VRAM_H,
+        present_target_quad(geometry_tex, (float)geometry_tw, (float)VRAM_H,
                             geometry_crop[0], geometry_crop[1], g_wide_w, disp_h, linear,
                             lx, ly, lw, lh, 1, 1, geometry_scale);
-        postfx_note_source(geometry_fbo, geometry_tex, (float)VRAM_W, (float)VRAM_H,
+        postfx_note_source(geometry_fbo, geometry_tex, (float)geometry_tw, (float)VRAM_H,
                            geometry_crop[0], geometry_crop[1], g_wide_w, disp_h);
     } else {
         present_target_quad(tex, (float)g_wide_w * wext, (float)VRAM_H * wext,
