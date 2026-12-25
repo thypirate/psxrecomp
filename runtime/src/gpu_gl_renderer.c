@@ -79,6 +79,7 @@
 #include "gl_scale_limits.h"
 #include "gpu_sw_renderer.h"
 #include "gpu_fmv_hd.h"
+#include "gpu_hd_stills.h"
 #include "gpu_gl_renderer.h"
 #include "presentation_gpu.h"
 #include "video_telemetry.h"
@@ -534,6 +535,16 @@ static int s_rth_a0_open = 0;
  * the commit), so ensure_cpu's readback would overwrite them. The switch
  * waits for the commit, which ends the upload in both copies. */
 static int s_hd_authority_pending = 0;
+/* PSX_HD_TEXTURES_AUTO=1: HD textures only while at least a third of the
+ * textured draws use them (menus, loading screens). A level drawn under HD
+ * authority is rasterized twice, which costs several ms per frame. While off,
+ * every 31st textured draw is looked up, only to count. */
+static int s_hd_auto = -1;          /* the setting */
+static int s_hd_auto_allowed = 0;   /* a pack is active */
+static int s_hd_auto_streak = 0;    /* frames in a row that ask for the other mode */
+static uint32_t s_hd_auto_nth = 0;  /* draw side: every 31st */
+static _Atomic uint32_t s_hd_auto_seen, s_hd_auto_hits;
+static _Atomic uint32_t s_hd_auto_switches;
 
 static int  rth_record_mode(void);
 static int presentation_gpu_source(int x,int y,int w,int h,int wide_w,int wide_off,int repeated,
@@ -2324,6 +2335,23 @@ static const char *BLIT_FS =
     "  if (u_stp_pass == 1 && stp) discard;\n"
     "  if (u_stp_pass == 2 && !stp) discard;\n"
     "  frag = vec4(c.rgb, (stp || u_maskset != 0) ? 1.0 : 0.0);\n"
+    "}\n";
+
+/* HD version of a still picture upload (hd_still_draw). u_rect is the picture
+ * in target pixels (origin, size). Each pixel averages 4x4 bilinear taps over
+ * its own footprint, so a picture larger than the surface does not alias. */
+static const char *HDS_FS =
+    "#version 330\n"
+    "out vec4 frag;\n"
+    "uniform sampler2D u_src;\n"
+    "uniform vec4 u_rect;\n"
+    "void main(){\n"
+    "  vec3 c = vec3(0.0);\n"
+    "  for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++) {\n"
+    "    vec2 p = floor(gl_FragCoord.xy) + (vec2(i, j) + 0.5) * 0.25;\n"
+    "    c += textureLod(u_src, (p - u_rect.xy) / u_rect.zw, 0.0).rgb;\n"
+    "  }\n"
+    "  frag = vec4(c * 0.0625, 0.0);\n"
     "}\n";
 
 /* Filtered redraw of a 15-bit movie upload (mv_filter_rects): hr pixel P of
@@ -5421,6 +5449,18 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
             if (!hd_tex) hd.alpha_mode = 0;
             else gpu_hd_textures_note_applied();
         }
+        if (s_hd_auto > 0) {
+            atomic_fetch_add_explicit(&s_hd_auto_seen, 1, memory_order_relaxed);
+            if (hd_tex) atomic_fetch_add_explicit(&s_hd_auto_hits, 1, memory_order_relaxed);
+        }
+    } else if (s_hd_auto > 0 && s_hd_auto_allowed && !s_selected_bank_tex && ++s_hd_auto_nth % 31u == 0) {
+        uint32_t window = (uint32_t)(s_tw_mask_x | (s_tw_mask_y << 5) |
+                                    (s_tw_off_x << 10) | (s_tw_off_y << 15));
+        atomic_fetch_add_explicit(&s_hd_auto_seen, 1, memory_order_relaxed);
+        if (gpu_hd_textures_acquire_gl_draw(texpage, clut_x, clut_y, lim, window, semi >= 0, &hd))
+            atomic_fetch_add_explicit(&s_hd_auto_hits, 1, memory_order_relaxed);
+        gpu_hd_textures_release_image(&hd);
+        memset(&hd, 0, sizeof hd);
     }
     mark_prim_dirty(xs, ys, 3, 1 /* textured */);
 
@@ -6277,6 +6317,103 @@ static void depth24_upload_policy(void) {
     s_depth24_skip_up = d24;
 }
 
+/* ---- HD still pictures (gpu_hd_stills) ----------------------------------- */
+static GLuint s_hds_prog = 0, s_hds_tex = 0;
+static GLint  s_hds_uShift = -1, s_hds_uXoff = -1, s_hds_uXhalf = -1;
+static GLint  s_hds_uSrc = -1, s_hds_uRect = -1;
+static int    s_hds_tex_entry = -1;
+
+int gl_renderer_hd_stills_debug_json(char *out, size_t capacity) {
+    GL_RT_SYNC("hd_stills_debug_json");
+    return gpu_hd_stills_debug_json(out, capacity);
+}
+
+static void hd_still_quad(int x, int y, int w, int h, int xoff, int S) {
+    p_glUniform1f(s_hds_uXoff, (float)-xoff);
+    p_glUniform4f(s_hds_uRect, (float)((x - xoff) * S), (float)(y * S), (float)(w * S), (float)(h * S));
+    blit_quad_verts(x, y, w, h);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+}
+
+/* Paints entry over the upload at (x, y) that flush_cpu_upload has just drawn.
+ * RGB only: alpha and stencil keep the upload's mask bits, and the CPU copy and
+ * the raw mirror keep its exact texels. */
+static void hd_still_draw(int entry, int x, int y) {
+    const uint64_t t0 = SDL_GetPerformanceCounter();
+    HdStillImage im;
+    if (!s_raster_ok || !s_hds_prog || !gpu_hd_stills_acquire(entry, &im)) return;
+    if (im.w > s_gl_max_dim || im.h > s_gl_max_dim) { gpu_hd_stills_release(entry); return; }
+    const int w = im.native_w, h = im.native_h;
+    hiw_flush_queue();
+    p_glActiveTexture(PSXGL_TEXTURE0);
+    if (!s_hds_tex) glGenTextures(1, &s_hds_tex);
+    glBindTexture(GL_TEXTURE_2D, s_hds_tex);
+    if (s_hds_tex_entry != entry) {
+        /* A picture no wider than the disc's keeps hard pixels on purpose. */
+        const GLint filter = im.w <= w ? GL_NEAREST : GL_LINEAR;
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, im.w, im.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, im.rgba);
+        s_hds_tex_entry = entry;
+    }
+    gpu_hd_stills_release(entry);
+    if (s_hr_scale > 1) {
+        hr_begin(0);
+        glDisable(GL_BLEND);
+        glDisable(GL_STENCIL_TEST);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+        glScissor(x * s_hr_scale, y * s_hr_scale, w * s_hr_scale, h * s_hr_scale);
+        p_glUseProgram(s_hds_prog);
+        p_glUniform1i(s_hds_uSrc, 0);
+        p_glUniform1f(s_hds_uShift, 0.0f);
+        p_glUniform1f(s_hds_uXhalf, (float)VRAM_W / 2.0f);
+        p_glBindVertexArray(s_blit_vao);
+        p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_blit_vbo);
+        hd_still_quad(x, y, w, h, 0, s_hr_scale);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        hr_end();
+    }
+    for (int t = 0; hiw_on() && t < s_hiw_n; t++) {
+        const HiwTile *T = &s_hiw_t[t];
+        const int S = s_out_scale;
+        const int x0 = x > T->x0 ? x : T->x0, x1 = x + w < T->x1 ? x + w : T->x1;
+        if (x1 <= x0) continue;
+        hiw_blit_begin(T, s_hds_tex, S, 0, 0, 0);
+        glDisable(GL_STENCIL_TEST);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+        glScissor((x0 - T->x0) * S, y * S, (x1 - x0) * S, h * S);
+        p_glUseProgram(s_hds_prog);
+        p_glUniform1i(s_hds_uSrc, 0);
+        p_glUniform1f(s_hds_uShift, 0.0f);
+        p_glUniform1f(s_hds_uXhalf, (float)(T->x1 - T->x0) / 2.0f);
+        hd_still_quad(x, y, w, h, T->x0, S);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        hr_end();
+    }
+    gpu_hd_stills_note_drawn(entry, (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 /
+                                    (double)SDL_GetPerformanceFrequency());
+}
+
+/* After an upload is queued: if it is a known still, draw it now, then its HD
+ * version, before the game draws anything on top. */
+static void hd_still_upload(int x, int y, int w, int h, const uint16_t *d) {
+    if (w == VRAM_W && h == VRAM_H) {   /* savestate: a still may be on screen */
+        int next = 0, sx = 0, sy = 0, entry;
+        while ((entry = gpu_hd_stills_match_vram(d, next, &next, &sx, &sy)) >= 0) {
+            flush_cpu_upload();
+            hd_still_draw(entry, sx, sy);
+        }
+        return;
+    }
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > VRAM_W || y + h > VRAM_H) return;
+    const int entry = gpu_hd_stills_match(d, w, w, h);
+    if (entry < 0) return;
+    flush_cpu_upload();
+    hd_still_draw(entry, x, y);
+}
+
 static void glb_vram_write(int x,int y,uint16_t px){
     if (pass_refuse_write("poke", x & (VRAM_W-1), y & (VRAM_H-1), 1, 1)) return;
     depth24_upload_policy();
@@ -6332,6 +6469,7 @@ static void glb_vram_transfer_in(int x,int y,int w,int h,const uint16_t *d){
         mv_add(mx, my, mx + w - 1, my + h - 1);
     }
     coh_record(GL_COH_UPLOAD, x, y, x+w-1, y+h-1);
+    if (!movie) hd_still_upload(x, y, w, h, d);
 }
 static void glb_vram_transfer_out(int x,int y,int w,int h,uint16_t *d){ depth24_upload_policy(); ensure_cpu(); sw_vram_transfer_out(x,y,w,h,d); }
 
@@ -6853,6 +6991,18 @@ static int init_gpu_raster(void) {
         s_mvf_uMode   = p_glGetUniformLocation(s_mvf_prog, "u_mode");
     }
     mv_reset();
+    /* Optional: HD versions of still pictures, only with a pack present. */
+    gpu_hd_stills_init();
+    s_hds_tex = 0;   /* the old context took it */
+    s_hds_tex_entry = -1;
+    s_hds_prog = build_program(BLIT_VS_HI, HDS_FS);
+    if (s_hds_prog) {
+        s_hds_uShift = p_glGetUniformLocation(s_hds_prog, "u_shift");
+        s_hds_uXoff  = p_glGetUniformLocation(s_hds_prog, "u_xoff");
+        s_hds_uXhalf = p_glGetUniformLocation(s_hds_prog, "u_xhalf");
+        s_hds_uSrc   = p_glGetUniformLocation(s_hds_prog, "u_src");
+        s_hds_uRect  = p_glGetUniformLocation(s_hds_prog, "u_rect");
+    }
 
     s_conv = (uint32_t *)malloc((size_t)VRAM_W * VRAM_H * sizeof(uint32_t));
     if (!s_conv) return 0;
@@ -7388,6 +7538,10 @@ void gl_renderer_shutdown(void) {
     gl_renderer_render_thread_stop();   /* drains; the context comes back to this thread */
     presentation_gpu_shutdown();
     fmv_hd_release();
+    if (s_ctx && s_hds_tex) glDeleteTextures(1, &s_hds_tex);
+    s_hds_tex = 0;
+    s_hds_tex_entry = -1;
+    gpu_hd_stills_shutdown();
     psx_host_set_hud_draw_cb(NULL, NULL);
     /* After the worker has stopped (it presents, and captures, on its own
      * thread) and before the context dies: forget the ring's GL names. */
@@ -7688,6 +7842,7 @@ void gl_renderer_restage_vram_after_savestate(void) {
     s_depth24_skip_up = 0;
     up_add_transfer(0, 0, VRAM_W, VRAM_H);
     flush_cpu_upload();
+    hd_still_upload(0, 0, VRAM_W, VRAM_H, s_vram);   /* the restage painted over it */
     if (ctx_depth24()) {
         s_depth24_skip_up = 1;
         depth24_mark_scanout_band();
@@ -7708,7 +7863,7 @@ void gl_renderer_set_cpu_auth_dual(int on) {
     }
 }
 
-void gl_renderer_set_hd_texture_mode(int on) {
+static void hd_texture_mode_apply(int on) {
     /* Drain the GPU-authoritative stream before switching authority. */
     GL_RT_SYNC("set_hd_texture_mode");
     on = on ? 1 : 0;
@@ -7735,6 +7890,33 @@ void gl_renderer_set_hd_texture_mode(int on) {
 
     s_gpu_dirty = 0; rect_clear(&s_cpu_dirty);
     if (on) s_selected_bank_tex = 0;
+}
+
+void gl_renderer_set_hd_texture_mode(int on) {
+    GL_RT_SYNC("set_hd_texture_mode");
+    s_hd_auto_allowed = on != 0;
+    s_hd_auto_streak = 0;
+    hd_texture_mode_apply(on);
+}
+/* Main thread, once per presented frame. */
+void gl_renderer_hd_auto_tick(void) {
+    if (s_hd_auto < 0) {
+        const char *e = getenv("PSX_HD_TEXTURES_AUTO");
+        s_hd_auto = e && e[0] == '1';
+    }
+    if (!s_hd_auto || !s_hd_auto_allowed || s_hd_authority_pending) return;
+    uint32_t seen = atomic_exchange(&s_hd_auto_seen, 0), hits = atomic_exchange(&s_hd_auto_hits, 0);
+    if (!seen) return;
+    const int want = s_hd_native_authority ? hits * 4u >= seen : hits * 3u >= seen;
+    if (want == s_hd_native_authority) { s_hd_auto_streak = 0; return; }
+    if (++s_hd_auto_streak < (want ? 1 : 2) || s_rth_a0_open) return;
+    s_hd_auto_streak = 0;
+    atomic_fetch_add(&s_hd_auto_switches, 1);
+    hd_texture_mode_apply(want);
+}
+int gl_renderer_hd_auto_state(int *on) {
+    if (on) *on = s_hd_native_authority;
+    return (int)atomic_load(&s_hd_auto_switches);
 }
 
 int gl_renderer_cpu_auth_dual(void) {

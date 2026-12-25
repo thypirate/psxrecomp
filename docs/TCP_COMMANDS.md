@@ -86,6 +86,7 @@ Columns: **N** = native, **D** = DuckStation oracle.
 | `dithering` | ✓ |   | `mode` (optional: 0 off, 1 on (default, native grid), 2 fine (internal pixels)) | Read or set `[video] dithering` live. Replies `mode` |
 | `post_aa` | ✓ |   | `mode` (optional: 0 off, 1 fxaa, 2 fxaa_hq, 3 smaa) | Read or set post-process anti-aliasing live (`[video] antialiasing_mode`). Replies `mode`, `passes` (filtered presents so far) and `gpu_us`: the mean pass time since the last query when the run has `PSX_POST_AA_TIME=N` (N passes per present between `glFinish` fences, a measurement mode), else 0 |
 | `hd_textures` | ✓ |   | optional `replacements`, `dump` (0 or 1), `reload` (1) | HD pack root, switches, backend support, replacement count, matched/ready/applied draw counts, queued/pending dumps, composition hits/builds/pixels, GL uploads/evictions, decoded images/evictions/bytes. Optional controls update the configured host pack on the emulation thread; no configured root is an error. Reload retains unchanged upload identities. OpenGL displays replacements; software/Vulkan retain original artwork. Pair with `present_shot` for visual evidence and native VRAM probes for architectural data |
+| `hd_stills` | ✓ |   | (none) | HD still pictures: `entries`, `ready`, `failed`, `kept_mib`, `checked`, `matched`, `drawn`, `late` (decoded when shown), `max_ms` per swap, `last` file; plus `tex_on` and `tex_switches` of `PSX_HD_TEXTURES_AUTO` |
 | `gl_interp` | ✓ |   | — | OpenGL frame-rate presenter ([FRAME_RATE.md](FRAME_RATE.md)): enabled/suspended, host and target Hz, swaps, `source` (`vblank`/`flip`), `flip_period`, `captures` (new source frames) and `duplicates` (VBlanks that re-presented the same frame) |
 | `render_pass_stats` | ✓ |   | — | Render passes ([RENDER_PASSES.md](RENDER_PASSES.md)): plans, phases wanted/planned (shedding), passes, rollbacks (`nesting_repairs`: watchdog aborts whose skipped frame exits the restore undid), dropped device stores by class, `verify_mismatch` under `PSX_RENDER_PASS_VERIFY=1`, host-time split per pass, smoothed pass cost (`cost_us`; `cost_rewarms`: estimates no pass had run on for a while, measured again), presents made from pass images (`late_presents`: held past the frame's planned end because the next flip was late; `expired`: frames whose images stopped showing after several frame lengths without a flip), pass image textures allocated (`image_textures`, `image_bytes`), `status` (`psx_mod_render_pass_status`: 0 ready, 1 no presenter, 2 backend, 3 disabled, 4 session, 5 fast-forward, 6 busy), `backups_reused` (passes that reused the previous pass's VRAM backup), `spans` / `span_failures` and the last failure `span_fail` (`psx_mod_run_guest_span`: reason, exit PC, `$ra`, PC after a call that did not return) |
 | `window_size` | ✓ |   | `w`, `h` | Resize the game window as a player would (Fit / adaptive widescreen follow it): window-shaped checks in `--hidden-window` runs. Pair with `present_shot` |
@@ -537,9 +538,9 @@ between Play and TCP availability.
 
 ## Complete command index (generated)
 
-**404 commands registered** — 391 on the native server (`runtime/src/debug_server.c`), 62 on the Beetle server (`runtime/src/beetle_debug_server.c`).
+**411 commands registered** — 398 on the native server (`runtime/src/debug_server.c`), 62 on the Beetle server (`runtime/src/beetle_debug_server.c`).
 
-89 of 404 have prose above; **315 are index-only**. An index-only command still works — it just has no description here yet. Send it `{"cmd":"<name>"}` and read the reply, or find its `handle_*` function in the server source.
+90 of 411 have prose above; **321 are index-only**. An index-only command still works — it just has no description here yet. Send it `{"cmd":"<name>"}` and read the reply, or find its `handle_*` function in the server source.
 
 Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this block has drifted from the code.
 
@@ -650,8 +651,10 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `exc_ring` |  | ✓ |  |
 | `first_failure` | ✓ | ✓ | ✓ |
 | `fmv_chroma` | ✓ |  | ✓ |
+| `fmv_filter` | ✓ |  |  |
 | `fmv_hd` | ✓ |  |  |
 | `fmv_state` | ✓ |  |  |
+| `fmv_upload_filter` | ✓ |  |  |
 | `fn_clear` | ✓ |  |  |
 | `fn_disable` | ✓ |  |  |
 | `fn_entry_dump` | ✓ |  |  |
@@ -687,9 +690,11 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `get_registers` | ✓ | ✓ | ✓ |
 | `get_snapshots` | ✓ | ✓ | ✓ |
 | `gl_coh_ring` | ✓ |  |  |
+| `gl_fast_paths` | ✓ |  |  |
 | `gl_fbo_peek` | ✓ |  |  |
 | `gl_interp` | ✓ |  | ✓ |
 | `gl_present_ring` | ✓ |  |  |
+| `gl_sampler_audit` | ✓ |  |  |
 | `gl_texwin_batch` | ✓ |  |  |
 | `gl_vram_diff` | ✓ |  |  |
 | `gl_wide_fast` | ✓ |  |  |
@@ -708,6 +713,7 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `gte_ring_dump` | ✓ |  |  |
 | `gte_state` | ✓ |  |  |
 | `guest_tty_dump` | ✓ |  |  |
+| `hd_stills` | ✓ |  | ✓ |
 | `hd_textures` | ✓ |  | ✓ |
 | `hd_uploads` | ✓ |  |  |
 | `history` | ✓ | ✓ | ✓ |
@@ -737,6 +743,7 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `irq_exc_stats` | ✓ |  | ✓ |
 | `irq_state` | ✓ |  | ✓ |
 | `irqctx_ring` | ✓ |  | ✓ |
+| `istat_trace` | ✓ |  |  |
 | `kernel_bless` | ✓ |  |  |
 | `latency` | ✓ |  |  |
 | `load_transitions` | ✓ |  |  |
@@ -794,6 +801,7 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `pc_probe_clear` | ✓ |  |  |
 | `pc_probe_dump` | ✓ |  |  |
 | `perf` | ✓ |  |  |
+| `pgpu_stats` | ✓ |  |  |
 | `pgxp` | ✓ |  | ✓ |
 | `pgxp_hook_stats` | ✓ |  |  |
 | `pgxp_miss_ring` | ✓ |  |  |
