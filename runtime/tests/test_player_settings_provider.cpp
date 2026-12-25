@@ -1,5 +1,6 @@
 #include "config_loader.h"
 #include "player_settings.h"
+#include "player_setting_labels.h"
 #include "recomp_launcher.h"
 #include "host_enhancements.h"
 #include "psx_path_utf8.h"
