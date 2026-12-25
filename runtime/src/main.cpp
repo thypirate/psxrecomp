@@ -10020,11 +10020,10 @@ static void savestate_menu_host_pause_loop(void) {
     psx_local_mouse_reset();
     freeze_heartbeat_set_paused(1);
     while (savestate_menu_open) {
-#ifndef PSX_NO_DEBUG_TOOLS
         /* The guest is paused here; keep loopback host controls and overlay
-         * inspection alive just as the rewind pause loop does. */
+         * inspection alive, in shipping builds too, as the host pause loop
+         * does: polling is a no-op without the opt-in debug server. */
         debug_server_poll();
-#endif
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
             (void)psx_local_mouse_event(ev);
