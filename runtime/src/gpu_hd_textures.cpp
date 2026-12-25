@@ -551,6 +551,7 @@ extern "C" void gpu_hd_textures_track_upload(int x, int y, int width, int height
 }
 extern "C" void gpu_hd_textures_restage(void) {
     gpu_hd_textures_reset_tracking();
+    if (session && session->duck && native_vram) duck_texture_pack_restage(session->duck, native_vram, kVramWords);
     if (!session || !session->beetle || !native_vram) return;
     /* Only a rectangle whose restored words still hash to a replacement key
      * becomes resident again: the same words at the same place as an upload

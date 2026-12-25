@@ -913,6 +913,34 @@ void duck_texture_pack_reset_tracking(DuckTexturePack* p) {
     if (flushed) { p->sources.clear(); p->snapshot_bytes = 0; p->palette_records = 0; }
     p->rect_cache.clear(); p->match_cache.clear(); ++p->revision;
 }
+/* A savestate load replaces VRAM without any upload. `uploads.txt` in the pack
+ * folder lists upload rectangles ("x y w h", one per line). Each one whose
+ * restored words still hash to a replacement of the same size is tracked again;
+ * any other rectangle is left alone, so no identity is invented. */
+int duck_texture_pack_restage(DuckTexturePack* p, const uint16_t* vram, size_t count) {
+    if (!p || !vram || count < kWords) return 0;
+    int tracked = 0;
+    try {
+        std::ifstream list(fs::u8path(p->root) / "uploads.txt");
+        std::vector<uint16_t> words;
+        for (unsigned x, y, w, h; list >> x >> y >> w >> h;) {
+            if (x >= 1024 || y >= 512 || !w || !h || x + w > 1024 || y + h > 512) continue;
+            words.resize(size_t(w) * h);
+            for (unsigned row = 0; row < h; ++row)
+                std::copy_n(vram + (y + row) * 1024 + x, w, words.data() + size_t(row) * w);
+            const uint64_t hash = duck_texture_hash_words_le(words.data(), words.size());
+            bool known = false;
+            for (const auto& by_hash : p->uploads_by_hash) {
+                const auto found = by_hash.find(hash);
+                if (found == by_hash.end()) continue;
+                for (const size_t index : found->second)
+                    known |= p->entries[index].key.source_width_words == w && p->entries[index].key.source_height == h;
+            }
+            if (known) tracked += duck_texture_pack_track_upload(p, uint16_t(x), uint16_t(y), uint16_t(w), uint16_t(h), vram, count);
+        }
+    } catch (...) { return tracked; }
+    return tracked;
+}
 int duck_texture_pack_copy_tracking(DuckTexturePack* destination, const DuckTexturePack* source) {
     if (!destination || !source) return 0;
     if (destination == source) return 1;

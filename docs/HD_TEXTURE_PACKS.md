@@ -77,6 +77,38 @@ canonical identity to a friendly PNG/JPEG/WebP filename relative to
 `replacements`; aliases do not alter the matching identity. See the format
 guide for the supported keys and their bounds.
 
+## Upload rectangles after a savestate load
+
+A DuckStation pack folder can hold an optional `uploads.txt`: one VRAM upload rectangle per line, as
+`x y width height`, with the width in 16-bit words. A savestate load replaces VRAM without any upload, so
+`texupload` replacements would otherwise wait for the game to upload again. After a load, each listed rectangle
+whose restored words hash to a replacement of the same size is tracked again. All other rectangles are ignored.
+
+## HD textures only in menus and loading screens
+
+HD textures make the OpenGL renderer rasterize each frame twice, which can cost several milliseconds in a level.
+`PSX_HD_TEXTURES_AUTO=1` keeps an active pack on only while at least a third of the textured draws use it (a quarter
+to stay on). While the pack is off, every 31st textured draw is looked up to notice a menu. It is off by default.
+
+## HD still pictures
+
+Some games copy full-screen pictures (title, loading covers, legal screens) straight into display memory. These are
+not textures, so a texture pack cannot replace them. The OpenGL renderer can draw a larger version of such a picture
+from a folder `hd_stills` beside the executable, or from the folder in `PSX_HD_STILLS_DIR` (`0` turns it off).
+
+The folder holds PNG or JPEG pictures and an `index.txt` with one line per picture:
+
+```text
+<hash, 16 hex digits> <native width> <native height> <file name>
+```
+
+The hash is 64-bit FNV-1a over the native pixels, row by row, each pixel as two little-endian bytes with bit 15
+cleared. Only an upload with exactly these pixels is replaced, and native VRAM keeps the original. The first pictures
+in the index (256 MiB decoded) stay in memory. Of the others, only the last shown one and two neighbours on each side
+do, so list pages in the order the player turns them. A jump to another page decodes the picture at that moment.
+
+The TCP `hd_stills` command reports how many pictures are loaded, matched, drawn and decoded late.
+
 ## Compatibility and diagnostics
 
 Pack artwork is supplied separately. Matching depends on native game pixels

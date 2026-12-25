@@ -11835,6 +11835,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
          * present this peer's half straight from the high-resolution FBO.
          * The CPU crop below reads the 1x canonical frame, which throws away
          * internal resolution and smears the proportion-corrected HUD. */
+        if (g_gl_active) gl_renderer_hd_auto_tick();
         if (g_gl_active && g_gl_fbo_present && game_view) {
             gl_renderer_present_vram((int)(di.display_x + gv_x),
                                      (int)(di.display_y + gv_y),

@@ -9975,6 +9975,15 @@ static void handle_fmv_hd(int id, const char *json) {
     send_fmt("{\"id\":%d,\"ok\":true,%s}", id, buf);
 }
 
+/* hd_stills -- HD still pictures: loaded, matched and drawn counts. */
+static void handle_hd_stills(int id, const char *json) {
+    (void)json;
+    char buf[512];
+    gl_renderer_hd_stills_debug_json(buf, sizeof buf);
+    int tex_on = 0, tex_switches = gl_renderer_hd_auto_state(&tex_on);
+    send_fmt("{\"id\":%d,\"ok\":true,%s,\"tex_on\":%d,\"tex_switches\":%d}", id, buf, tex_on, tex_switches);
+}
+
 static void handle_display_aspect(int id, const char *json) {
     int num=json_get_int(json,"num",-1), den=json_get_int(json,"den",-1);
     int adaptive=json_get_int(json,"adaptive",0);
@@ -17120,6 +17129,7 @@ static const CmdEntry s_commands[] = {
     { "perf",              handle_perf },
     { "hd_uploads",        handle_hd_uploads },
     { "fmv_hd",            handle_fmv_hd },
+    { "hd_stills",         handle_hd_stills },
     { "window_size",       handle_window_size },
     { "ws_nw",             handle_ws_nw },
     { "debug_key",         handle_debug_key },
