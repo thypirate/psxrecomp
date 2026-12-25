@@ -1504,6 +1504,14 @@ M4 returns `GL_INVALID_VALUE` for it. A title only needs the displayed frame at
   per R4 frame (8K ran at 21 fps). Queued, the flush CPU cost is 0.6 ms per
   frame and 8K holds R4's 60 Hz present cadence on an M4.
 
+- A title's in-between pictures (`presentation_gpu.h`) follow the same rule: here
+  their private target covers the columns of the present being served, rounded to
+  64, instead of all 1024. Before, the native-wide present refused them in this
+  mode and the target did not fit the GPU, so Smooth Motion silently stopped above
+  16x (4K with 2x supersampling is 18x). Checked with the window forced at 4x: the
+  in-betweens differ from the full-VRAM target's no more than the game's own
+  frames do.
+
 It engages only when the full-VRAM surface cannot hold the requested scale;
 below that (up to 16x on the M4) nothing changes. `PSX_GL_HIRES_WINDOW=0/1`
 disables or forces it. `PSX_GL_MAX_DIM=N` lowers the GPU limit the backend
