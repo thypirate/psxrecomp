@@ -19323,8 +19323,11 @@ unsigned mh_restart_bits(const PsxHostVideoSettings& next) {
     unsigned out = video_restart_bits(&g_ovl_video_boot, &next) &
                    psx_host_video_restart_bits(&now, &next);
     /* A resolution edit the backend cannot apply live waits for a relaunch
-     * (the pure helper treats resolution as live). */
-    if ((now.internal_resolution != next.internal_resolution ||
+     * (the pure helper treats resolution as live). This answers before the
+     * main thread applies the edit, so the last applied value still differs
+     * here even when the change is about to happen live: ask the backend. */
+    if ((!g_video_res_live_capable.load() || g_video_res_live_failed.load()) &&
+        (now.internal_resolution != next.internal_resolution ||
          now.supersample_milli != next.supersample_milli))
         out |= video_restart_bits(&g_ovl_video_boot, &next) & PSX_VIDEO_RESTART_RESOLUTION;
     /* In a netplay match only presentation applies live (psx_video_apply_live);
