@@ -161,6 +161,15 @@ static void fixed_lists_map_onto_the_same_keys() {
     CHECK(look::legacy_index(ires, "7x", "7x") == 5);    /* 6x */
     CHECK(look::legacy_index(ires, "auto", "auto") == 0);
     CHECK(look::legacy_index(ires, "", "") == 0);
+    /* A resolution that is not a scale shows the scale it comes to: a title's 1440p is 6x, never 1x. */
+    CHECK(look::legacy_index(ires, "", "720p") == 2);    /* 3x */
+    CHECK(look::legacy_index(ires, "", "1440p") == 5);   /* 6x */
+    CHECK(look::legacy_index(ires, "4k", "4k") == 6);    /* 9x: the list ends at 8x */
+    CHECK(look::legacy_index(ires, "native", "native", 1) == 0);
+    CHECK(look::legacy_index(ires, "display", "display", 6) == 5);
+    CHECK(look::legacy_index(ires, "auto", "auto", 5) == 4);
+    CHECK(look::legacy_index(ires, "1440p", "1440p", 4) == 3);  /* the renderer's own limit */
+    CHECK(look::legacy_index(ires, "2x", "2x", 6) == 1);        /* a scale is its own value */
     CHECK(look::legacy_index(PSX_MENU_SESSION_TEXTURE_FILTERING, "stable", "stable") == 0);
     CHECK(look::legacy_index(PSX_MENU_SESSION_DITHERING, "bogus", "bogus") == 0);
     CHECK(look::legacy_edits(ires, 3, "", edits) && look::value_after(edits) == "4x");
