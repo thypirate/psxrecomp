@@ -11695,6 +11695,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             const uint64_t freq = SDL_GetPerformanceFrequency();
             const uint64_t period =
                 (uint64_t)((double)freq * (g_frame_period_ms / 1000.0));
+            if (present_should_wall_pace() && s_frame_pacer.next_deadline > period)
+                psx_late_clock_follow_pacer(&s_late_clock, s_frame_pacer.next_deadline - period);
             late = psx_late_clock_tick(&s_late_clock, SDL_GetPerformanceCounter(),
                                        period, 12u) >= 1u;
         }

@@ -78,4 +78,15 @@ static inline unsigned psx_late_clock_tick(PsxLateClock *c, unsigned long long n
     return now > due ? (unsigned)((now - due) / period) : 0u;
 }
 
+/* Before a tick, when a wall-clock pacer times the guest: due is the pacer's
+ * deadline for this vblank. The pacer can forgive debt on its own (a bounded
+ * fast load divides its period, and so its 12-period limit). It then waits for
+ * its new deadlines, so debt left only in the late clock is never repaid and
+ * every later vblank would count as late. The clock is therefore never further
+ * behind than the pacer; a clock that is ahead stays as it is. */
+static inline void psx_late_clock_follow_pacer(PsxLateClock *c, unsigned long long due) {
+    if (c->next != 0 && c->next < due)
+        c->next = due;
+}
+
 #endif

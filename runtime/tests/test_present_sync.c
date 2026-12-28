@@ -106,12 +106,36 @@ int main(void) {
         check_late(&c, t, 0);
         t += 1000;
         check_late(&c, t, 0);
+        /* SF2 after a savestate load (ms x 60): 153 ms of debt that the pacer forgave in a bounded fast load. */
+        PsxLateClock f = {0};
+        t = 5000;
+        check_late(&f, t, 0);
+        t += 10000;
+        check_late(&f, t, 9);
+        for (int i = 0; i < 5; ++i) {         /* paced on time again: alone, the clock never recovers */
+            t += 1000;
+            check_late(&f, t, 9);
+        }
+        for (int i = 0; i < 5; ++i) {         /* following the pacer (due now) it does */
+            t += 1000;
+            psx_late_clock_follow_pacer(&f, t);
+            check_late(&f, t, 0);
+        }
+        t += 3000;                            /* debt the pacer still holds stays late */
+        psx_late_clock_follow_pacer(&f, t - 2000);
+        check_late(&f, t, 2);
+        t += 1000;
+        psx_late_clock_follow_pacer(&f, t - 5000); /* never pushed further behind */
+        check_late(&f, t, 2);
+        PsxLateClock n = {0};
+        psx_late_clock_follow_pacer(&n, t);   /* not started: the first tick starts it */
+        check_late(&n, t, 0);
         PsxLateClock z = {0};
         if (psx_late_clock_tick(&z, 100, 0, 12) != 0) { /* unknown period */
             fprintf(stderr, "late clock: zero period reported late\n");
             ++failures;
         }
     }
-    puts(failures ? "present sync FAILED" : "present sync, worker pacing and late clock passed (70 cases)");
+    puts(failures ? "present sync FAILED" : "present sync, worker pacing and late clock passed (85 cases)");
     return failures ? 1 : 0;
 }
