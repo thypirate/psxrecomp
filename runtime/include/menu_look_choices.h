@@ -157,8 +157,11 @@ inline int legacy_count(int setting) {
  * ("" when unset), shown the value in effect (saved, else the title's).
  * Game default (Smoothing, Texture filtering) is an unset key. A value the
  * list has no entry for shows the nearest lower scale (resolution), On (a
- * CRT model) or the first entry, and stays saved until the row changes. */
-inline int legacy_index(int setting, const std::string& saved, const std::string& shown) {
+ * CRT model) or the first entry, and stays saved until the row changes.
+ * scale_in_effect is the scale the session renders at: what a resolution
+ * that is not a scale itself (1440p, display, auto) comes to on this
+ * screen. 0 = not known: a line count then goes by the 240-line picture. */
+inline int legacy_index(int setting, const std::string& saved, const std::string& shown, int scale_in_effect = 0) {
     int n = 0;
     const char* const* v = legacy_values(setting, &n);
     if (!v) return -1;
@@ -169,8 +172,10 @@ inline int legacy_index(int setting, const std::string& saved, const std::string
     if (setting == PSX_MENU_SESSION_CRT_FILTER) return value.empty() ? 0 : 1;
     if (setting == PSX_MENU_SESSION_INTERNAL_RESOLUTION) {
         int parsed = PSX_IR_UNSET;
-        if (psx_ir_parse(value.c_str(), &parsed) && psx_ir_is_scale(parsed)) {
-            const int scale = PSX_IR_SCALE_BASE - parsed;
+        if (psx_ir_parse(value.c_str(), &parsed) && parsed != PSX_IR_UNSET) {
+            const int scale = psx_ir_is_scale(parsed) || scale_in_effect < 1
+                                  ? psx_ir_scale_for(parsed, PSX_IR_DEFAULT_REF_LINES, 0)
+                                  : scale_in_effect;
             int best = 0;
             for (int i = 0; i < n; ++i)
                 if (std::atoi(v[i]) <= scale) best = i;

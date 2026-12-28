@@ -19617,7 +19617,7 @@ int ovl_look_get(int setting, bool launcher, int* out) {
     } else if (st.legacy_posted >= 0) {
         index = st.legacy_posted;
     } else {
-        index = psx_menu_look::legacy_index(setting, st.saved, live.empty() ? st.shown : live);
+        index = psx_menu_look::legacy_index(setting, st.saved, live.empty() ? st.shown : live, g_video_scale);
     }
     *out = index < 0 ? 0 : index;
     return 1;
