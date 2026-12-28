@@ -27,6 +27,22 @@ static int s_pgpu_output,s_pgpu_ready,s_pgpu_init_failed;
 /* The completed output carries `mask3d` marks (stencil bit 2, gl_postfx.inc). */
 static int s_pgpu_marks;
 static int s_pgpu_scale;
+/* The native columns the target covers, [s_pgpu_x0, s_pgpu_x0 + s_pgpu_tw).
+ * All of VRAM, except in windowed high-resolution mode (gpu_gl_renderer.c,
+ * s_hiw): a full-VRAM target does not fit the GPU at that scale, so the target
+ * holds the columns of the present being served. s_pgpu_want_* is the request
+ * the next render applies. Its left edge is a multiple of 64, so fine dither
+ * keeps its phase. */
+static int s_pgpu_x0,s_pgpu_tw=VRAM_W;
+static int s_pgpu_want_x0,s_pgpu_want_tw=VRAM_W;
+static void pgpu_want_columns(int x,int w) {
+    s_pgpu_want_x0=0;s_pgpu_want_tw=VRAM_W;
+    if(!s_hiw)return;
+    s_pgpu_want_x0=x/HIW_ALIGN*HIW_ALIGN;
+    s_pgpu_want_tw=(x+w-s_pgpu_want_x0+HIW_ALIGN-1)/HIW_ALIGN*HIW_ALIGN;
+    /* Keep a wider target: menus and races alternate between two widths. */
+    if(s_pgpu_tw<VRAM_W && s_pgpu_scale==s_out_scale && s_pgpu_tw>s_pgpu_want_tw)s_pgpu_want_tw=s_pgpu_tw;
+}
 static GLint s_pgpu_maskset,s_pgpu_semimode,s_pgpu_semipass,s_pgpu_tex_zbias,s_pgpu_geo_zbias;
 static PsxPresentationProvider s_pgpu_provider;
 static void *s_pgpu_provider_user;
@@ -263,11 +279,11 @@ static uint64_t presentation_display_tick(void *user, uint64_t now) {
         glClear(GL_COLOR_BUFFER_BIT);
     }
     present_bezel(ww, wh, lx, ly, lw, lh);
-    present_target_quad(s_pgpu_color, VRAM_W, VRAM_H, crop[0], crop[1], crop[2],
+    present_target_quad(s_pgpu_color, (float)s_pgpu_tw, VRAM_H, crop[0], crop[1], crop[2],
                         crop[3], s_display_sample.linear, lx, ly, lw, lh, 1, 1,
                         s_pgpu_scale);
     present_side_fill_quad(side_fill_mode(s_display_sample.force_4_3, lx), s_pgpu_color,
-                           VRAM_W, VRAM_H, crop[0], crop[1], crop[2], crop[3], ww,
+                           (float)s_pgpu_tw, VRAM_H, crop[0], crop[1], crop[2], crop[3], ww,
                            lx, ly, lw, lh, s_pgpu_scale);
     psx_host_hud_draw(ww, wh);
     psx_host_overlay_draw(ww, wh);
@@ -295,19 +311,23 @@ int psx_presentation_gpu_wide_layout(int *wide_width,int *offset) {
     return s_pgpu_wide_w>0;
 }
 /* wide_w > 0: a native-wide present, wide_w columns with the native display
- * at column wide_off; the crop must then be wide_w wide. */
+ * at column wide_off; the crop must then be wide_w wide. crop comes back in
+ * the target's own columns, of which there are *columns. */
 static int presentation_gpu_source(int x,int y,int w,int h,int wide_w,int wide_off,int repeated,
-    int crop[4],GLuint *fbo,GLuint *texture,int *scale) {
+    int crop[4],GLuint *fbo,GLuint *texture,int *scale,int *columns) {
     const int out_w=wide_w>0?wide_w:w;
     if(!s_pgpu_provider || !pgpu_available() || psx_openxr_session_active() || out_w>VRAM_W)return 0;
     s_pgpu_wide_w=wide_w>0?wide_w:0;s_pgpu_wide_off=wide_w>0?wide_off:0;
+    pgpu_want_columns(wide_w>0?0:x,out_w);
     /* repeated == 2: the host is late (presentation_gpu.h); keep the native frame. */
     const int late=repeated && psx_present_host_late();
     const int provided=s_pgpu_provider(s_pgpu_provider_user,x,y,w,h,late?2:repeated,crop);
     s_pgpu_wide_w=s_pgpu_wide_off=0;
     if(!provided || !s_pgpu_output ||
         crop[0]<0 || crop[1]<0 || crop[2]!=out_w || crop[3]!=h ||
-        crop[0]>VRAM_W-out_w || crop[1]>VRAM_H-h || s_pgpu_scale!=s_out_scale)return 0;
+        crop[0]>VRAM_W-out_w || crop[1]>VRAM_H-h || s_pgpu_scale!=s_out_scale ||
+        crop[0]<s_pgpu_x0 || crop[0]+out_w>s_pgpu_x0+s_pgpu_tw)return 0;
+    crop[0]-=s_pgpu_x0;*columns=s_pgpu_tw;
     *fbo=s_pgpu_fbo;*texture=s_pgpu_color;*scale=s_pgpu_scale;return 1;
 }
 static void pgpu_uniform_i(GLuint p,const char *name,int value) {
@@ -326,7 +346,10 @@ static void pgpu_layout(GLuint *vao,GLuint *vbo,const unsigned *sizes,unsigned c
     }
 }
 static int pgpu_init(void) {
-    if(s_pgpu_ready && s_pgpu_scale==s_out_scale)return 1;
+    const int columns=s_pgpu_want_tw;
+    if(s_pgpu_ready && s_pgpu_scale==s_out_scale && s_pgpu_tw==columns) {
+        s_pgpu_x0=s_pgpu_want_x0;return 1;
+    }
     if(s_pgpu_init_failed)return 0;
     if(!s_pgpu_ready) {
         s_pgpu_init_failed=1;
@@ -344,10 +367,10 @@ static int pgpu_init(void) {
         s_pgpu_ready=1;s_pgpu_init_failed=0;
     }
     const int scale=s_out_scale;
-    if(scale<1 || (s_gl_max_dim>0 && (scale>s_gl_max_dim/VRAM_W || scale>s_gl_max_dim/VRAM_H)))return 0;
-    GLuint color=make_tex(GL_RGBA8,VRAM_W*scale,VRAM_H*scale,GL_RGBA,GL_UNSIGNED_BYTE),stencil=0,fbo=0;
+    if(scale<1 || (s_gl_max_dim>0 && (scale>s_gl_max_dim/columns || scale>s_gl_max_dim/VRAM_H)))return 0;
+    GLuint color=make_tex(GL_RGBA8,columns*scale,VRAM_H*scale,GL_RGBA,GL_UNSIGNED_BYTE),stencil=0,fbo=0;
     p_glGenRenderbuffers(1,&stencil);p_glBindRenderbuffer(PSXGL_RENDERBUFFER,stencil);
-    p_glRenderbufferStorage(PSXGL_RENDERBUFFER,PSXGL_DEPTH24_STENCIL8,VRAM_W*scale,VRAM_H*scale);
+    p_glRenderbufferStorage(PSXGL_RENDERBUFFER,PSXGL_DEPTH24_STENCIL8,columns*scale,VRAM_H*scale);
     p_glBindRenderbuffer(PSXGL_RENDERBUFFER,0);
     if(!make_fbo(&fbo,color,stencil)) {
         if(fbo)p_glDeleteFramebuffers(1,&fbo);if(color)glDeleteTextures(1,&color);
@@ -359,6 +382,7 @@ static int pgpu_init(void) {
     if(s_pgpu_color)glDeleteTextures(1,&s_pgpu_color);
     if(s_pgpu_stencil)p_glDeleteRenderbuffers(1,&s_pgpu_stencil);
     s_pgpu_fbo=fbo;s_pgpu_color=color;s_pgpu_stencil=stencil;s_pgpu_scale=scale;
+    s_pgpu_tw=columns;s_pgpu_x0=s_pgpu_want_x0;
     return 1;
 }
 static uint64_t pgpu_snapshot_pool(PgpuVersion *pool,unsigned capacity) {
@@ -489,7 +513,7 @@ static int pgpu_validate(const PsxPresentationTriangle *tri,uint32_t count,
 }
 static void pgpu_program_state(GLuint p) {
     p_glUseProgram(p);pgpu_uniform_f(p,"u_shift",0.5f/s_pgpu_scale-1.0f/64.0f);
-    pgpu_uniform_f(p,"u_xoff",0);pgpu_uniform_f(p,"u_xhalf",512);
+    pgpu_uniform_f(p,"u_xoff",(float)-s_pgpu_x0);pgpu_uniform_f(p,"u_xhalf",s_pgpu_tw*0.5f);
     pgpu_uniform_f(p,"u_xscale",1);pgpu_uniform_f(p,"u_xcenter",0);pgpu_uniform_f(p,"u_zbias",0);
     pgpu_uniform_i(p,"u_bcls",0);pgpu_uniform_i(p,"u_badd",0);
     pgpu_uniform_i(p,"u_dither",s_dither_mode);pgpu_uniform_i(p,"u_accurate",s_accurate_blend);
@@ -602,7 +626,7 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
     p_glBindBuffer(0x88EC,0);
     p_glActiveTexture(PSXGL_TEXTURE0);
     if(!pgpu_init()) { pgpu_state_restore(&saved);return 0; }
-    p_glBindFramebuffer(PSXGL_FRAMEBUFFER,s_pgpu_fbo);glViewport(0,0,VRAM_W*s_pgpu_scale,VRAM_H*s_pgpu_scale);
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER,s_pgpu_fbo);glViewport(0,0,s_pgpu_tw*s_pgpu_scale,VRAM_H*s_pgpu_scale);
     glDisable(GL_SCISSOR_TEST);glDisable(GL_DEPTH_TEST);glDisable(GL_CULL_FACE);
     glDisable(0x8DB9);glDisable(0x8C89);glDepthMask(GL_FALSE);
     glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);glStencilMask(0xFF);
@@ -643,7 +667,7 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
             dstate.used=depth;
         }
         if(m->clip[2]<m->clip[0] || m->clip[3]<m->clip[1])continue;
-        glEnable(GL_SCISSOR_TEST);glScissor(m->clip[0]*s_pgpu_scale,m->clip[1]*s_pgpu_scale,
+        glEnable(GL_SCISSOR_TEST);glScissor((m->clip[0]-s_pgpu_x0)*s_pgpu_scale,m->clip[1]*s_pgpu_scale,
             (m->clip[2]-m->clip[0]+1)*s_pgpu_scale,(m->clip[3]-m->clip[1]+1)*s_pgpu_scale);
         const int mask=(m->flags&PSX_PRESENTATION_MASK_SET)!=0,check=(m->flags&PSX_PRESENTATION_MASK_CHECK)!=0;
         if(m->flags&PSX_PRESENTATION_TEXTURED) {
@@ -729,7 +753,8 @@ int psx_presentation_gpu_read_rgba(uint8_t *out,size_t capacity,int x,int y,int 
     PGPU_VULKAN_RETURN(vk_geometry_read_rgba(out,capacity,x,y,w,h));
     GL_RT_SYNC("presentation_read");
     if(!pgpu_available() || !s_pgpu_output || !out || x<0 || y<0 || w<=0 || h<=0 ||
-        x>VRAM_W-w || y>VRAM_H-h || (size_t)w*h>capacity/4)return 0;
+        x>VRAM_W-w || y>VRAM_H-h || (size_t)w*h>capacity/4 || x<s_pgpu_x0 || x+w>s_pgpu_x0+s_pgpu_tw)return 0;
+    x-=s_pgpu_x0;
     PgpuState saved;pgpu_state_save(&saved);
     p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER,s_pgpu_fbo);p_glBindBuffer(0x88EB,0);
     glPixelStorei(PSXGL_PACK_ROW_LENGTH,0);glPixelStorei(GL_PACK_ALIGNMENT,1);
@@ -783,13 +808,15 @@ static void presentation_gpu_shutdown(void) {
     s_pgpu_tex_prog=s_pgpu_geo_prog=s_pgpu_tex_vao=s_pgpu_geo_vao=0;
     s_pgpu_tex_vbo=s_pgpu_geo_vbo=s_pgpu_color=s_pgpu_fbo=s_pgpu_stencil=0;
     s_pgpu_output=s_pgpu_ready=s_pgpu_init_failed=s_pgpu_scale=s_pgpu_marks=0;++s_pgpu_raw_epoch;
+    s_pgpu_x0=s_pgpu_want_x0=0;s_pgpu_tw=s_pgpu_want_tw=VRAM_W;
     s_pgpu_output_fence=NULL;pgpu_client_wait=NULL;++s_pgpu_output_version;
     pgpu_stencil_func=NULL;pgpu_stencil_mask=NULL;pgpu_stencil_op=NULL;
 }
 int psx_presentation_gpu_write_png(const char *path,int x,int y,int w,int h) {
     GL_RT_SYNC("presentation_write_png");
     if(!pgpu_available() || !s_pgpu_output || !path || x<0 || y<0 || w<=0 || h<=0 ||
-        x>VRAM_W-w || y>VRAM_H-h || s_pgpu_scale<1)return 0;
+        x>VRAM_W-w || y>VRAM_H-h || s_pgpu_scale<1 || x<s_pgpu_x0 || x+w>s_pgpu_x0+s_pgpu_tw)return 0;
+    x-=s_pgpu_x0;
     const int width=w*s_pgpu_scale,height=h*s_pgpu_scale;
     const size_t pixels=(size_t)width*height;
     if(pixels>SIZE_MAX/4)return 0;
@@ -812,6 +839,7 @@ int psx_presentation_gpu_test_versions(void) {
 #ifndef PSX_NO_DEBUG_TOOLS
     GL_RT_SYNC("presentation_version_test");
     if(!pgpu_available())return 0;
+    pgpu_want_columns(0,64); /* every triangle below lies in columns 0..63 */
     const uint16_t original=gr_vram_read(960,496);
     const uint16_t original_next=gr_vram_read(961,496);
     gr_vram_write(961,496,0x001F);
