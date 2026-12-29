@@ -51,6 +51,29 @@ int main(void) {
     mono_quad((int16_t)-(W / 2), T, (int16_t)(W / 2), BAR, 1);
     assert(last_flat_rect.calls == 0 || last_flat_rect.w == W);
 
+    /* Vertical split screen, each half with its own draw area, offset and fade quad (Syphon Filter 3's pause): the
+     * fade reaches its half's outer margin and stops at the split. */
+    split_recent_left_age = split_recent_right_age = 0;
+    ws_fb_base[0] = 0; ws_fb_n = 1;
+    draw_area_right = (uint32_t)(W / 2 - 1); draw_area_bottom = (uint32_t)(H - 1); draw_offset_x = W / 4;
+    assert(ws_split_half() == 1);
+    mono_quad((int16_t)-(W / 4), T, (int16_t)(W / 4 + 12), B, 1);
+    assert(last_flat_rect.calls == 1 && last_flat_rect.x == -off && last_flat_rect.w == W / 2 + off);
+    assert(last_flat_rect.y == 0 && last_flat_rect.h == H);
+    draw_area_left = (uint32_t)(W / 2); draw_area_right = (uint32_t)(W - 1); draw_offset_x = W / 2 + W / 4;
+    assert(ws_split_half() == 2);
+    mono_quad((int16_t)-(W / 4 + 12), T, (int16_t)(W / 4), B, 1);
+    assert(last_flat_rect.calls == 1 && last_flat_rect.x == W / 2 && last_flat_rect.w == W / 2 + off);
+    /* Not the whole half: a panel short of the outer edge, or of the bottom, keeps its extent there. */
+    mono_quad((int16_t)-(W / 4), T, (int16_t)(W / 4 - 8), B, 1);
+    assert(last_flat_rect.x + last_flat_rect.w <= W - 8);
+    mono_quad((int16_t)-(W / 4), T, (int16_t)(W / 4), BAR, 1);
+    assert(last_flat_rect.x + last_flat_rect.w <= W);
+    /* No split screen: the same draw area is no half. */
+    split_recent_left_age = split_recent_right_age = 255;
+    assert(ws_split_half() == 0);
+    draw_area_left = 0; draw_offset_x = W / 2;
+
     /* 4:3: no reveal, nothing widened. */
     ws_mode = 0;
     mono_quad((int16_t)-(W / 2), T, (int16_t)(W / 2), BAR, 0);

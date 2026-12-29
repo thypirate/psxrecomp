@@ -5873,6 +5873,16 @@ static int ws_local_viewport_divider(int x0, int y0, int x1, int y1,
         x1 > x0 && y0 <= 0 && y1 >= (int)di.height;
 }
 
+/* Vertical split screen: which player's half the draw area is, exactly: 1 the
+ * left, 2 the right, 0 neither. Its reveal is on that half's outer side only. */
+static int ws_split_half(void) {
+    if (!ws_native_wide_active() || ws_local_viewport_cfg || !ws_vertical_split_active()) return 0;
+    const uint32_t w = (uint32_t)ws_disp_w(), half = w / 2u;
+    if (!half || (w & 1u) || draw_area_right + 1u != draw_area_left + half) return 0;
+    if (ws_is_fb_base(draw_area_left)) return 1;
+    return draw_area_left >= half && ws_is_fb_base(draw_area_left - half) ? 2 : 0;
+}
+
 static void gp0_exec_mono_quad(void) {
     int semi_trans = (gp0_cmd_buf[0] >> 25) & 1;
     uint16_t color = rgb888_to_rgb555(gp0_cmd_buf[0] & 0xFFFFFFu);
@@ -5954,6 +5964,25 @@ static void gp0_exec_mono_quad(void) {
         vy[0] + ws_sy <= 0 && vy[2] + ws_sy >= ws_disp_h();
     const int ws_band = ws_full_width_screen && !ws_full_screen && !semi_trans &&
         s_ws_band_extension && ws_native_wide_active();
+    /* Also with the band extension: a split screen fades each half with a quad
+     * of its own (Syphon Filter 3's pause: -96..108 at offset 96 and -108..96
+     * at offset 288 of 384). One that covers its whole half continues over
+     * that half's outer margin and stops at the split, so it never reaches
+     * the other player's half. The draw area clips the same canonical pixels. */
+    if (ws_axis_quad && s_ws_band_extension) {
+        const int side = ws_split_half();
+        if (side && vx[0] + draw_offset_x <= (int32_t)draw_area_left &&
+            vx[1] + draw_offset_x > (int32_t)draw_area_right &&
+            vy[0] + draw_offset_y <= (int32_t)draw_area_top &&
+            vy[2] + draw_offset_y > (int32_t)draw_area_bottom) {
+            const int off = ws_nw_offset();
+            s_ws_band_extended++;
+            gr_set_semi_transparency(semi_trans, (int)semi_transparency);
+            gr_draw_flat_rect((int)draw_area_left - (side == 1 ? off : 0), vy[0] + draw_offset_y,
+                              ws_disp_w() / 2 + off, (int)(vy[2] - vy[0]), color);
+            return;
+        }
+    }
     /* Also with the band extension: an axis-aligned quad (corners in any
      * order) that continues past one side of the display, not just to it,
      * continues to that side of the wide surface, e.g. a viewfinder's side
