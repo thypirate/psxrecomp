@@ -4102,7 +4102,11 @@ static void split_trace_reset(GpuVerticalSplitTrace *trace) {
 static void split_trace_note_draw_area(void) {
     GpuDisplayInfo di;
     gpu_get_display_info(&di);
-    if (di.disabled || di.depth24 || di.width < 256 || di.height < 128)
+    /* Also while the display is off: a title draws the first pictures of a match
+     * before it switches the display on (Syphon Filter 2). Ignoring those draws
+     * showed the first pictures without the right half's margin and with an
+     * unfaded left one. */
+    if (di.depth24 || di.width < 256 || di.height < 128)
         return;
     if ((di.width & 1u) != 0)
         return;
@@ -5966,15 +5970,19 @@ static void gp0_exec_mono_quad(void) {
         s_ws_band_extension && ws_native_wide_active();
     /* Also with the band extension: a split screen fades each half with a quad
      * of its own (Syphon Filter 3's pause: -96..108 at offset 96 and -108..96
-     * at offset 288 of 384). One that covers its whole half continues over
-     * that half's outer margin and stops at the split, so it never reaches
-     * the other player's half. The draw area clips the same canonical pixels. */
+     * at offset 288 of 384) and draws its letterbox bars the same way (Syphon
+     * Filter 2's match start: the same widths, the top and bottom 50 lines,
+     * opaque and then subtractive). One that spans its half and reaches the
+     * half's top or bottom continues over that half's outer margin and stops
+     * at the split, so it never reaches the other player's half. A strip that
+     * touches neither edge keeps its extent. The draw area clips the same
+     * canonical pixels. */
     if (ws_axis_quad && s_ws_band_extension) {
         const int side = ws_split_half();
         if (side && vx[0] + draw_offset_x <= (int32_t)draw_area_left &&
             vx[1] + draw_offset_x > (int32_t)draw_area_right &&
-            vy[0] + draw_offset_y <= (int32_t)draw_area_top &&
-            vy[2] + draw_offset_y > (int32_t)draw_area_bottom) {
+            (vy[0] + draw_offset_y <= (int32_t)draw_area_top ||
+             vy[2] + draw_offset_y > (int32_t)draw_area_bottom)) {
             const int off = ws_nw_offset();
             s_ws_band_extended++;
             gr_set_semi_transparency(semi_trans, (int)semi_transparency);
