@@ -5574,7 +5574,8 @@ static int handover_adds_launcher(int argc, char** argv) {
  * verification prints `wrong-input <id> <reason>` (id from --input-id,
  * default "game") and exits 3. Exit 2 is a usage error, 1 any other failure;
  * the reason is the last line printed either way. Without --bios the build
- * uses OpenBIOS. --disc=<path> and --disc <path> both work.
+ * uses OpenBIOS. --disc=<path> and --disc <path> both work. A title with more
+ * discs checks and records them in its prepare_discs hook, before generate.
  *
  * <build dir>/psxrecomp_prepared.txt records what was built: the kit's VERSION
  * and KIT_MANIFEST.txt and the BIOS choice. When it matches and the game exe
@@ -5760,6 +5761,20 @@ static void host_prepare_cli_or_return(const PsxrecompCodegenHostConfig* cfg,
 
     span.lo = 0.15f;
     span.hi = 0.5f;
+    if (cfg->prepare_discs) {
+        int discs_ok;
+        err[0] = '\0';
+        discs_ok = cfg->prepare_discs(disc, err, sizeof(err), prepare_progress,
+                                      &span);
+        if (discs_ok < 0) {
+            printf("wrong-input %s ", input_id);
+            prepare_line(NULL, 0.0f, err);
+            exit(3);
+        }
+        if (!discs_ok)
+            prepare_fail(1, err[0] ? err : "The game's other discs could not "
+                                           "be prepared.");
+    }
     prepare_progress(&span, 0.0f, "Checking your disc and recompiling it");
     if (!host_prepare_generate(disc, out_path, sizeof(out_path), err,
                                sizeof(err), prepare_progress, &span)) {

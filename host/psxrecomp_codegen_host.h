@@ -50,6 +50,18 @@ typedef struct PsxrecompCodegenHostConfig {
      * kit scripts (see `psxrecomp_cli.py rebuild --help`). Its options go
      * before rebuild_cmake_extra's. NULL → none. */
     const char* rebuild_cmake_options_file;
+
+    /* Optional, for a title with more discs than the one generate reads.
+     * --prepare calls it when the build tools are ready (RETCOMM_PYTHON names
+     * the Python) and before generate, with the absolute path of --disc, so
+     * the title can find, check and record the other discs in game.toml. The
+     * wizard does not call it: there a title wraps prepare_with_progress. It
+     * must not ask anything. Returns 1 to go on, -1 for a disc the player has
+     * to replace (reported as wrong-input, exit 3), 0 for any other failure
+     * (exit 1); err_msg holds the reason. NULL → none. */
+    int (*prepare_discs)(const char* disc_path, char* err_msg, size_t err_cap,
+                         RecompLauncherCPrepareProgressFn on_progress,
+                         void* progress_ctx);
 } PsxrecompCodegenHostConfig;
 
 void psxrecomp_codegen_host_apply(RecompLauncherCGameInfo* gi,
