@@ -53,7 +53,7 @@
 static bool s_replay_guest_restored;
 static bool s_replay_terminal_boundary;
 #include "netplay_state_digest.h"
-#include "psx_sha256.h"
+#include "psx_sha256_file.h"
 #include "psx_openxr.h"
 #include "atomic_file_write.h"
 #include "openxr_ready_state.h"
@@ -10537,21 +10537,13 @@ static std::filesystem::path replay_exe_file(void) {
 static std::thread *s_replay_product_worker = nullptr;
 
 static void replay_product_hash_compute(void) {
-    std::vector<uint8_t> buf(1u << 20);
-    std::ifstream exe(replay_exe_file(), std::ios::binary);
-    if (exe) {
-        psx_sha256_ctx ctx;
-        uint8_t digest[32];
+    uint8_t digest[32];
+    if (psx_sha256_file(replay_exe_file(), digest) == PsxFileHashResult::Ok) {
         char hex[65];
-        psx_sha256_init(&ctx);
-        while (exe.read(reinterpret_cast<char *>(buf.data()), (std::streamsize)buf.size()) || exe.gcount() > 0)
-            psx_sha256_update(&ctx, buf.data(), (size_t)exe.gcount());
-        if (exe.eof()) {
-            psx_sha256_final(&ctx, digest);
-            for (int i = 0; i < 32; ++i) std::snprintf(hex + 2 * i, 3, "%02x", digest[i]);
-            s_replay_exe_sha256 = hex;
-        }
+        for (int i = 0; i < 32; ++i) std::snprintf(hex + 2 * i, 3, "%02x", digest[i]);
+        s_replay_exe_sha256 = hex;
     }
+    std::vector<uint8_t> buf(1u << 20);
     std::ifstream bios(s_replay_bios_file, std::ios::binary);
     if (!s_replay_bios_file.empty() && bios) {
         uint32_t crc = 0xFFFFFFFFu;
