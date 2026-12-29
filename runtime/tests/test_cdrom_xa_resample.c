@@ -128,15 +128,15 @@ static void snapshot_keeps_window(void) {
     /* CDF6 state: the same bytes without the CDF7 block. */
     PstW w;
     pst_w_init(&w, wire, size);
-    CHECK(cdrom_snap_emit(&w, 4) && w.written == size - CDROM_SNAP_CDF7_BYTES);
+    CHECK(cdrom_snap_emit(&w, 4) && w.written == size - CDROM_SNAP_CDF8_BYTES - CDROM_SNAP_CDF7_BYTES);
     xa_resamp_phase = 3; xa_resamp_ring[0][5] = 77;
-    CHECK(cdrom_snapshot_validate(wire, size - CDROM_SNAP_CDF7_BYTES));
-    CHECK(cdrom_snapshot_read(wire, size - CDROM_SNAP_CDF7_BYTES));
+    CHECK(cdrom_snapshot_validate(wire, size - CDROM_SNAP_CDF8_BYTES - CDROM_SNAP_CDF7_BYTES));
+    CHECK(cdrom_snapshot_read(wire, size - CDROM_SNAP_CDF8_BYTES - CDROM_SNAP_CDF7_BYTES));
     CHECK(xa_resamp_phase == 0 && xa_resamp_pos == 0 && xa_resamp_ring[0][5] == 0);
 
     /* Phase 7 does not exist. */
     cdrom_snapshot_write(wire);
-    const uint32_t phase_at = size - CDROM_SNAP_CDF7_BYTES + 8u;
+    const uint32_t phase_at = size - CDROM_SNAP_CDF8_BYTES - CDROM_SNAP_CDF7_BYTES + 8u;
     wire[phase_at] = 7; wire[phase_at + 1] = wire[phase_at + 2] = wire[phase_at + 3] = 0;
     CHECK(!cdrom_snapshot_validate(wire, size));
     free(wire);

@@ -200,6 +200,10 @@ static int last_sector_lba;
  * (PSX-SPX cdromdrive, "Stat Seek/Play/Read bits": only one of the three is set at a
  * time, and Read is not set until the seek completes). */
 static uint8_t last_sector_header_stale;
+/* The drive rests after Pause, Init, ReadTOC, or the end of a file or track
+ * (Beetle DS_PAUSED). Clear while it reads, plays or seeks, after a completed
+ * SeekL/SeekP (Beetle DS_STANDBY), and with the motor off. */
+static uint8_t drive_paused;
 static int last_sector_size;
 static uint32_t last_sector_frame;
 static uint8_t last_sector_mode;
@@ -720,9 +724,13 @@ static int initial_read_delay_cycles(void) {
  * first sector came after one sector period wherever the head was, and a game
  * that times a voice line by its data sectors (Syphon Filter 2's WRECK intro
  * waits for the line to end) ran ahead of the original.
+ * A shorter move from a paused drive also pays Beetle's restart time: 1,237,952
+ * cycles (37 ms) at 2x, twice that at 1x. Duke Nukem: Land of the Babes pauses,
+ * sends ReadS to a movie file with four interleaved scenes, sets its filter
+ * 50 ms later and takes the first header it gets. A first sector after 20 ms
+ * passed the still-open filter, and the game played a different scene.
  * Beetle's other terms are not modelled: +1 s with the motor stopped, the
- * restart-from-Pause and 3-11-sector penalties, and its 0-25,000-cycle random
- * part. */
+ * 3-11-sector penalty, and its 0-25,000-cycle random part. */
 static int msf_to_lba(int m, int s, int f);
 static int seek_travel_cycles(int from_lba, int to_lba) {
     int64_t dist = (int64_t)from_lba - (int64_t)to_lba;
@@ -730,6 +738,7 @@ static int seek_travel_cycles(int from_lba, int to_lba) {
     int64_t t = dist * 33868800 / (72 * 60 * 75);
     if (t < 20000) t = 20000;
     if (dist >= 2250) t += (int64_t)33868800 * 300 / 1000;
+    else if (drive_paused) t += (mode_reg & 0x80) ? 1237952 : 1237952 * 2;
     return t > 0x7FFFFFFF ? 0x7FFFFFFF : (int)t;
 }
 
@@ -1037,6 +1046,7 @@ static void process_lid_state(void)
                               CDSTAT_SEEK);
         if (iso_handle)
             stat_reg |= CDSTAT_MOTOR;
+        drive_paused = iso_handle != NULL;
         stat_reg |= CDSTAT_SHELL;
         trace_cdrom('w', 0, iso_handle ? 1u : 0u, 0);
     }
@@ -1574,6 +1584,7 @@ static int read_sector_at_with_raw(int min, int sec, int sect,
             xa_data_end_pending = 1;
             if (mode_reg & 0x02u) {
                 stop_read_stream();
+                drive_paused = 1;
             }
         }
     }
@@ -1753,7 +1764,9 @@ static void start_read_stream(uint8_t cmd) {
     /* Setloc names a new destination only until it is consumed. Pause keeps
      * read_* at the next sector; a later ReadN/ReadS without Setloc resumes
      * there. Reusing seek_* unconditionally restarts XA dialogue at its first
-     * sector while the game's subtitle clock resumes where it paused. */
+     * sector while the game's subtitle clock resumes where it paused.
+     * That resume waits one start period only. Beetle adds its restart time
+     * there too; this model does not. */
     int travel = 0;
     if (setloc_pending) {
         /* The head moves from the next sector it would have read (Beetle
@@ -1766,6 +1779,7 @@ static void start_read_stream(uint8_t cmd) {
         last_sector_header_stale = 1;
     }
     setloc_pending = 0;
+    drive_paused = 0;
     read_cmd = cmd;
     read_delay = initial_read_delay_cycles() + travel;
     s_cd_probe_read_start_count++;
@@ -1954,6 +1968,7 @@ static int start_cdda_playback(int requested_track) {
         return 0;
 
     stop_read_stream();
+    drive_paused = 0;
     spu_cd_audio_reset();
     cdda_data_end_pending = 0;
     cdda_playing = 1;
@@ -2007,6 +2022,7 @@ static void process_cdda_stream(uint32_t cycles) {
             if ((mode_reg & 0x02u) || next > count ||
                 !iso_cdda_track_is_audio(iso_handle, next)) {
                 stop_cdda_playback();
+                drive_paused = 1;
                 cdda_data_end_pending = 1;
                 deliver_cdda_data_end();
             } else {
@@ -2395,6 +2411,7 @@ static void exec_command(uint8_t cmd) {
         xa_reset_decode();
         spu_cd_audio_reset();
         stat_reg &= ~(CDSTAT_READ | CDSTAT_PLAY | CDSTAT_SEEK);
+        drive_paused = 0;
         response_push(stat_reg);
         set_irq(CDIRQ_ACK);
         {
@@ -2415,6 +2432,7 @@ static void exec_command(uint8_t cmd) {
          * including a read's own, Pause fails with INT5(stat,80h). Here it always
          * succeeds and ends the seek too. */
         stat_reg &= ~(CDSTAT_READ | CDSTAT_PLAY | CDSTAT_SEEK);
+        drive_paused = (stat_reg & CDSTAT_MOTOR) != 0;
         response_push(stat_reg);
         set_irq(CDIRQ_ACK);
         pending_arm(0x09, complete_delay, 1);
@@ -2429,6 +2447,7 @@ static void exec_command(uint8_t cmd) {
         spu_cd_audio_reset();
         xa_reset_decode();
         stat_reg = has_disc() ? CDSTAT_MOTOR : CDSTAT_SHELL;
+        drive_paused = has_disc() != 0;
         response_push(stat_reg);
         set_irq(CDIRQ_ACK);
         /* The old 1136000-cycle (34 ms) value was borrowed from Beetle's
@@ -2622,6 +2641,7 @@ static void exec_command(uint8_t cmd) {
                      * initialization forever. Preserve that compatibility
                      * behavior without feeding data sectors to the SPU. */
                     stop_read_stream();
+                    drive_paused = 0;
                     cdda_data_end_pending = 0;
                     stat_reg = (stat_reg & ~(CDSTAT_SEEK | CDSTAT_READ)) |
                                CDSTAT_MOTOR | CDSTAT_PLAY;
@@ -2665,6 +2685,7 @@ static void exec_command(uint8_t cmd) {
             response_push(ack_stat);
             set_irq(CDIRQ_ACK);
             int lat = seek_complete_delay_cycles(seek_from_lba);
+            drive_paused = 0;
             pending_arm(cmd, lat, 1); /* 0x15/0x16 — completed in process_pending */
             s_cd_probe_seek_count++;
             s_cd_probe_seek_cycles += (uint64_t)lat;
@@ -2848,6 +2869,7 @@ static void process_pending(uint32_t cycles) {
     }
 
     case 0x1E: /* ReadTOC complete */
+        if (!reading && !cdda_playing) drive_paused = has_disc() != 0;
         response_push(stat_reg);
         set_irq(CDIRQ_COMPLETE);
         fire_cdrom_irq();
@@ -3122,6 +3144,7 @@ void cdrom_init(const char* cue_path) {
     }
 
     stat_reg = has_disc() ? CDSTAT_MOTOR : CDSTAT_SHELL;
+    drive_paused = has_disc() != 0;
     cdrom_debug_clear_trace();
     cdrom_debug_clear_command_history();
     trace_cdrom('N', 0, has_disc() ? 1u : 0u, 0);
@@ -3859,6 +3882,12 @@ static int cdrom_snap_emit(PstW *w, int extended) {
                                 const uint16_t v = (uint16_t)xa_resamp_ring[side][k];
                                 W8(v & 0xFFu); W8(v >> 8);
                             }
+                        if (extended >= 6) {
+                            /* CDF8: a paused drive, whose next short move
+                             * pays the restart time. */
+                            WU(0x38464443u);
+                            W8(drive_paused);
+                        }
                     }
                 }
             }
@@ -3964,6 +3993,10 @@ static int cdrom_snap_parse(PstR *r, int extended) {
                                     xa_resamp_ring[side][k + XA_RESAMP_RING] =
                                         (int16_t)(uint16_t)(lo | (hi << 8));
                             }
+                        if (extended >= 6) {
+                            RU(u); /* validated CDF8 marker */
+                            R8(drive_paused);
+                        }
                     }
                 }
             }
@@ -3987,6 +4020,7 @@ static int cdrom_snap_parse(PstR *r, int extended) {
 #define CDROM_SNAP_CDF5_BYTES (4u + sizeof cd_pending_vol + sizeof cd_decode_vol)
 #define CDROM_SNAP_CDF6_BYTES 8u
 #define CDROM_SNAP_CDF7_BYTES (12u + 2u * XA_RESAMP_RING * 2u)
+#define CDROM_SNAP_CDF8_BYTES 5u
 
 static uint32_t cdrom_snapshot_legacy_bytes(void) {
     PstW w;
@@ -4000,10 +4034,11 @@ int cdrom_snapshot_validate(const uint8_t *p, uint32_t len) {
     const uint32_t current = cdrom_snapshot_bytes();
     if (!p) return 0;
     if (len == legacy) return 1;
-    /* CDF7, CDF6, CDF5, CDF4 or CDF2. */
-    const uint32_t cdf6 = current - CDROM_SNAP_CDF7_BYTES;
+    /* CDF8, CDF7, CDF6, CDF5, CDF4 or CDF2. */
+    const uint32_t cdf7 = current - CDROM_SNAP_CDF8_BYTES;
+    const uint32_t cdf6 = cdf7 - CDROM_SNAP_CDF7_BYTES;
     const uint32_t cdf5 = cdf6 - CDROM_SNAP_CDF6_BYTES;
-    if (len != current && len != cdf6 && len != cdf5 && len != cdf5 - CDROM_SNAP_CDF5_BYTES &&
+    if (len != current && len != cdf7 && len != cdf6 && len != cdf5 && len != cdf5 - CDROM_SNAP_CDF5_BYTES &&
         len != cdf5 - CDROM_SNAP_CDF5_BYTES - CDROM_SNAP_CDF4_BYTES)
         return 0;
     PstR r;
@@ -4040,7 +4075,7 @@ int cdrom_snapshot_validate(const uint8_t *p, uint32_t len) {
             delay > CDROM_IRQ_PRESENT_DELAY + 1)
             return 0;
     }
-    if (len == current) {
+    if (len >= cdf7) {
         int32_t rpos, rphase;
         if (!pst_r_u32(&r, &magic) || magic != 0x37464443u ||
             !pst_r_i32(&r, &rpos) || rpos < 0 || rpos >= XA_RESAMP_RING ||
@@ -4048,35 +4083,47 @@ int cdrom_snapshot_validate(const uint8_t *p, uint32_t len) {
             !pst_r_bytes(&r, NULL, 2u * XA_RESAMP_RING * 2u))
             return 0;
     }
+    if (len == current) {
+        uint8_t paused;
+        if (!pst_r_u32(&r, &magic) || magic != 0x38464443u ||
+            !pst_r_u8(&r, &paused) || paused > 1) return 0;
+    }
     return r.p == r.end;
 }
 
 uint32_t cdrom_snapshot_bytes(void) {
     PstW w;
     pst_w_init(&w, NULL, 0);
-    (void)cdrom_snap_emit(&w, 5);
+    (void)cdrom_snap_emit(&w, 6);
     return (uint32_t)w.written;
 }
 void cdrom_snapshot_write(uint8_t *p) {
     PstW w;
     uint32_t n = cdrom_snapshot_bytes();
     pst_w_init(&w, p, n);
-    (void)cdrom_snap_emit(&w, 5);
+    (void)cdrom_snap_emit(&w, 6);
 }
 int cdrom_snapshot_read(const uint8_t *p, uint32_t len) {
     PstR r;
     if (!cdrom_snapshot_validate(p, len)) return 0;
     pst_r_init(&r, p, len);
     const uint32_t current = cdrom_snapshot_bytes();
-    const uint32_t cdf6 = current - CDROM_SNAP_CDF7_BYTES;
+    const uint32_t cdf7 = current - CDROM_SNAP_CDF8_BYTES;
+    const uint32_t cdf6 = cdf7 - CDROM_SNAP_CDF7_BYTES;
     const uint32_t cdf5 = cdf6 - CDROM_SNAP_CDF6_BYTES;
     const int extended = len == cdrom_snapshot_legacy_bytes() ? 0 :
-                         len == current ? 5 :
+                         len == current ? 6 :
+                         len == cdf7 ? 5 :
                          len == cdf6 ? 4 :
                          len == cdf5 ? 3 :
                          len == cdf5 - CDROM_SNAP_CDF5_BYTES ? 2 : 1;
     if (!cdrom_snap_parse(&r, extended))
         return 0;
+    /* Older states do not name a paused drive. An idle spinning drive counts
+     * as one; only a state taken between a completed seek and its read is not. */
+    if (extended < 6)
+        drive_paused = !reading && !cdda_playing && (stat_reg & CDSTAT_MOTOR) &&
+                       !(stat_reg & (CDSTAT_READ | CDSTAT_PLAY | CDSTAT_SEEK));
     /* Absolute host deadlines are not on the wire — rebuild from restored
      * relative read_delay (psx_cycle_count is resynced by the load caller). */
     cdrom_resync_deadlines_after_restore();
@@ -4105,6 +4152,7 @@ static void begin_tray_open_cycle(void) {
     spu_cd_audio_reset();
 
     stat_reg = CDSTAT_ERROR | CDSTAT_SHELL;
+    drive_paused = 0;
     cdrom_clear_pending_dataready();
     cdrom_lid_begin_open(&s_lid, psx_cycle_count);
     s_lid_irq_pending = 1;
