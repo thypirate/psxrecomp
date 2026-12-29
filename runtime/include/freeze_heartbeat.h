@@ -42,6 +42,13 @@ void freeze_heartbeat_set_paused(int paused);
  * of unpaused samples; see LOAD_GRACE_TICKS in freeze_heartbeat.c. */
 void freeze_heartbeat_note_savestate_loaded(void);
 
+/* A quit is starting (shutdown_runtime). Call on the main thread, once per
+ * quit. Shutdown can wait for background work with no frames for more than the
+ * 2 s wedge window: it disarms automatic wedge dumps until the first healthy
+ * detector window built after it, or 30 s of unpaused samples; see
+ * QUIT_GRACE_TICKS in freeze_heartbeat.c. */
+void freeze_heartbeat_note_shutdown(void);
+
 #ifdef __cplusplus
 }
 #endif

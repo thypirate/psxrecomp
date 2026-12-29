@@ -4764,6 +4764,9 @@ static const char* netplay_start_failure(int nrc, const PsxNetplayConfig& cfg) {
 static void replay_product_hash_join(void);
 
 static void shutdown_runtime(void) {
+    /* A quit can wait on background work for longer than the freeze window;
+     * let the watchdog wait for a healthy window or its 30 s quit grace. */
+    freeze_heartbeat_note_shutdown();
     psx_capture_finish();
     if (s_replay_terminal_boundary)
         replay_session_checkpoint_at_boundary();
