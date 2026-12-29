@@ -15,10 +15,20 @@ def main():
     parser.add_argument('--fixture', type=Path)
     parser.add_argument('--renderer-source', type=Path,
                         help='exercise a frozen renderer source for a before/after check')
+    parser.add_argument('--parity', action='store_true')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     out = Path(args.output).resolve()
     out.mkdir(parents=True, exist_ok=True)
+    if args.parity:
+        result = subprocess.run([sys.executable,
+                                 root / 'runtime/tests/run_gr_parity.py',
+                                 '--write-cases', '--output', out],
+                                capture_output=True, text=True,
+                                encoding='utf-8', errors='replace')
+        if result.returncode:
+            print(result.stdout, result.stderr, file=sys.stderr, end='')
+            return result.returncode
     records = []
 
     def run(command):
@@ -69,6 +79,11 @@ def main():
     run([args.cc, *flags, args.fixture or root / 'runtime/tests/test_vk_depth24_authority.c',
          root / 'runtime/src/gpu_sw_renderer.c', args.sdl_library, '-o', executable,
          *libraries])
+    if args.parity:
+        return subprocess.call([sys.executable, Path(__file__).with_name("run_gr_parity.py"),
+                                "--run-cases", "--cc", args.cc, "--renderer", executable,
+                                "--renderer-name", "vk", "--output", out])
+
     run([executable])
     return 0
 

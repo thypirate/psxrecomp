@@ -973,6 +973,16 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                 --output "${CMAKE_CURRENT_BINARY_DIR}/gl-dithering-results")
         set_tests_properties(gl_dithering_test PROPERTIES
             LABELS "gpu;opengl;hardware" TIMEOUT 180 SKIP_RETURN_CODE 77)
+        add_test(NAME gl_gr_parity_test
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gl_render_thread.py" --parity
+                --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_parity.c"
+                --cc "${CMAKE_C_COMPILER}"
+                --sdl-include "${_gl_scale_sdl_inc}"
+                --sdl-library "$<TARGET_FILE:SDL3::SDL3>"
+                --output "${CMAKE_CURRENT_BINARY_DIR}/gl-parity-results")
+        set_tests_properties(gl_gr_parity_test PROPERTIES
+            LABELS "gpu;opengl;hardware" TIMEOUT 180 SKIP_RETURN_CODE 77)
         unset(_gl_scale_sdl_inc)
     else()
         message(STATUS "gl_scale_invariance_test: not registered (needs macOS, Linux or MinGW, Python 3 and SDL3)")
@@ -994,6 +1004,18 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                     --output "${CMAKE_CURRENT_BINARY_DIR}/vk-depth24-results")
             set_tests_properties(vk_depth24_authority_test PROPERTIES
                 LABELS "gpu;vulkan;hardware" TIMEOUT 0 SKIP_RETURN_CODE 77)
+            add_test(NAME vk_gr_parity_test
+                COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_vk_depth24_authority.py" --parity
+                    --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vk_parity.c"
+                    --cc "${CMAKE_C_COMPILER}"
+                    --sdl-include "$<TARGET_PROPERTY:SDL3::Headers,INTERFACE_INCLUDE_DIRECTORIES>"
+                    --sdl-library "$<TARGET_FILE:SDL3::SDL3-static>"
+                    --vulkan-include "${_vk_sync_test_include}"
+                    --glslc "${_vk_depth24_glslc}"
+                    --output "${CMAKE_CURRENT_BINARY_DIR}/vk-parity-results")
+            set_tests_properties(vk_gr_parity_test PROPERTIES
+                LABELS "gpu;vulkan;hardware" TIMEOUT 180 SKIP_RETURN_CODE 77)
         endif()
         foreach(_depth_window 0 1)
             add_test(NAME gl_depth_clear_${_depth_window}_test
@@ -3075,11 +3097,18 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     endif()
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_FOUND)
+        # test_sw_parity.c is built and run by gl_gr_parity_test/vk_gr_parity_test.
         add_test(NAME gr_replay_random_test
             COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/gen_gr_random.py
                 --replay $<TARGET_FILE:gr_replay>
                 --out ${CMAKE_CURRENT_BINARY_DIR}/gr_random)
+        add_test(NAME gr_parity_decode_test
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gr_parity.py
+                --self-test)
+        set_tests_properties(gr_parity_decode_test PROPERTIES
+            LABELS "gpu;decoder" TIMEOUT 180)
     endif()
 
     # Bilinear neighbours clamp inside the base texel's 256-texel page.

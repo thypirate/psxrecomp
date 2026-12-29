@@ -58,6 +58,8 @@ def main():
     ap.add_argument("--frames", default="80")
     ap.add_argument("--single", action="store_true",
                     help="run the fixture once with no arguments; its exit code is the result")
+    ap.add_argument("--parity", action="store_true",
+                     help="run the software/OpenGL parity scenes")
     args = ap.parse_args()
     sdl_includes = [str(pathlib.Path(d).resolve()) for d in args.sdl_include.split(";") if d]
     args.sdl_library = str(pathlib.Path(args.sdl_library).resolve())
@@ -65,6 +67,15 @@ def main():
     fixture = args.fixture or framework / "runtime/tests/test_gl_render_thread.c"
     out_root = pathlib.Path(args.output).resolve()
     out_root.mkdir(parents=True, exist_ok=True)
+    if args.parity:
+        r = subprocess.run([sys.executable,
+                            framework / "runtime/tests/run_gr_parity.py",
+                            "--write-cases", "--output", out_root],
+                           capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
+        if r.returncode:
+            print(r.stdout, r.stderr, file=sys.stderr, end="")
+            return r.returncode
     dest = pathlib.Path(tempfile.mkdtemp(prefix="rth-", dir=out_root))
     print("Evidence directory:", dest)
     receipt = []
@@ -79,6 +90,7 @@ def main():
         return r
 
     includes = ["-I", framework / "runtime/include", "-I", framework / "runtime/src",
+                "-I", out_root,
                 # frame_pacing.h is the shared presentation core's header-only pacer.
                 "-I", framework / "external/shared-cores/recomp-presentation-core/include"]
     for d in sdl_includes:
@@ -126,6 +138,11 @@ def main():
     if r.returncode:
         print(r.stderr[-3000:])
         return 2
+
+    if args.parity:
+        return subprocess.call([sys.executable, pathlib.Path(__file__).with_name("run_gr_parity.py"),
+                                "--run-cases", "--cc", args.cc, "--renderer", probe,
+                                "--renderer-name", "gl", "--output", out_root])
 
     if args.single:
         r = run([probe])
