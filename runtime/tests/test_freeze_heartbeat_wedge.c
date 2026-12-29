@@ -704,6 +704,148 @@ static void quit_then_new_session(void) {
           t_dumps[1].kind);
 }
 
+/* The shape of an online match returning to the launcher: a 10 s teardown,
+ * then the lobby is paused and stays open for 120 s. */
+static void first_session_to_lobby(void) {
+    moving(100, 6);
+    freeze_heartbeat_note_shutdown();
+    stopped(100);
+    freeze_heartbeat_set_paused(1);
+    stopped(1200);
+}
+
+/* A quit during teardown, then a paused lobby: no picture count stop is a
+ * freeze while the launcher is open. */
+static void lobby_idle_quiet(void) {
+    moving(100, 6);
+    freeze_heartbeat_note_shutdown();
+    stopped(100);
+    CHECK(t_dump_count == 0,
+          "a 10 s quit stall: %d dump(s), the first of kind %lld at sample %u",
+          t_dump_count, t_dumps[0].kind, t_dumps[0].sample);
+    freeze_heartbeat_set_paused(1);
+    stopped(1200);
+    CHECK(t_dump_count == 0,
+          "120 s in the lobby after the quit: %d dump(s), the first of kind "
+          "%lld at sample %u", t_dump_count, t_dumps[0].kind,
+          t_dumps[0].sample);
+    CHECK(heartbeat_field("quit_grace_ticks") == 100,
+          "quit_grace_ticks is %lld after the paused lobby; expected 100",
+          heartbeat_field("quit_grace_ticks"));
+}
+
+/* A rematch ends the lobby pause and starts a fresh boot grace. A 10 s stop in
+ * that grace writes nothing, and healthy play arms the watchdog again. */
+static void rematch_start_quiet(void) {
+    first_session_to_lobby();
+    freeze_heartbeat_note_session_start();
+    stopped(100);
+    CHECK(t_dump_count == 0,
+          "a 10 s stop after the rematch start: %d dump(s), the first of kind "
+          "%lld at sample %u", t_dump_count, t_dumps[0].kind,
+          t_dumps[0].sample);
+    moving(25, 6);
+    CHECK(t_dump_count == 0, "healthy rematch play wrote %d dump(s)",
+          t_dump_count);
+    CHECK(heartbeat_field("watchdog_armed") == 1,
+          "watchdog_armed is %lld after healthy rematch play; expected 1",
+          heartbeat_field("watchdog_armed"));
+}
+
+/* A rematch whose first pictures never arrive gets its report when its fresh
+ * boot grace runs out, at that exact sample. */
+static void rematch_boot_hang_dumps(void) {
+    first_session_to_lobby();
+    const uint32_t started_at = t_samples;
+    freeze_heartbeat_note_session_start();
+    stopped(BOOT_GRACE_TICKS - 1u);
+    CHECK(t_dump_count == 0,
+          "%u samples with no pictures after the rematch start: %d dump(s) "
+          "before the boot grace ran out", t_samples - started_at,
+          t_dump_count);
+    stopped(1);
+    CHECK(t_dump_count == 1 && t_dumps[0].kind == 1 &&
+          t_dumps[0].sample == started_at + BOOT_GRACE_TICKS,
+          "the new boot grace ran out: %d dump(s), kind %lld at sample %u; "
+          "expected 1 of kind 1 at sample %u", t_dump_count,
+          t_dumps[0].kind, t_dumps[0].sample, started_at + BOOT_GRACE_TICKS);
+    CHECK(heartbeat_field("watchdog_armed") == 1,
+          "watchdog_armed is %lld after the new boot grace; expected 1",
+          heartbeat_field("watchdog_armed"));
+    CHECK(heartbeat_field("boot_grace_ticks") == BOOT_GRACE_TICKS,
+          "boot_grace_ticks is %lld; expected %u",
+          heartbeat_field("boot_grace_ticks"), BOOT_GRACE_TICKS);
+    stopped(100);
+    CHECK(t_dump_count == 1, "one rematch boot hang wrote %d dumps",
+          t_dump_count);
+}
+
+/* Once the rematch is healthy, a later stop gets the same reports as in the
+ * first session. */
+static void rematch_freeze_dumps(void) {
+    first_session_to_lobby();
+    freeze_heartbeat_note_session_start();
+    moving(100, 6);
+    CHECK(heartbeat_field("watchdog_armed") == 1,
+          "watchdog_armed is %lld before the rematch stop; expected 1",
+          heartbeat_field("watchdog_armed"));
+    stopped(25);
+    CHECK(t_dump_count == 2 && t_dumps[0].kind == 3 && t_dumps[1].kind == 1,
+          "a stop in the healthy rematch: %d dump(s), kinds %lld and %lld; "
+          "expected kinds 3 and 1", t_dump_count, t_dumps[0].kind,
+          t_dumps[1].kind);
+}
+
+/* A second session has its own quit grace: a 10 s quit stall writes nothing. */
+static void rematch_quit_quiet(void) {
+    first_session_to_lobby();
+    freeze_heartbeat_note_session_start();
+    moving(100, 6);
+    CHECK(heartbeat_field("watchdog_armed") == 1,
+          "watchdog_armed is %lld before the rematch quit; expected 1",
+          heartbeat_field("watchdog_armed"));
+    freeze_heartbeat_note_shutdown();
+    stopped(100);
+    CHECK(t_dump_count == 0,
+          "a 10 s quit stall in the rematch: %d dump(s), the first of kind "
+          "%lld at sample %u", t_dump_count, t_dumps[0].kind,
+          t_dumps[0].sample);
+    CHECK(heartbeat_field("watchdog_armed") == 0,
+          "watchdog_armed is %lld during the rematch quit grace; expected 0",
+          heartbeat_field("watchdog_armed"));
+    CHECK(heartbeat_field("quit_grace_ticks") > 0,
+          "quit_grace_ticks is %lld; the rematch quit grace must be counted",
+          heartbeat_field("quit_grace_ticks"));
+}
+
+/* A rematch start and a quit seen by the same sample: the quit grace, not the
+ * new boot grace, owns the stop and ends at its exact 300th sample. */
+static void rematch_start_and_quit(void) {
+    first_session_to_lobby();
+    const uint32_t quit_at = t_samples;
+    freeze_heartbeat_note_session_start();
+    freeze_heartbeat_note_shutdown();
+    stopped(QUIT_GRACE_TICKS - 1u);
+    CHECK(t_dump_count == 0,
+          "%u samples after a rematch start and quit: %d dump(s) before the "
+          "quit grace ran out", t_samples - quit_at, t_dump_count);
+    stopped(1);
+    CHECK(t_dump_count == 1 && t_dumps[0].kind == 1 &&
+          t_dumps[0].sample == quit_at + QUIT_GRACE_TICKS,
+          "the rematch quit grace ran out: %d dump(s), kind %lld at sample "
+          "%u; expected 1 of kind 1 at sample %u", t_dump_count,
+          t_dumps[0].kind, t_dumps[0].sample, quit_at + QUIT_GRACE_TICKS);
+    CHECK(heartbeat_field("watchdog_armed") == 1,
+          "watchdog_armed is %lld after the rematch quit grace; expected 1",
+          heartbeat_field("watchdog_armed"));
+    CHECK(heartbeat_field("quit_grace_ticks") == QUIT_GRACE_TICKS,
+          "quit_grace_ticks is %lld; expected %u",
+          heartbeat_field("quit_grace_ticks"), QUIT_GRACE_TICKS);
+    CHECK(heartbeat_field("boot_grace_ticks") == 0,
+          "boot_grace_ticks is %lld; the quit must win over the new boot",
+          heartbeat_field("boot_grace_ticks"));
+}
+
 int main(int argc, char **argv) {
     static const struct {
         const char *name;
@@ -729,6 +871,12 @@ int main(int argc, char **argv) {
         {"quit-during-boot-grace", quit_during_boot_grace},
         {"quit-during-load-grace", quit_during_load_grace},
         {"quit-then-new-session", quit_then_new_session},
+        {"lobby-idle-quiet", lobby_idle_quiet},
+        {"rematch-start-quiet", rematch_start_quiet},
+        {"rematch-boot-hang-dumps", rematch_boot_hang_dumps},
+        {"rematch-freeze-dumps", rematch_freeze_dumps},
+        {"rematch-quit-quiet", rematch_quit_quiet},
+        {"rematch-start-and-quit", rematch_start_and_quit},
     };
     const char *wanted = argc > 1 ? argv[1] : "";
     for (size_t i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {

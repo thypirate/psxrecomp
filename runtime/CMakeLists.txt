@@ -2869,7 +2869,9 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
             load-stall-quiet load-hang-dumps load-repeat-bounded
             load-during-boot-grace quit-stall-quiet quit-hang-dumps
             quit-repeat-bounded quit-during-boot-grace
-            quit-during-load-grace quit-then-new-session)
+            quit-during-load-grace quit-then-new-session
+            lobby-idle-quiet rematch-start-quiet rematch-boot-hang-dumps
+            rematch-freeze-dumps rematch-quit-quiet rematch-start-and-quit)
         file(MAKE_DIRECTORY
             ${CMAKE_CURRENT_BINARY_DIR}/freeze_heartbeat_wedge_scratch/${_scenario})
         add_test(NAME freeze_heartbeat_wedge_${_scenario}

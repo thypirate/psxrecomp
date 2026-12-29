@@ -4807,6 +4807,9 @@ static void shutdown_runtime(void) {
 /* Tear down the game window/GL/audio after a lobby soft-return. Leaves SDL
  * subsystems and the lobby WebSocket intact for the next launcher session. */
 static void teardown_game_session_keep_lobby(void) {
+    /* The compiler wait can hold the pictures still; let the watchdog use its
+     * quit grace, so a real teardown hang is reported after 30 s. */
+    freeze_heartbeat_note_shutdown();
     autocompile_shutdown();
     (void)code_provider_session_end_interpreted();
     netplay_host_present_restore();
@@ -10861,6 +10864,9 @@ static void replay_live_p1(int override, uint16_t *buttons, uint8_t sticks[4]) {
 }
 
 static void replay_exit(int status, const char *origin) {
+    /* Finishing a capture or replay can wait on files and hash workers; start
+     * the quit grace before that work, then exit as before. */
+    freeze_heartbeat_note_shutdown();
     psx_capture_finish();
     if (!status && psx_capture_failed()) {
         status = 2;
@@ -23998,6 +24004,9 @@ session_reboot:
         /* Heartbeat always on — see freeze_heartbeat.c rationale. */
         freeze_heartbeat_start("psx-runtime");
     } else {
+        /* A rematch gets a fresh boot grace and its own quit grace, and the
+         * lobby pause ends so the new session is watched again. */
+        freeze_heartbeat_note_session_start();
 #ifndef PSX_NO_DEBUG_TOOLS
         (void)debug_port;
 #endif
@@ -25150,6 +25159,9 @@ soft_return_lobby:
     /* Netplay soft-exit: tear down the match, keep the lobby seat, and reopen
      * the launcher on the LOBBY room so every peer can rematch. */
     teardown_game_session_keep_lobby();
+    /* No game runs while the lobby is open, so the watchdog must not classify
+     * the stopped picture count as a freeze. */
+    freeze_heartbeat_set_paused(1);
     PSXRecompV4::mod_runtime_end_netplay();
 #ifndef PSX_NO_DEBUG_TOOLS
     if (const int restart = s_debug_restart_disc.exchange(0)) {

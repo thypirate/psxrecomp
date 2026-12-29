@@ -166,13 +166,14 @@ static int    s_sym_initialized = 0;
  * for background work such as the external compiler and pending overlay
  * captures. That can hold the frame count still for more than the 2 s window
  * while nothing is broken, and a freeze dump written then is a false alarm.
- * The first quit disarms the watchdog and starts a grace of QUIT_GRACE_TICKS
- * unpaused samples whether it was armed, in the boot grace or in the load
- * grace. It ends at the first full window of healthy samples taken after the
- * quit, or when its time is up; then the watchdog is armed again, so a player
- * who returns to the lobby and starts another session keeps freeze reporting.
- * A quit that really hangs still gets its hard_freeze dump when the grace runs
- * out, and further quit calls during the grace do not extend it. */
+ * The first quit of a session disarms the watchdog and starts a grace of
+ * QUIT_GRACE_TICKS unpaused samples whether it was armed, in the boot grace or
+ * in the load grace. It ends at the first full window of healthy samples taken
+ * after the quit, or when its time is up; then the watchdog is armed again, so
+ * a player who returns to the lobby and starts another session keeps freeze
+ * reporting. A quit that really hangs still gets its hard_freeze dump when the
+ * grace runs out, and further quit calls in that session do not extend it. A
+ * later session can have its own quit grace. */
 #define QUIT_GRACE_TICKS 300u
 /* Thresholds and the classifier live in freeze_dump_policy.{h,c} (unit-tested). */
 
@@ -231,7 +232,8 @@ static uint32_t s_spin_waits_ended = 0;
 static FreezeDumpPolicy s_dump_policy = {0};
 static uint32_t s_last_wedge_kind = 0;  /* informational, last detected kind */
 static volatile int s_wedge_classification_paused = 0;
-/* Boot grace (see BOOT_GRACE_TICKS): armed once, never disarmed. */
+/* Boot grace (see BOOT_GRACE_TICKS): starts unarmed at program start and at
+ * each later session; a load or quit grace disarms it again. */
 static int      s_watchdog_armed = 0;
 static uint32_t s_boot_grace_ticks = 0;   /* unpaused samples while unarmed */
 static uint32_t s_boot_grace_wedges = 0;  /* of them, samples that classified a wedge */
@@ -244,13 +246,18 @@ static uint32_t s_grace_window_ticks = 0; /* unpaused samples since start or the
 static uint32_t s_load_grace_ticks = 0;   /* unpaused unarmed samples of the last load grace */
 static uint32_t s_load_grace_wedges = 0;  /* samples that classified a wedge in load graces */
 /* Quit grace (see QUIT_GRACE_TICKS). The main thread counts quits; the
- * heartbeat thread starts one quit grace at the first quit it sees. */
+ * heartbeat thread starts one quit grace at the first quit of each session. */
 static volatile long s_shutdown_requests = 0;
 static uint32_t s_shutdowns_seen = 0;
-static int      s_quit_grace_started = 0; /* the first quit already began its grace */
+static int      s_quit_grace_started = 0; /* this session's first quit began its grace */
 static int      s_grace_is_quit = 0;      /* the watchdog is unarmed because of a quit */
 static uint32_t s_quit_grace_ticks = 0;   /* unpaused unarmed samples of the quit grace */
 static uint32_t s_quit_grace_wedges = 0;  /* samples that classified a wedge in the quit grace */
+/* Later sessions in the same process. The main thread counts starts and ends
+ * the lobby pause; the heartbeat thread starts a fresh boot grace when it sees
+ * the count change. */
+static volatile long s_session_starts = 0;
+static uint32_t s_sessions_seen = 0;
 
 /* PSX_DUMP_AT_FRAME=<n>: one deliberate full dump at the first heartbeat
  * sample whose frame count is n or more. It is asked for, so it is outside
@@ -303,6 +310,15 @@ void freeze_heartbeat_note_shutdown(void) {
 #else
     __sync_fetch_and_add(&s_shutdown_requests, 1);
 #endif
+}
+
+void freeze_heartbeat_note_session_start(void) {
+#ifdef _WIN32
+    InterlockedIncrement((volatile LONG *)&s_session_starts);
+#else
+    __sync_fetch_and_add(&s_session_starts, 1);
+#endif
+    freeze_heartbeat_set_paused(0);
 }
 
 #ifdef _WIN32
@@ -1028,6 +1044,27 @@ static void heartbeat_write(void) {
         }
     }
 
+    /* A later session starts like the program start: unarmed, with no load or
+     * quit grace running and a fresh boot grace. Its own quit grace is allowed
+     * again. Handle this first: a quit seen in the same sample wins below. */
+    {
+#ifdef _WIN32
+        uint32_t sessions = (uint32_t)InterlockedCompareExchange(
+            (volatile LONG *)&s_session_starts, 0, 0);
+#else
+        uint32_t sessions = (uint32_t)__sync_fetch_and_add(&s_session_starts, 0);
+#endif
+        if (sessions != s_sessions_seen) {
+            s_sessions_seen = sessions;
+            s_watchdog_armed = 0;
+            s_grace_is_load = 0;
+            s_grace_is_quit = 0;
+            s_boot_grace_ticks = 0;
+            s_grace_window_ticks = 0;
+            s_quit_grace_started = 0;
+        }
+    }
+
     /* Savestate-load grace (see LOAD_GRACE_TICKS). A load seen since the
      * last sample disarms an armed watchdog and starts a load grace; inside a
      * grace it only restarts the window. */
@@ -1049,9 +1086,9 @@ static void heartbeat_write(void) {
         }
     }
 
-    /* Quit grace (see QUIT_GRACE_TICKS). The first quit seen starts it whether
-     * the watchdog was armed or in the boot or load grace; a later quit call
-     * does not start another or extend this one. */
+    /* Quit grace (see QUIT_GRACE_TICKS). The first quit of this session starts
+     * it whether the watchdog was armed or in the boot or load grace; a later
+     * quit call in this session does not start another or extend this one. */
     {
 #ifdef _WIN32
         uint32_t quits = (uint32_t)InterlockedCompareExchange(
