@@ -49,6 +49,12 @@ void freeze_heartbeat_note_savestate_loaded(void);
  * QUIT_GRACE_TICKS in freeze_heartbeat.c. */
 void freeze_heartbeat_note_shutdown(void);
 
+/* A second or later game session is starting in the same process. Call on the
+ * main thread. It raises the session counter and ends any lobby pause; at the
+ * next sample the watchdog starts a fresh boot grace and this session can have
+ * its own quit grace. */
+void freeze_heartbeat_note_session_start(void);
+
 #ifdef __cplusplus
 }
 #endif
