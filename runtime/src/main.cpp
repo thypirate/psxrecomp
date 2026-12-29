@@ -2104,9 +2104,11 @@ extern "C" int psx_mod_set_side_fill(int mode) {
 
 extern "C" int psx_mod_set_movie_fit(int mode) {
     static_assert(PSX_MOD_MOVIE_FIT_ORIGINAL == GL_MOVIE_FIT_ORIGINAL &&
-                  PSX_MOD_MOVIE_FIT_FILL == GL_MOVIE_FIT_FILL,
+                  PSX_MOD_MOVIE_FIT_FILL == GL_MOVIE_FIT_FILL &&
+                  PSX_MOD_MOVIE_FIT_COVER == GL_MOVIE_FIT_COVER,
                   "mod movie-fit modes mirror the renderer's");
-    if (mode != PSX_MOD_MOVIE_FIT_ORIGINAL && mode != PSX_MOD_MOVIE_FIT_FILL) return 0;
+    if (mode != PSX_MOD_MOVIE_FIT_ORIGINAL && mode != PSX_MOD_MOVIE_FIT_FILL &&
+        mode != PSX_MOD_MOVIE_FIT_COVER) return 0;
     gl_renderer_set_movie_fit(mode);
     return 1;
 }

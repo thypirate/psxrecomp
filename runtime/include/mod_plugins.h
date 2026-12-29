@@ -1280,14 +1280,17 @@ int psx_mod_set_side_fill(int mode);
  * part of the 4:3 screen's height (black rows above and below) has bars on all
  * four sides while a wider display aspect is set. Fill enlarges it, keeping its
  * shape, until the picture touches the sides (or the top and bottom) of the
- * view; only black rows can leave the window. Movies close to 4:3 and a 4:3
- * display are unchanged. OpenGL renderer; off while bezel artwork is set.
+ * view; only black rows can leave the window. Cover is like fill, but the
+ * picture may lose up to 10% of its height to touch the sides; if more would be
+ * lost, it falls back to fill. Movies close to 4:3 and a 4:3 display are
+ * unchanged. OpenGL renderer; off while bezel artwork is set.
  * Returns 0 for an unknown mode. Call from activation; reset to original at
  * every mod/session reset.
  */
 enum {
     PSX_MOD_MOVIE_FIT_ORIGINAL = 0,
-    PSX_MOD_MOVIE_FIT_FILL = 1
+    PSX_MOD_MOVIE_FIT_FILL = 1,
+    PSX_MOD_MOVIE_FIT_COVER = 2
 };
 int psx_mod_set_movie_fit(int mode);
 

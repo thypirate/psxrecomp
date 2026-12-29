@@ -82,6 +82,7 @@
 #include "gpu_hd_stills.h"
 #include "gpu_gl_renderer.h"
 #include "presentation_gpu.h"
+#include "movie_fit.h"
 #include "video_telemetry.h"
 #include "gpu_hd_textures.h"
 #include "mod_texture_banks.h"
@@ -6657,10 +6658,15 @@ static int side_fill_mode(int force_4_3, int lx) {
 
 /* ---- Movie fit (gl_renderer_set_movie_fit, psx_mod_set_movie_fit) ----------- */
 static _Atomic int s_movie_fit = GL_MOVIE_FIT_ORIGINAL;
+_Static_assert((int)GL_MOVIE_FIT_ORIGINAL == (int)MOVIE_FIT_ORIGINAL &&
+               (int)GL_MOVIE_FIT_FILL == (int)MOVIE_FIT_FILL &&
+               (int)GL_MOVIE_FIT_COVER == (int)MOVIE_FIT_COVER,
+               "movie-fit modes mirror movie_fit.h's");
 static int s_movie_top = 0, s_movie_bottom = 0, s_movie_canvas_h = 0;
 
 void gl_renderer_set_movie_fit(int mode) {
-    atomic_store(&s_movie_fit, mode == GL_MOVIE_FIT_FILL ? mode : GL_MOVIE_FIT_ORIGINAL);
+    atomic_store(&s_movie_fit, (mode == GL_MOVIE_FIT_FILL || mode == GL_MOVIE_FIT_COVER)
+                                ? mode : GL_MOVIE_FIT_ORIGINAL);
 }
 
 void gl_renderer_note_movie_rows(int top, int bottom, int canvas_h) {
@@ -6672,23 +6678,9 @@ void gl_renderer_note_movie_rows(int top, int bottom, int canvas_h) {
  * its picture, up to the display-aspect box bx,by,bw,bh. */
 static void movie_fit_rect(int bx, int by, int bw, int bh,
                            int *x, int *y, int *w, int *h) {
-    const int rows = s_movie_bottom - s_movie_top, canvas = s_movie_canvas_h;
-    if (atomic_load(&s_movie_fit) != GL_MOVIE_FIT_FILL || gl_renderer_has_bezel() ||
-        *w <= 0 || *h <= 0 || rows <= 0 || s_movie_top < 0 || rows > canvas)
-        return;
-    /* Clearly wider than 4:3 only: 1.5:1 or more. */
-    const double aspect = (4.0 * canvas) / (3.0 * rows);
-    if (aspect < 1.5) return;
-    double scale = (double)bw / *w;
-    const double fit_h = (double)bh * canvas / ((double)*h * rows);
-    if (fit_h < scale) scale = fit_h;
-    if (scale <= 1.0) return;
-    const double nw = *w * scale, nh = *h * scale;
-    const double centre = 1.0 - (double)(s_movie_top + s_movie_bottom) / (2.0 * canvas);
-    *x = (int)floor(bx + (bw - nw) / 2.0 + 0.5);
-    *y = (int)floor(by + bh / 2.0 - nh * centre + 0.5);
-    *w = (int)(nw + 0.5);
-    *h = (int)(nh + 0.5);
+    if (gl_renderer_has_bezel()) return;
+    movie_fit_calc(atomic_load(&s_movie_fit), s_movie_top, s_movie_bottom,
+                   s_movie_canvas_h, bx, by, bw, bh, x, y, w, h);
 }
 
 /* Window column x, as a picture-relative position s = (x - lx) / lw (0 at
