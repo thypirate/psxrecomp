@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "shared/psx_dither.glsl"
 /* Textured fragment: sample raw 1555 VRAM (integer), CLUT-decode per depth,
  * texture window, optional bilinear, texel-0 cutout discard, STP-split discard,
  * PS1 *2-around-0x80 colour modulation. Output alpha = bit15 of the written
@@ -13,6 +15,8 @@ layout(location = 5) flat in int   v_raw;     /* 1 = no colour modulation */
 layout(location = 6) flat in ivec4 v_limits;  /* prim uv bounds (inclusive) */
 layout(location = 7) smooth in vec2 v_uv_p;   /* perspective-correct UV */
 layout(location = 8) flat   in int  v_persp;  /* 1 = use v_uv_p, else affine */
+layout(location = 9) noperspective in vec2 v_npos;
+layout(location = 10) flat in int v_dith;
 
 layout(set = 0, binding = 0) uniform usampler2D u_vram;
 
@@ -114,5 +118,6 @@ void main() {
     if (pc.u_semipass == 1 && stp == 1) discard;
     if (pc.u_semipass == 2 && stp == 0) discard;
     if (v_raw == 0) rgb = clamp(rgb * v_col.rgb * 2.0, 0.0, 1.0);
+    rgb = psx_dither(rgb, v_npos, gl_FragCoord.xy, 1, v_dith, 0);
     frag = vec4(rgb, (stp == 1 || pc.u_maskset == 1) ? 1.0 : 0.0);
 }

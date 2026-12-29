@@ -9274,8 +9274,8 @@ static void handle_texture_filter(int id, const char *json)
 static void handle_dithering(int id, const char *json)
 {
     int mode = json_get_int(json, "mode", -1);
-    if (mode >= 0) gl_renderer_set_dithering(mode);
-    send_fmt("{\"id\":%d,\"ok\":true,\"mode\":%d}", id, gl_renderer_dithering());
+    if (mode >= 0) gr_set_dithering(mode);
+    send_fmt("{\"id\":%d,\"ok\":true,\"mode\":%d}", id, gr_dithering());
 }
 
 static void handle_frame_perf(int id, const char *json)

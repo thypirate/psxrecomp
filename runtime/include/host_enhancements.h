@@ -55,7 +55,7 @@ typedef struct PsxHostLook {
     int texture_filter;         /* PSX_TEXTURE_FILTER_* (video_texture_filter.h) */
     int fmv_filter;             /* VIDEO_FMV_FILTER_* (config value) */
     int spu_hq;                 /* [audio] spu_hq: SPU float shadow 0/1 */
-    int dithering;              /* 0 off, 1 native PS1 grid, 2 fine (OpenGL) */
+    int dithering;              /* 0 off, 1 native PS1 grid, 2 fine (OpenGL and Vulkan, software ignores this) */
 } PsxHostLook;
 
 typedef struct PsxHostPostLook {

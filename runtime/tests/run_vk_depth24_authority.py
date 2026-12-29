@@ -16,6 +16,7 @@ def main():
     parser.add_argument('--renderer-source', type=Path,
                         help='exercise a frozen renderer source for a before/after check')
     parser.add_argument('--parity', action='store_true')
+    parser.add_argument('--dither', action='store_true')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     out = Path(args.output).resolve()
@@ -31,10 +32,10 @@ def main():
             return result.returncode
     records = []
 
-    def run(command):
+    def run(command, env=None):
         command = [str(x) for x in command]
         result = subprocess.run(command, cwd=out, capture_output=True, text=True,
-                                encoding='utf-8', errors='replace')
+                                encoding='utf-8', errors='replace', env=env)
         records.append(dict(argv=command, exit=result.returncode,
                             stdout=result.stdout, stderr=result.stderr))
         (out / 'receipt.json').write_text(json.dumps(records, indent=2) + '\n')
@@ -83,6 +84,13 @@ def main():
         return subprocess.call([sys.executable, Path(__file__).with_name("run_gr_parity.py"),
                                 "--run-cases", "--cc", args.cc, "--renderer", executable,
                                 "--renderer-name", "vk", "--output", out])
+    if args.dither:
+        for scale in (1, 4):
+            env = os.environ.copy()
+            env['DITHER_SCALE'] = str(scale)
+            env['DITHER_OUT'] = str(out)
+            run([executable], env)
+        return 0
 
     run([executable])
     return 0

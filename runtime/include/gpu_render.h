@@ -65,9 +65,11 @@ void gr_set_precise_triangle(int enabled,
  * perspective_texturing). q[i] is the normalized 1/z homogeneous weight at
  * vertex i. enabled == 0 restores the PS1's affine UV interpolation. */
 void gr_set_perspective_triangle(int enabled, float q0, float q1, float q2);
-/* GP0(E1h) bit 9 (dither enable). Only a backend with [video] dithering
- * implements it; the default renderers stay true colour. */
+/* Guest bit 9 enables dithering on OpenGL and Vulkan. Software ignores it. */
 void gr_set_dither(int enabled);
+/* Player mode retained across backends (0 off, 1 native, 2 fine). */
+void gr_set_dithering(int mode);
+int gr_dithering(void);
 /* The next rectangle draws are a textured polygon that gpu.c draws through the
  * rectangle path (an axis-aligned quad, or its widescreen reveal bands): they
  * keep the polygon's dithering (GP0(E1h) bit 9 applies to texture-modulated
@@ -277,6 +279,9 @@ typedef struct GpuRenderBackend {
     void (*display_mode_changed)(void);
     /* Appended: gr_set_polygon_rect. NULL = no dithering state to keep. */
     void (*set_polygon_rect)(int on);
+    /* Appended: player dithering mode (0 off, 1 native, 2 fine).
+     * NULL = the renderer does not dither. */
+    void (*set_dithering)(int mode);
     /* Appended: what the next vram_transfer_in carries (GR_UPLOAD_SRC_*), in
      * command order, called only for a source other than plain data. A
      * presentation hint: the guest-visible VRAM is the same either way.

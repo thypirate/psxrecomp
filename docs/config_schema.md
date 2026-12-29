@@ -1134,10 +1134,15 @@ the source colour before blending, while the console dithers the blended
 result at its final 8-to-5-bit write. Fixed-function GL blending cannot run
 a shader after the blend (GL 3.3 has no framebuffer fetch, and macOS offers
 none), so a dithered semi-transparent pixel can differ from the console by
-one 5-bit step; opaque pixels match exactly. The dither output follows the
-surface colour basis, so it composes with `accurate_blending`. OpenGL only;
-the software and Vulkan renderers do not dither. `PSX_DITHERING=0|1|2`
-overrides it for one run and the `dithering` TCP command switches it live.
+one 5-bit step. On OpenGL the dither output follows the surface colour basis,
+so it composes with `accurate_blending`, and opaque pixels match exactly.
+
+OpenGL and Vulkan dither; the software renderer does not. Vulkan has no
+`accurate_blending` and starts from slightly brighter 5-bit colours (`k/31`
+instead of `k*8/255`), so its pattern can differ from OpenGL's by one 5-bit
+step. An exact pixel copy (one texel per native pixel) keeps the native
+pattern in `fine` as well. `PSX_DITHERING=0|1|2` overrides the setting for
+one run and the `dithering` TCP command switches it live.
 
 ### Texture filtering (`texture_filtering`)
 

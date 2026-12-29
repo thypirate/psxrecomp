@@ -63,6 +63,7 @@ const GpuRenderBackend *vk_backend_get(void) { return 0; }
 #include <vulkan/vulkan.h>
 #include "vk_shaders_spv.h"   /* generated: spv_geo_vert/frag, spv_geo_tex_vert/frag,
                                *            spv_pack_comp, spv_blit_vert/frag */
+#include "gpu_dither.h"
 
 #define VRAM_W 1024
 #define VRAM_H 512
@@ -411,7 +412,9 @@ static VkPipeline s_pipe_cache[PIPE_CACHE_N];
 static VkShaderModule s_mod_geo_v, s_mod_geo_f, s_mod_tex_v, s_mod_tex_f, s_mod_blit_v, s_mod_blit_f;
 
 /* Untextured batch (flat/gouraud triangles, lines-as-quads, flat rects). */
-typedef struct { float x, y, r, g, b, a; } Vert;   /* GEO vertex, stride 24 */
+typedef struct { float x, y, r, g, b, a, dith; } Vert; /* GEO vertex, stride 28 */
+_Static_assert(sizeof(Vert) == 28, "Vk GEO vertex size");
+_Static_assert(offsetof(Vert, dith) == 24, "Vk GEO dith offset");
 #define VK_VBUF_VERTS 65536
 static VkBuffer       s_vbuf;
 static VkDeviceMemory s_vbuf_mem;
@@ -439,11 +442,13 @@ static float s_pc_x[3], s_pc_y[3];     /* native VRAM px, fractional  */
 static int   s_pq_valid = 0;           /* perspective weights present */
 static float s_pq[3];
 
-/* Textured batch: 19 floats/vert (pos,uv,col,tpage,clut,depth,raw,limits,q).
+/* Textured batch: 20 floats/vert (pos,uv,col,tpage,clut,depth,raw,limits,q,dith).
  * q is the perspective weight ([video] perspective_texturing); 0 = affine,
  * which the vertex shader turns into w == 1.0 — the faithful default. */
-#define TEXV 19
+#define TEXV 20
 typedef struct { float v[TEXV]; } TexVert;
+_Static_assert(sizeof(TexVert) == 80, "Vk textured vertex size");
+_Static_assert(offsetof(TexVert, v) + 19 * sizeof(float) == 76, "Vk textured dith offset");
 #define VK_TBUF_VERTS 24576               /* multiple of 3 */
 static VkBuffer       s_tbuf;
 static VkDeviceMemory s_tbuf_mem;
@@ -472,6 +477,10 @@ static int s_semi_en = 0, s_semi_mode = 0;
 static int s_mask_set = 0, s_mask_check = 0;
 static int s_tw_mask_x = 0, s_tw_mask_y = 0, s_tw_off_x = 0, s_tw_off_y = 0;
 static int s_mod_r = 128, s_mod_g = 128, s_mod_b = 128, s_mod_raw = 0;
+static int s_dither_mode = 1, s_dither_bit = 0, s_poly_rect = 0, s_prim_shaded = 0;
+static void vkb_set_dither(int on) { s_dither_bit = on ? 1 : 0; }
+static void vkb_set_polygon_rect(int on) { s_poly_rect = on ? 1 : 0; }
+static void vkb_set_dithering(int mode) { s_dither_mode = (mode == 1 || mode == 2) ? mode : 0; }
 
 /* Coherency: regions rendered to the hr image but not yet packed to the raw
  * mirror, and whether the hr image diverges from the CPU mirror. */
@@ -1425,13 +1434,14 @@ static VkPipeline get_pipeline(int prog, int topo, int blend, int stencil, int c
 
     VkShaderModule vs, fs; VkPipelineLayout layout;
     VkVertexInputBindingDescription bind = {0};
-    VkVertexInputAttributeDescription attrs[9]; uint32_t nattr;
+    VkVertexInputAttributeDescription attrs[10]; uint32_t nattr;
     if (prog == 0) {            /* GEO */
         vs = s_mod_geo_v; fs = s_mod_geo_f; layout = s_pl_geo;
         bind = (VkVertexInputBindingDescription){ 0, sizeof(Vert), VK_VERTEX_INPUT_RATE_VERTEX };
         attrs[0] = (VkVertexInputAttributeDescription){ 0, 0, VK_FORMAT_R32G32_SFLOAT, 0 };
         attrs[1] = (VkVertexInputAttributeDescription){ 1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 8 };
-        nattr = 2;
+        attrs[2] = (VkVertexInputAttributeDescription){ 2, 0, VK_FORMAT_R32_SFLOAT, 24 };
+        nattr = 3;
     } else if (prog == 1) {     /* TEX */
         vs = s_mod_tex_v; fs = s_mod_tex_f; layout = s_pl_tex;
         bind = (VkVertexInputBindingDescription){ 0, sizeof(TexVert), VK_VERTEX_INPUT_RATE_VERTEX };
@@ -1444,7 +1454,8 @@ static VkPipeline get_pipeline(int prog, int topo, int blend, int stencil, int c
         attrs[6] = (VkVertexInputAttributeDescription){ 6, 0, VK_FORMAT_R32_SFLOAT, 52 };
         attrs[7] = (VkVertexInputAttributeDescription){ 7, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 56 };
         attrs[8] = (VkVertexInputAttributeDescription){ 8, 0, VK_FORMAT_R32_SFLOAT, 72 };  /* a_q */
-        nattr = 9;
+        attrs[9] = (VkVertexInputAttributeDescription){ 9, 0, VK_FORMAT_R32_SFLOAT, 76 };
+        nattr = 10;
     } else {                    /* BLIT (vertex-less: rect from push constant) */
         vs = s_mod_blit_v; fs = s_mod_blit_f; layout = s_pl_blit;
         nattr = 0;
@@ -3169,6 +3180,7 @@ static inline void push_vert(float x, float y, const float rgb[3]) {
     Vert *v = &s_vmap[s_vbase + s_vcount++];
     v->x = x; v->y = y; v->r = rgb[0]; v->g = rgb[1]; v->b = rgb[2];
     v->a = (float)s_geo_mask;
+    v->dith = (float)psx_dither_mode(s_dither_mode, s_dither_bit, 0, s_prim_shaded, 0, 0, 0);
     rect_add(&s_geo_bbox, (int)floorf(x), (int)floorf(y), (int)ceilf(x), (int)ceilf(y));
 }
 /* Ensure room for `need` verts (flush mid-batch only between primitives). */
@@ -3281,8 +3293,10 @@ static void vkb_draw_gouraud_triangle(int x0,int y0,uint16_t c0,int x1,int y1,ui
         depth24_cpu_draw_end(native_previous);
     }
     geo_prim_begin();
+    s_prim_shaded = 1;
     float a[3],b[3],cc[3]; col555(c0,a); col555(c1,b); col555(c2,cc);
     tri3(PCX(0,x0),PCY(0,y0),a, PCX(1,x1),PCY(1,y1),b, PCX(2,x2),PCY(2,y2),cc);
+    s_prim_shaded = 0;
     precise_consumed();
 }
 /* Full-screen-overlay wide pass (pause gray-filter / load fade): draw a flat
@@ -3370,7 +3384,9 @@ static void vkb_draw_shaded_line(int x0,int y0,uint16_t c0,int x1,int y1,uint16_
         depth24_cpu_draw_end(native_previous);
     }
     geo_prim_begin();
+    s_prim_shaded = 1;
     float a[3],b[3]; col555(c0,a); col555(c1,b); line_quad(x0,y0,x1,y1,a,b);
+    s_prim_shaded = 0;
 }
 
 /* ---- textured primitives + VRAM->VRAM copy (Phase 3) ------------------- */
@@ -3469,12 +3485,16 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
                                   uint16_t clut_x, uint16_t clut_y, int rawtex,
                                   int semi, const int *lim) {
     if (!s_ready) return;
+    const int is_rect = lim != NULL;
     /* One texel per pixel: no filter, as in the GL backend. A position tracked
      * from plain integers is that integer. */
     int pixel_copy = psx_uv_tri_pixel_copy(xs, ys, us, vs, texpage, (unsigned)(s_tw_mask_x | s_tw_mask_y));
     for (int i = 0; pixel_copy && s_pc_valid && i < 3; i++)
         if (fabsf(s_pc_x[i] - (float)xs[i]) >= 0.02f || fabsf(s_pc_y[i] - (float)ys[i]) >= 0.02f) pixel_copy = 0;
     const int filter = pixel_copy ? (pixel_copy == 2 ? 96 : 32) : s_texfilter;
+    int dither_mode = psx_dither_mode(s_dither_mode, s_dither_bit, 1, 0, rawtex,
+                                      is_rect, s_poly_rect);
+    if (filter & 32) dither_mode = dither_mode ? 1 : 0;
     int lim_buf[4];
     int uv_buf[6];
     if (!lim) {
@@ -3529,6 +3549,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
         vp[14] = (float)lim[0];  vp[15] = (float)lim[1];
         vp[16] = (float)lim[2];  vp[17] = (float)lim[3];
         vp[18] = s_pq_valid ? s_pq[i] : 0.0f;   /* a_q; 0 = affine */
+        vp[19] = (float)dither_mode;
         if (xs[i] < bx0) bx0 = xs[i]; if (xs[i] > bx1) bx1 = xs[i];
         if (ys[i] < by0) by0 = ys[i]; if (ys[i] > by1) by1 = ys[i];
     }
@@ -3831,6 +3852,9 @@ static const GpuRenderBackend VK_BACKEND = {
     .set_color_modulation          = vkb_set_color_modulation,
     .set_precise_triangle          = vkb_set_precise_triangle,
     .set_perspective_triangle      = vkb_set_perspective_triangle,
+    .set_dither                    = vkb_set_dither,
+    .set_polygon_rect              = vkb_set_polygon_rect,
+    .set_dithering                 = vkb_set_dithering,
     .fill_rect                     = vkb_fill_rect,
     .copy_rect                     = vkb_copy_rect,
     .draw_flat_triangle            = vkb_draw_flat_triangle,

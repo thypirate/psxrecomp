@@ -70,6 +70,7 @@ extern const GpuRenderBackend *vk_backend_get(void);
 
 static const GpuRenderBackend *g_b         = &SW_BACKEND;
 static GrBackend               g_effective = GR_BACKEND_SOFTWARE;
+static int g_dithering = 1;
 /* Installed by gpu_render_record.c while a recording is open, so the facade
  * has no link dependency on the recorder. */
 static int (*g_record_stop)(void);
@@ -129,6 +130,10 @@ static void hd_invalidate_triangle(int x0, int y0, int x1, int y1, int x2, int y
     hd_invalidate_draw(xmin, ymin, xmax, ymax);
 }
 
+static void gr_apply_dithering(void) {
+    if (g_b->set_dithering) g_b->set_dithering(g_dithering);
+}
+
 void gr_set_backend(GrBackend backend) {
     if (g_record_stop) g_record_stop();   /* a recording covers one backend */
     if (backend == GR_BACKEND_OPENGL) {
@@ -136,6 +141,7 @@ void gr_set_backend(GrBackend backend) {
         if (gl) {
             g_b = gl;
             g_effective = GR_BACKEND_OPENGL;
+            gr_apply_dithering();
             fprintf(stdout, "psxrecomp: renderer = opengl (%s)\n", gl->name);
             return;
         }
@@ -146,6 +152,7 @@ void gr_set_backend(GrBackend backend) {
         if (vk) {
             g_b = vk;
             g_effective = GR_BACKEND_VULKAN;
+            gr_apply_dithering();
             fprintf(stdout, "psxrecomp: renderer = vulkan (%s)\n", vk->name);
             return;
         }
@@ -154,6 +161,7 @@ void gr_set_backend(GrBackend backend) {
     }
     g_b = &SW_BACKEND;
     g_effective = GR_BACKEND_SOFTWARE;
+    gr_apply_dithering();
 }
 
 GrBackend gr_backend(void) { return g_effective; }
@@ -268,6 +276,11 @@ void gr_set_perspective_triangle(int enabled, float q0, float q1, float q2) {
 void gr_set_dither(int enabled) {
     if (g_b->set_dither) g_b->set_dither(enabled);
 }
+void gr_set_dithering(int mode) {
+    g_dithering = (mode == 1 || mode == 2) ? mode : 0;
+    gr_apply_dithering();
+}
+int gr_dithering(void) { return g_dithering; }
 void gr_set_polygon_rect(int on) {
     if (g_b->set_polygon_rect) g_b->set_polygon_rect(on);
 }
