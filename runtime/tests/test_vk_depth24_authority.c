@@ -45,6 +45,7 @@ int host_osd_volume_image(const uint32_t**p,int*w,int*h){*p=NULL;*w=*h=0;return 
 int psx_rewind_overlay_image(const uint32_t**p,int*w,int*h){*p=NULL;*w=*h=0;return 0;}
 float psx_rewind_slide(void){return 0;}
 void host_osd_present_done(void){}
+int g_ws_bd_stretch_on,g_ws_bd_stretch_pct;
 static int test_depth24;
 int gpu_display_is_depth24(void){return test_depth24;}
 void gpu_get_display_info(GpuDisplayInfo *out){memset(out,0,sizeof(*out));out->width=320;out->height=240;out->depth24=test_depth24;}
