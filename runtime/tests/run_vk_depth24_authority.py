@@ -57,6 +57,8 @@ def main():
     if platform.system() == 'Windows':
         flags += ['-flto', '-fwhole-program']
         libraries += ['-static', '-Wl,--gc-sections']
+        from run_gl_scale_invariance import coff_lto_link_flags
+        libraries += coff_lto_link_flags(args.cc)
         libraries += ['-l' + name for name in (
             'kernel32', 'user32', 'gdi32', 'winmm', 'imm32', 'ole32', 'oleaut32',
             'version', 'uuid', 'advapi32', 'setupapi', 'shell32', 'dinput8',
