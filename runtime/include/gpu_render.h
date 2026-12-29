@@ -166,6 +166,13 @@ void gr_wide_clear_margins(int base_x, int y, int h, uint16_t color, int sides);
  * is the PS1 mode 0..3 or -1 for opaque. */
 void gr_wide_feedback_rect(int src_base, int src_x, int src_y, int dst_x, int dst_y,
                            int w, int h, int r, int g, int b, int raw, int semi);
+/* Copies rows [src_y, src_y+h) of both side margins of base_x's wide surface to
+ * dst_y, for a game that copies or recolours its whole framebuffer itself: the
+ * margins exist in no VRAM it can reach. matrix: NULL copies, else nine Q12
+ * factors (rows r, g, b) applied to the 5-bit colour, rounded down and capped;
+ * then src_y may equal dst_y. Other overlaps are refused. Returns 0 when the
+ * backend cannot do it. */
+int  gr_wide_copy_margins(int base_x, int src_y, int dst_y, int h, const int32_t *matrix);
 int  gr_wide_dump_full(uint32_t *out, int cap_pixels, int *ow, int *oh, int base_x);
 int  gr_render_wide_display(uint32_t *out, int pitch, int base_x,
                             int disp_y, int disp_h);
@@ -264,6 +271,8 @@ typedef struct GpuRenderBackend {
     void (*wide_feedback_rect)(int src_base, int src_x, int src_y, int dst_x,
                                int dst_y, int w, int h, int r, int g, int b,
                                int raw, int semi);
+    /* Appended: gr_wide_copy_margins. NULL = unsupported. */
+    void (*wide_copy_margins)(int base_x, int src_y, int dst_y, int h, const int32_t *matrix);
     /* Appended: gr_display_mode_changed. NULL = nothing to hand over. */
     void (*display_mode_changed)(void);
     /* Appended: gr_set_polygon_rect. NULL = no dithering state to keep. */

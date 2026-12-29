@@ -3098,6 +3098,14 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     endif()
     add_test(NAME sw_pixel_copy_test COMMAND sw_pixel_copy_test)
 
+    # A still's side margins follow the title's own copy and recolour.
+    add_executable(sw_wide_margins_test tests/test_sw_wide_margins.c)
+    target_include_directories(sw_wide_margins_test PRIVATE include src)
+    if(NOT WIN32)
+        target_link_libraries(sw_wide_margins_test PRIVATE m)
+    endif()
+    add_test(NAME sw_wide_margins_test COMMAND sw_wide_margins_test)
+
     add_executable(gpu_vk_upload_alignment_test
         tests/test_gpu_vk_upload_alignment.c)
     target_include_directories(gpu_vk_upload_alignment_test PRIVATE src)

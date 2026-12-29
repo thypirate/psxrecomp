@@ -2870,6 +2870,10 @@ void gpu_ws_tag_repeat_rect(uint32_t prim, int32_t period) {
                               period, &guard, (uint32_t)s_frame_count);
 }
 
+int gpu_ws_copy_margins(int x, int src_y, int dst_y, int h, const int32_t *matrix) {
+    if (!ws_native_wide_active()) return 0;
+    return gr_wide_copy_margins(x, src_y, dst_y, h, matrix);
+}
 void gpu_ws_tag_feedback_rect(uint32_t prim) {
     if (!ws_native_wide_configured() || (prim & 3u) || prim > UINT32_MAX - 4u)
         return;
