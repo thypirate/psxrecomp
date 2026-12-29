@@ -570,6 +570,140 @@ static void spin_pause_restarts(void) {
           "of kind 5", t_dump_count, t_dumps[0].kind);
 }
 
+/* A game at work, then the player quits and the frame count stands still for
+ * 10 s while shutdown waits on background work: no report. */
+static void quit_stall_quiet(void) {
+    moving(100, 6);
+    CHECK(heartbeat_field("watchdog_armed") == 1,
+          "watchdog_armed is %lld before the quit; expected 1",
+          heartbeat_field("watchdog_armed"));
+    freeze_heartbeat_note_shutdown();
+    stopped(100);
+    CHECK(t_dump_count == 0,
+          "a 10 s quit stall: %d dump(s), the first of kind %lld at sample %u",
+          t_dump_count, t_dumps[0].kind, t_dumps[0].sample);
+    CHECK(heartbeat_field("watchdog_armed") == 0,
+          "watchdog_armed is %lld during the quit grace; expected 0",
+          heartbeat_field("watchdog_armed"));
+    CHECK(heartbeat_field("quit_grace_ticks") > 0,
+          "quit_grace_ticks is %lld; the quit grace must be counted",
+          heartbeat_field("quit_grace_ticks"));
+    CHECK(heartbeat_field("quit_grace_wedge_ticks") >= 1,
+          "quit_grace_wedge_ticks is %lld; the stall must be counted",
+          heartbeat_field("quit_grace_wedge_ticks"));
+}
+
+/* The same stall that outlasts the 30 s quit grace: once the grace runs out
+ * the watchdog arms and the hard_freeze dump is written at that exact sample. */
+static void quit_hang_dumps(void) {
+    moving(100, 6);
+    const uint32_t quit_at = t_samples;
+    freeze_heartbeat_note_shutdown();
+    stopped(QUIT_GRACE_TICKS - 1u);
+    CHECK(t_dump_count == 0,
+          "%u samples of a hang after quit: %d dump(s) before the grace ran "
+          "out", t_samples - quit_at, t_dump_count);
+    stopped(1);
+    CHECK(t_dump_count == 1 && t_dumps[0].kind == 1 &&
+          t_dumps[0].sample == quit_at + QUIT_GRACE_TICKS,
+          "the quit grace ran out: %d dump(s), kind %lld at sample %u; "
+          "expected 1 of kind 1 at sample %u", t_dump_count,
+          t_dumps[0].kind, t_dumps[0].sample, quit_at + QUIT_GRACE_TICKS);
+    CHECK(heartbeat_field("watchdog_armed") == 1,
+          "watchdog_armed is %lld after the quit grace; expected 1",
+          heartbeat_field("watchdog_armed"));
+    CHECK(heartbeat_field("quit_grace_ticks") == QUIT_GRACE_TICKS,
+          "quit_grace_ticks is %lld; expected %u",
+          heartbeat_field("quit_grace_ticks"), QUIT_GRACE_TICKS);
+    stopped(100);
+    CHECK(t_dump_count == 1, "one hung quit wrote %d dumps", t_dump_count);
+}
+
+/* Quit calls in a row do not extend the grace: a game that asks to quit every
+ * second while it is stopped still gets its dump when the first grace ends. */
+static void quit_repeat_bounded(void) {
+    moving(100, 6);
+    const uint32_t quit_at = t_samples;
+    while (t_samples < quit_at + QUIT_GRACE_TICKS + 50u && t_dump_count == 0) {
+        if ((t_samples - quit_at) % 10u == 0u)
+            freeze_heartbeat_note_shutdown();
+        stopped(1);
+    }
+    CHECK(t_dump_count == 1 && t_dumps[0].kind == 1 &&
+          t_dumps[0].sample == quit_at + QUIT_GRACE_TICKS,
+          "a quit every second while stopped: %d dump(s), kind %lld at "
+          "sample %u; expected 1 of kind 1 at sample %u", t_dump_count,
+          t_dumps[0].kind, t_dumps[0].sample, quit_at + QUIT_GRACE_TICKS);
+}
+
+/* A quit in the boot grace still gets the full 30 s from the quit, then a
+ * report at that exact sample. */
+static void quit_during_boot_grace(void) {
+    sample(1, 0x1FC02B50u, 0xBFC02B7Cu, 0);
+    stopped(100);
+    const uint32_t quit_at = t_samples;
+    freeze_heartbeat_note_shutdown();
+    stopped(QUIT_GRACE_TICKS - 1u);
+    CHECK(t_dump_count == 0,
+          "%u samples of a hang after a quit in the boot grace: %d dump(s) "
+          "before the quit grace ran out", t_samples - quit_at, t_dump_count);
+    stopped(1);
+    CHECK(t_dump_count == 1 && t_dumps[0].kind == 1 &&
+          t_dumps[0].sample == quit_at + QUIT_GRACE_TICKS,
+          "the quit grace ran out: %d dump(s), kind %lld at sample %u; "
+          "expected 1 of kind 1 at sample %u", t_dump_count,
+          t_dumps[0].kind, t_dumps[0].sample, quit_at + QUIT_GRACE_TICKS);
+    CHECK(heartbeat_field("watchdog_armed") == 1,
+          "watchdog_armed is %lld after the quit grace; expected 1",
+          heartbeat_field("watchdog_armed"));
+}
+
+/* A quit in the load grace also gets the full 30 s from the quit, then a
+ * report at that exact sample. */
+static void quit_during_load_grace(void) {
+    moving(100, 6);
+    freeze_heartbeat_note_savestate_loaded();
+    stopped(100);
+    const uint32_t quit_at = t_samples;
+    freeze_heartbeat_note_shutdown();
+    stopped(QUIT_GRACE_TICKS - 1u);
+    CHECK(t_dump_count == 0,
+          "%u samples of a hang after a quit in the load grace: %d dump(s) "
+          "before the quit grace ran out", t_samples - quit_at, t_dump_count);
+    stopped(1);
+    CHECK(t_dump_count == 1 && t_dumps[0].kind == 1 &&
+          t_dumps[0].sample == quit_at + QUIT_GRACE_TICKS,
+          "the quit grace ran out: %d dump(s), kind %lld at sample %u; "
+          "expected 1 of kind 1 at sample %u", t_dump_count,
+          t_dumps[0].kind, t_dumps[0].sample, quit_at + QUIT_GRACE_TICKS);
+    CHECK(heartbeat_field("watchdog_armed") == 1,
+          "watchdog_armed is %lld after the quit grace; expected 1",
+          heartbeat_field("watchdog_armed"));
+}
+
+/* After a quit the game runs healthy again: a full healthy window ends the
+ * quit grace early, the watchdog is armed, and a later stop gets its reports. */
+static void quit_then_new_session(void) {
+    moving(100, 6);
+    freeze_heartbeat_note_shutdown();
+    stopped(30);
+    CHECK(t_dump_count == 0,
+          "a 3 s stall just after the quit: %d dump(s), the first of kind %lld "
+          "at sample %u", t_dump_count, t_dumps[0].kind, t_dumps[0].sample);
+    moving(25, 6);
+    CHECK(heartbeat_field("watchdog_armed") == 1,
+          "watchdog_armed is %lld after 2.5 s of healthy play; expected 1",
+          heartbeat_field("watchdog_armed"));
+    CHECK(heartbeat_field("quit_grace_ticks") < QUIT_GRACE_TICKS,
+          "quit_grace_ticks is %lld; the healthy window must end it early",
+          heartbeat_field("quit_grace_ticks"));
+    stopped(25);
+    CHECK(t_dump_count == 2 && t_dumps[0].kind == 3 && t_dumps[1].kind == 1,
+          "a stop after the new session ran: %d dump(s), kinds %lld and %lld; "
+          "expected kinds 3 and 1", t_dump_count, t_dumps[0].kind,
+          t_dumps[1].kind);
+}
+
 int main(int argc, char **argv) {
     static const struct {
         const char *name;
@@ -589,6 +723,12 @@ int main(int argc, char **argv) {
         {"spin-real", spin_real},
         {"spin-video", spin_video},
         {"spin-pause-restarts", spin_pause_restarts},
+        {"quit-stall-quiet", quit_stall_quiet},
+        {"quit-hang-dumps", quit_hang_dumps},
+        {"quit-repeat-bounded", quit_repeat_bounded},
+        {"quit-during-boot-grace", quit_during_boot_grace},
+        {"quit-during-load-grace", quit_during_load_grace},
+        {"quit-then-new-session", quit_then_new_session},
     };
     const char *wanted = argc > 1 ? argv[1] : "";
     for (size_t i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {

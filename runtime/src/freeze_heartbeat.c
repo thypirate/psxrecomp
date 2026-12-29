@@ -162,6 +162,18 @@ static int    s_sym_initialized = 0;
  * reported: the heartbeat JSON shows it from the first sample, and when the
  * grace runs out the hang gets its hard_freeze dump. */
 #define LOAD_GRACE_TICKS 300u
+/* Quit grace. A quit runs shutdown_runtime() on the main thread, which waits
+ * for background work such as the external compiler and pending overlay
+ * captures. That can hold the frame count still for more than the 2 s window
+ * while nothing is broken, and a freeze dump written then is a false alarm.
+ * The first quit disarms the watchdog and starts a grace of QUIT_GRACE_TICKS
+ * unpaused samples whether it was armed, in the boot grace or in the load
+ * grace. It ends at the first full window of healthy samples taken after the
+ * quit, or when its time is up; then the watchdog is armed again, so a player
+ * who returns to the lobby and starts another session keeps freeze reporting.
+ * A quit that really hangs still gets its hard_freeze dump when the grace runs
+ * out, and further quit calls during the grace do not extend it. */
+#define QUIT_GRACE_TICKS 300u
 /* Thresholds and the classifier live in freeze_dump_policy.{h,c} (unit-tested). */
 
 /* Per-ring caps for auto-dump. Newest-first window. The old 4-16K caps
@@ -231,6 +243,14 @@ static int      s_grace_is_load = 0;      /* the watchdog is unarmed because of 
 static uint32_t s_grace_window_ticks = 0; /* unpaused samples since start or the last load */
 static uint32_t s_load_grace_ticks = 0;   /* unpaused unarmed samples of the last load grace */
 static uint32_t s_load_grace_wedges = 0;  /* samples that classified a wedge in load graces */
+/* Quit grace (see QUIT_GRACE_TICKS). The main thread counts quits; the
+ * heartbeat thread starts one quit grace at the first quit it sees. */
+static volatile long s_shutdown_requests = 0;
+static uint32_t s_shutdowns_seen = 0;
+static int      s_quit_grace_started = 0; /* the first quit already began its grace */
+static int      s_grace_is_quit = 0;      /* the watchdog is unarmed because of a quit */
+static uint32_t s_quit_grace_ticks = 0;   /* unpaused unarmed samples of the quit grace */
+static uint32_t s_quit_grace_wedges = 0;  /* samples that classified a wedge in the quit grace */
 
 /* PSX_DUMP_AT_FRAME=<n>: one deliberate full dump at the first heartbeat
  * sample whose frame count is n or more. It is asked for, so it is outside
@@ -274,6 +294,14 @@ void freeze_heartbeat_note_savestate_loaded(void) {
     InterlockedIncrement((volatile LONG *)&s_savestate_loads);
 #else
     __sync_fetch_and_add(&s_savestate_loads, 1);
+#endif
+}
+
+void freeze_heartbeat_note_shutdown(void) {
+#ifdef _WIN32
+    InterlockedIncrement((volatile LONG *)&s_shutdown_requests);
+#else
+    __sync_fetch_and_add(&s_shutdown_requests, 1);
 #endif
 }
 
@@ -1021,17 +1049,45 @@ static void heartbeat_write(void) {
         }
     }
 
-    /* Boot and load grace (see BOOT_GRACE_TICKS, LOAD_GRACE_TICKS). The first
-     * full window that classifies healthy, with every sample in it taken
-     * after the start or the load, arms the watchdog; so does the end of the
-     * grace. An unarmed sample does not reach the dump policy, so a startup
-     * or load stall spends no slot and writes no file. */
+    /* Quit grace (see QUIT_GRACE_TICKS). The first quit seen starts it whether
+     * the watchdog was armed or in the boot or load grace; a later quit call
+     * does not start another or extend this one. */
+    {
+#ifdef _WIN32
+        uint32_t quits = (uint32_t)InterlockedCompareExchange(
+            (volatile LONG *)&s_shutdown_requests, 0, 0);
+#else
+        uint32_t quits = (uint32_t)__sync_fetch_and_add(&s_shutdown_requests, 0);
+#endif
+        if (quits != s_shutdowns_seen) {
+            s_shutdowns_seen = quits;
+            if (!s_quit_grace_started) {
+                s_quit_grace_started = 1;
+                s_watchdog_armed = 0;
+                s_grace_is_quit = 1;
+                s_grace_is_load = 0;
+                s_quit_grace_ticks = 0;
+                s_grace_window_ticks = 0;
+            }
+        }
+    }
+
+    /* Boot, load and quit grace (see BOOT_GRACE_TICKS, LOAD_GRACE_TICKS,
+     * QUIT_GRACE_TICKS). The first full window that classifies healthy, with
+     * every sample in it taken after the start, load or quit, arms the
+     * watchdog; so does the end of the grace. An unarmed sample does not reach
+     * the dump policy, so a startup, load or quit stall spends no slot and
+     * writes no file. */
     if (!s_wedge_classification_paused) {
         if (s_grace_window_ticks < UINT32_MAX) s_grace_window_ticks++;
         if (!s_watchdog_armed) {
             if (s_ring_count >= WEDGE_WINDOW_TICKS &&
                 s_grace_window_ticks >= WEDGE_WINDOW_TICKS && wedge_kind == 0) {
                 s_watchdog_armed = 1;
+            } else if (s_grace_is_quit) {
+                if (wedge_kind != 0 && s_quit_grace_wedges < UINT32_MAX)
+                    s_quit_grace_wedges++;
+                if (++s_quit_grace_ticks >= QUIT_GRACE_TICKS) s_watchdog_armed = 1;
             } else if (s_grace_is_load) {
                 if (wedge_kind != 0 && s_load_grace_wedges < UINT32_MAX)
                     s_load_grace_wedges++;
@@ -1041,7 +1097,10 @@ static void heartbeat_write(void) {
                     s_boot_grace_wedges++;
                 if (++s_boot_grace_ticks >= BOOT_GRACE_TICKS) s_watchdog_armed = 1;
             }
-            if (s_watchdog_armed) s_grace_is_load = 0;
+            if (s_watchdog_armed) {
+                s_grace_is_load = 0;
+                s_grace_is_quit = 0;
+            }
         }
     }
 
@@ -1186,6 +1245,8 @@ static void heartbeat_write(void) {
         "  \"savestate_loads\":%u,\n"
         "  \"load_grace_ticks\":%u,\n"
         "  \"load_grace_wedge_ticks\":%u,\n"
+        "  \"quit_grace_ticks\":%u,\n"
+        "  \"quit_grace_wedge_ticks\":%u,\n"
         "  \"fatal\":%s%s%s\n"
         "}\n",
         s_backend,
@@ -1260,6 +1321,8 @@ static void heartbeat_write(void) {
         s_loads_seen,
         s_load_grace_ticks,
         s_load_grace_wedges,
+        s_quit_grace_ticks,
+        s_quit_grace_wedges,
         g_psx_fatal_reason ? "\"" : "",
         g_psx_fatal_reason ? fatal_esc : "null",
         g_psx_fatal_reason ? "\"" : "");
