@@ -64,10 +64,20 @@ int main(void) {
     assert(ws_split_half() == 2);
     mono_quad((int16_t)-(W / 4 + 12), T, (int16_t)(W / 4), B, 1);
     assert(last_flat_rect.calls == 1 && last_flat_rect.x == W / 2 && last_flat_rect.w == W / 2 + off);
-    /* Not the whole half: a panel short of the outer edge, or of the bottom, keeps its extent there. */
+    /* The half's letterbox bars, top and bottom, opaque and semi-transparent (Syphon Filter 2's match start). */
+    for (int semi = 0; semi < 2; semi++) {
+        mono_quad((int16_t)-(W / 4 + 12), T, (int16_t)(W / 4), BAR, semi);
+        assert(last_flat_rect.calls == 1 && last_flat_rect.x == W / 2 && last_flat_rect.w == W / 2 + off);
+        assert(last_flat_rect.y == 0 && last_flat_rect.h == 50);
+        mono_quad((int16_t)-(W / 4 + 12), (int16_t)(B - 50), (int16_t)(W / 4), B, semi);
+        assert(last_flat_rect.calls == 1 && last_flat_rect.x == W / 2 && last_flat_rect.w == W / 2 + off);
+        assert(last_flat_rect.y == H - 50 && last_flat_rect.h == 50);
+    }
+    /* Not the whole half: a panel short of the outer edge, or a strip that touches neither the top nor the bottom,
+     * keeps its extent there. */
     mono_quad((int16_t)-(W / 4), T, (int16_t)(W / 4 - 8), B, 1);
     assert(last_flat_rect.x + last_flat_rect.w <= W - 8);
-    mono_quad((int16_t)-(W / 4), T, (int16_t)(W / 4), BAR, 1);
+    mono_quad((int16_t)-(W / 4), (int16_t)(T + 10), (int16_t)(W / 4), BAR, 1);
     assert(last_flat_rect.x + last_flat_rect.w <= W);
     /* No split screen: the same draw area is no half. */
     split_recent_left_age = split_recent_right_age = 255;
