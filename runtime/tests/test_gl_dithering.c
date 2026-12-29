@@ -30,69 +30,12 @@ static uint16_t nat[1024 * 512];
 static uint32_t hi[DW * 4 * DH * 4];
 static int k_test_scale = 4;
 
-/* Regions (native px): x, y, w, h */
-enum { R_GOURAUD, R_GOURAUD_FLATCOL, R_SHADED_LINE, R_TEX_MOD, R_TEX_NEUTRAL,
-       R_FLAT_TRI, R_FLAT_RECT, R_FLAT_LINE, R_TEX_RAW, R_RECT_MOD, R_RECT_RAW, R_POLY_RECT, R_N };
-static const int REG[R_N][4] = {
-    {0, 0, 160, 40},      /* Gouraud gradient */
-    {170, 0, 60, 40},     /* Gouraud, equal 5-bit-exact vertex colours */
-    {240, 0, 70, 40},     /* shaded lines */
-    {0, 50, 70, 60},      /* modulated textured polygon */
-    {80, 50, 70, 60},     /* textured polygon at neutral 0x80 modulation */
-    {160, 50, 60, 40},    /* flat triangle */
-    {230, 50, 60, 40},    /* flat rect */
-    {0, 120, 70, 30},     /* flat lines */
-    {80, 120, 70, 60},    /* raw textured polygon */
-    {160, 120, 64, 64},   /* modulated textured rect */
-    {240, 120, 64, 64},   /* raw textured rect */
-    {0, 190, 64, 40},     /* modulated quad drawn as a rect (polygon) */
-};
-static const char *RNAME[R_N] = {"gouraud", "gouraud equal colours", "shaded line",
-    "modulated textured poly", "neutral-modulated textured poly", "flat triangle",
-    "flat rect", "flat line", "raw textured poly", "modulated textured rect", "raw textured rect",
-    "modulated quad drawn as a rect"};
-static const int ELIGIBLE[R_N] = {1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1};
+#include "dither_scene.h"
+#include "dither_ref.h"
 
-static void tquad(int x, int y, int w, int h, uint32_t c, int raw) {
-    gr_draw_shaded_textured_triangle(x, y, 0, 0, c, x + w, y, 63, 0, c, x, y + h, 0, 63, c, 512, 256, 0x0008, raw);
-    gr_draw_shaded_textured_triangle(x + w, y, 63, 0, c, x + w, y + h, 63, 63, c, x, y + h, 0, 63, c, 512, 256, 0x0008, raw);
-}
+static GpuRenderBackend dither_backend;
 static void scene(int bit, int depth) {
-    gr_set_draw_area(0, 0, DW - 1, DH - 1);
-    gr_set_draw_offset(0, 0);
-    gr_wide_set_target(0);
-    mask_bits(0, 0);
-    gr_set_semi_transparency(0, 0);
-    gr_set_dither(0);
-    gr_fill_rect(0, 0, DW, DH, 0x0000);
-    gr_wide_clear(0, 0, DH, 0x0000);
-    gr_set_dither(bit);
-    /* Gouraud gradient, black to white, reaching into the left wide margin. */
-    if (depth) gr_set_depth_triangle(1, 900.0f, 900.0f, 900.0f);
-    gr_draw_gouraud_triangle(-40, 0, 0x0000, 160, 0, 0x7fff, -40, 40, 0x0000);
-    if (depth) gr_set_depth_triangle(1, 900.0f, 900.0f, 900.0f);
-    gr_draw_gouraud_triangle(160, 0, 0x7fff, 160, 40, 0x7fff, -40, 40, 0x0000);
-    /* Gouraud with three equal 5-bit-exact colours. */
-    gr_draw_gouraud_triangle(170, 0, 0x4210, 230, 0, 0x4210, 170, 40, 0x4210);
-    gr_draw_gouraud_triangle(230, 0, 0x4210, 230, 40, 0x4210, 170, 40, 0x4210);
-    for (int i = 0; i < 40; i += 2) gr_draw_shaded_line(240, i, 0x0421, 309, i, 0x5ef7);
-    gr_set_color_modulation(128, 128, 128, 0);
-    tquad(0, 50, 70, 60, 0x6080a0, 0);
-    tquad(80, 50, 70, 60, 0x808080, 0);
-    gr_draw_flat_triangle(160, 50, 220, 50, 160, 90, 0x2d6b);
-    gr_draw_flat_rect(230, 50, 60, 40, 0x4210);
-    for (int i = 0; i < 30; i += 2) gr_draw_line(0, 120 + i, 69, 120 + i, 0x5294);
-    tquad(80, 120, 70, 60, 0x6080a0, 1);
-    gr_set_color_modulation(0x60, 0x80, 0xa0, 0);
-    gr_draw_textured_rect(160, 120, 64, 64, 0, 0, 512, 256, 0x0008);
-    gr_set_color_modulation(0x60, 0x80, 0xa0, 0);
-    gr_set_polygon_rect(1);
-    gr_draw_textured_rect(0, 190, 64, 40, 0, 0, 512, 256, 0x0008);
-    gr_set_polygon_rect(0);
-    gr_set_color_modulation(128, 128, 128, 1);
-    gr_draw_textured_rect(240, 120, 64, 64, 0, 0, 512, 256, 0x0008);
-    gr_set_color_modulation(128, 128, 128, 0);
-    gr_set_dither(0);
+    dither_scene(&dither_backend, bit, depth);
     gl_renderer_render_thread_frame_boundary();
 }
 
@@ -111,16 +54,20 @@ static Shot shot(void) {
     return s;
 }
 static int same(Shot a, Shot b) { return a.native == b.native && a.hires == b.hires && a.wide == b.wide; }
+static void print_shot(const char *label, Shot s) {
+    printf("shot %s n=%llu h=%llu w=%llu\n", label, (unsigned long long)s.native,
+           (unsigned long long)s.hires, (unsigned long long)s.wide);
+}
 static int region_equal(const uint16_t *a, const uint16_t *b, int r) {
-    const int x = REG[r][0], y = REG[r][1], w = REG[r][2], h = REG[r][3];
+    const int x = DITHER_REG[r][0], y = DITHER_REG[r][1], w = DITHER_REG[r][2], h = DITHER_REG[r][3];
     for (int yy = y; yy < y + h; yy++)
         if (memcmp(a + yy * 1024 + x, b + yy * 1024 + x, (size_t)w * 2)) return 0;
     return 1;
 }
 static double region_mean(const uint16_t *v, int r) {
     long s = 0; int n = 0;
-    for (int y = REG[r][1]; y < REG[r][1] + REG[r][3]; y++)
-        for (int x = REG[r][0]; x < REG[r][0] + REG[r][2]; x++) {
+    for (int y = DITHER_REG[r][1]; y < DITHER_REG[r][1] + DITHER_REG[r][3]; y++)
+        for (int x = DITHER_REG[r][0]; x < DITHER_REG[r][0] + DITHER_REG[r][2]; x++) {
             uint16_t p = v[y * 1024 + x]; s += (p & 31) + ((p >> 5) & 31) + ((p >> 10) & 31); n += 3;
         }
     return (double)s / n;
@@ -137,59 +84,90 @@ int main(void) {
     SDL_Window *win = SDL_CreateWindow("Dithering hidden test", 0, 0, 320, 240,
                                        SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     if (!win) { fprintf(stderr, "SKIP no window\n"); return 77; }
+    check(gr_dithering() == 1, "facade default");
+    gr_set_dithering(2);
     gr_set_backend(GR_BACKEND_OPENGL);
+    check(gl_renderer_dithering() == 2, "facade applies mode on selection");
+    gr_set_dithering(1);
     gr_init(vram);
     gr_set_scale(k_test_scale);
     gl_renderer_set_dynamic_resolution(1);
     gl_renderer_set_swap_interval(0);
     if (!gl_renderer_init_context(win)) { fprintf(stderr, "SKIP no GL context\n"); return 77; }
-    textures();
+    memset(&dither_backend, 0, sizeof dither_backend);
+    dither_backend.set_draw_area = gr_set_draw_area;
+    dither_backend.set_draw_offset = gr_set_draw_offset;
+    dither_backend.wide_set_target = gr_wide_set_target;
+    dither_backend.set_mask_bits = gr_set_mask_bits;
+    dither_backend.set_semi_transparency = gr_set_semi_transparency;
+    dither_backend.set_dither = gr_set_dither;
+    dither_backend.fill_rect = gr_fill_rect;
+    dither_backend.wide_clear = gr_wide_clear;
+    dither_backend.set_depth_triangle = gr_set_depth_triangle;
+    dither_backend.draw_gouraud_triangle = gr_draw_gouraud_triangle;
+    dither_backend.draw_shaded_line = gr_draw_shaded_line;
+    dither_backend.set_color_modulation = gr_set_color_modulation;
+    dither_backend.draw_shaded_textured_triangle = gr_draw_shaded_textured_triangle;
+    dither_backend.draw_flat_triangle = gr_draw_flat_triangle;
+    dither_backend.draw_flat_rect = gr_draw_flat_rect;
+    dither_backend.draw_line = gr_draw_line;
+    dither_backend.draw_textured_rect = gr_draw_textured_rect;
+    dither_backend.set_polygon_rect = gr_set_polygon_rect;
+    dither_backend.vram_transfer_in = gr_vram_transfer_in;
+    dither_textures(&dither_backend);
     gr_wide_configure(426, 53);
     static uint16_t ref[1024 * 512], dith[1024 * 512];
 
-    check(gl_renderer_dithering() == 1, "on by default");
+    check(gl_renderer_dithering() == 1, "facade live change");
+    gr_set_dithering(7);
+    check(gr_dithering() == 0, "odd dithering mode becomes off");
+    gr_set_dithering(1);
     /* Off: true colour whatever the bit. */
-    gl_renderer_set_dithering(0);
-    scene(0, 0); Shot off0 = shot(); memcpy(ref, nat, sizeof ref);
-    scene(1, 0); Shot off1 = shot();
+    gr_set_dithering(0);
+    scene(0, 0); Shot off0 = shot(); print_shot("off bit=0", off0); memcpy(ref, nat, sizeof ref);
+    scene(1, 0); Shot off1 = shot(); print_shot("off bit=1", off1);
     check(same(off0, off1), "off: dither bit changes nothing");
     for (int mode = 1; mode <= 2; mode++) {
-        gl_renderer_set_dithering(mode);
-        scene(0, 0); Shot clear = shot();
+        gr_set_dithering(mode);
+        scene(0, 0); Shot clear = shot(); print_shot(mode == 1 ? "mode=1 bit=0" : "mode=2 bit=0", clear);
         check(same(off0, clear), "bit clear: nothing is dithered");
-        scene(1, 0); Shot on = shot();
+        scene(1, 0); Shot on = shot(); print_shot(mode == 1 ? "mode=1 bit=1" : "mode=2 bit=1", on);
         memcpy(dith, nat, sizeof dith);
         check(on.wide != off0.wide, "native-wide margin dithers too");
         for (int r = 0; r < R_N; r++) {
             const int eq = region_equal(ref, dith, r);
             const double m0 = region_mean(ref, r), m1 = region_mean(dith, r);
-            printf("mode=%d %-32s %s mean %.2f -> %.2f\n", mode, RNAME[r], eq ? "unchanged" : "dithered", m0, m1);
+            printf("mode=%d %-32s %s mean %.2f -> %.2f\n", mode, DITHER_RNAME[r], eq ? "unchanged" : "dithered", m0, m1);
             char msg[128];
-            snprintf(msg, sizeof msg, "%s: %s", RNAME[r], ELIGIBLE[r] ? "dithered" : "never dithered");
+            snprintf(msg, sizeof msg, "%s: %s", DITHER_RNAME[r], DITHER_ELIGIBLE[r] ? "dithered" : "never dithered");
             /* "fine" at 4x: the native pack sees the top-left sample of each
              * 4x4 block, i.e. one pattern cell (-4), still a change. */
-            check(ELIGIBLE[r] ? !eq : eq, msg);
+            check(DITHER_ELIGIBLE[r] ? !eq : eq, msg);
             /* Mean over the native pack: the default reads the whole pattern;
              * "fine" at 4x reads one pattern cell per block. */
-            if (ELIGIBLE[r] && mode == 1) check(fabs(m1 - m0) < 1.0, "dither keeps the mean brightness");
+            if (DITHER_ELIGIBLE[r] && mode == 1) check(fabs(m1 - m0) < 1.0, "dither keeps the mean brightness");
         }
         /* PGXP depth: the same scene, depth-tested. */
         gl_renderer_set_pgxp_depth(1);
-        scene(1, 1); Shot dep = shot();
+        scene(1, 1); Shot dep = shot(); print_shot(mode == 1 ? "mode=1 pgxp depth" : "mode=2 pgxp depth", dep);
         check(dep.native == on.native, "PGXP depth path dithers the same");
         gl_renderer_set_pgxp_depth(0);
         /* Render thread: bit, mode and per-primitive eligibility recorded. */
         check(gl_renderer_render_thread_start(2) == 1, "render thread started");
+        /* The render thread's own table must carry a live change too. */
+        gr_set_dithering(0);
+        check(gl_renderer_dithering() == 0, "live change with the render thread on");
+        gr_set_dithering(mode);
         scene(1, 0);
         gl_renderer_render_thread_sync("dither");
-        Shot rt = shot();
+        Shot rt = shot(); print_shot(mode == 1 ? "mode=1 render-thread" : "mode=2 render-thread", rt);
         gl_renderer_render_thread_stop();
         check(same(rt, on), "render thread gives the same pixels");
         /* With accurate_blending every dithered gradient channel is on the
          * k*8 grid (the surface basis). */
         const int acc0 = gl_renderer_accurate_blending();
         gl_renderer_set_accurate_blending(1);
-        scene(1, 0); (void)shot();
+        scene(1, 0); Shot accurate = shot(); print_shot(mode == 1 ? "mode=1 accurate" : "mode=2 accurate", accurate);
         int off_basis = 0;
         for (int y = 0; y < 40 * gr_scale(); y++)
             for (int x = 0; x < 150 * gr_scale(); x++)
@@ -199,7 +177,7 @@ int main(void) {
         gl_renderer_set_accurate_blending(acc0);
         if (mode == 1) {   /* default: guest VRAM independent of the scale */
             check(gl_renderer_step_internal_scale_now(1) == 1, "step to 1x");
-            scene(1, 0); Shot one = shot();
+            scene(1, 0); Shot one = shot(); print_shot("mode=1 1x", one);
             (void)one;
             /* Lines are drawn as one-native-pixel quads above 1x (see
              * test_gl_scale_invariance.c), so they are not compared. */
@@ -210,9 +188,21 @@ int main(void) {
             check(gl_renderer_step_internal_scale_now(k_test_scale) == 1, "back to 4x");
         }
     }
-    gl_renderer_set_dithering(0);
+    gr_set_dithering(0);
     scene(1, 0); Shot back = shot();
+    print_shot("off again bit=1", back);
     check(same(back, off0), "off again restores the exact true-colour image");
+    gl_renderer_set_accurate_blending(0);
+    for (int scale = 4; scale >= 1; scale /= 4) {
+        if (scale == 1) check(gl_renderer_step_internal_scale_now(1) == 1, "reference scale");
+        for (int mode = 1; mode <= 2; ++mode) {
+            gr_set_dithering(mode);
+            draw_reference(&dither_backend);
+            gl_renderer_render_thread_frame_boundary();
+            (void)shot();
+            verify_reference((const uint8_t *)hi,DW*scale,scale,mode,8.f/255.f,255.f/128.f);
+        }
+    }
     check(glGetError() == GL_NO_ERROR, "GL errors");
     printf("checks=%d failures=%d\n", checks, failures);
     gl_renderer_shutdown(); SDL_DestroyWindow(win); SDL_Quit();

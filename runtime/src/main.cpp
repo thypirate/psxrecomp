@@ -19598,7 +19598,7 @@ std::string ovl_look_live(int setting) {
     case PSX_MENU_SESSION_ANTIALIASING:
         return kOvlAaIds[std::max((int)GL_POST_AA_OFF, std::min((int)GL_POST_AA_SMAA, g_video_post_aa))];
     case PSX_MENU_SESSION_DITHERING:
-        return kOvlDitherIds[std::max(0, std::min(2, gl_renderer_dithering()))];
+        return kOvlDitherIds[std::max(0, std::min(2, gr_dithering()))];
     }
     return "";
 }
@@ -19669,7 +19669,7 @@ void ovl_look_service(void) {
     const int aa = g_ovl_sess_aa.exchange(-1);
     const int dither = g_ovl_sess_dither.exchange(-1);
     if (aa >= 0) { g_video_post_aa = aa; (void)gl_renderer_set_post_aa(aa); }
-    if (dither >= 0) { g_video_dithering = dither; gl_renderer_set_dithering(dither); }
+    if (dither >= 0) { g_video_dithering = dither; gr_set_dithering(dither); }
 }
 /* Main thread: save the rows' changes to settings.toml, after the menu's
  * video change (whose save also writes the resolution) so the row's own
@@ -23613,7 +23613,7 @@ session_reboot:
     gl_renderer_set_texture_lod(g_video_texture_lod, g_video_aniso);
     if (const char* e = std::getenv("PSX_ACCURATE_BLENDING")) g_video_accurate_blending = (*e && *e != '0');
     gl_renderer_set_accurate_blending(g_video_accurate_blending);
-    gl_renderer_set_dithering(g_video_dithering);
+    gr_set_dithering(g_video_dithering);
     gl_renderer_set_pgxp_color_perspective(g_video_pgxp_color_correction);
     gl_renderer_set_pgxp_seam(g_video_pgxp_seam);
     if (const char* e = std::getenv("PSX_PGXP_DEPTH_THRESHOLD")) g_video_pgxp_depth_threshold = (float)std::atof(e);

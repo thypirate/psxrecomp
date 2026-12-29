@@ -201,6 +201,7 @@ static void geometry_tex_vertices(TexVert *out, const PsxPresentationTriangle *t
             (float)material->uv_limits[0], (float)material->uv_limits[1],
             (float)material->uv_limits[2], (float)material->uv_limits[3],
             (triangle->flags & PSX_PRESENTATION_AFFINE_UV) ? 0.f : (float)vertex->reciprocal_z,
+            (material->flags & PSX_PRESENTATION_DITHER) ? (float)s_dither_mode : 0.f,
         }};
     }
 }
@@ -319,7 +320,9 @@ int vk_geometry_render(const PsxPresentationTriangle *tri, uint32_t count,
                 for (int j = 0; j < 3; ++j) {
                     const PsxPresentationDrawVertex *v = &tri[i].vertices[j];
                     flat[i * 3 + j] = (Vert){(float)v->x, (float)v->y,
-                                             v->color[0], v->color[1], v->color[2], (float)mask};
+                                             v->color[0], v->color[1], v->color[2], (float)mask,
+                                             (mat[tri[i].resource].flags & PSX_PRESENTATION_DITHER)
+                                                 ? (float)s_dither_mode : 0.f};
                 }
             const GeoPush push = {px_shift(), 0.f, 512.f};
             bind_masked(cb, 0, 0, m->semi + 1, check, mask);

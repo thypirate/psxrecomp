@@ -2728,6 +2728,7 @@ function(psxrecomp_add_runtime_target target)
                     ${_vk_shaders}
             DEPENDS ${_vk_shaders}
                     "${PSXRECOMP_ROOT}/tools/embed_spirv.py"
+                    "${_vk_shader_dir}/shared/psx_dither.glsl"
             COMMENT "Compiling + embedding Vulkan SPIR-V shaders"
             VERBATIM)
         add_custom_target(${target}_vk_shaders DEPENDS "${_vk_spv_hdr}")

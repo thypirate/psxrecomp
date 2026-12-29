@@ -11,14 +11,19 @@
  * native-wide x translation / clip half-extent (0 / 512 canonical; Phase 4). */
 layout(location = 0) in vec2 in_pos;
 layout(location = 1) in vec4 in_col;
+layout(location = 2) in float in_dith;
 layout(push_constant) uniform PC {
     float u_shift;
     float u_xoff;
     float u_xhalf;
 } pc;
 layout(location = 0) noperspective out vec4 v_col;
+layout(location = 1) noperspective out vec2 v_npos;
+layout(location = 2) flat out int v_dith;
 void main() {
     gl_Position = vec4((in_pos.x + pc.u_shift + pc.u_xoff) / pc.u_xhalf - 1.0,
                        (in_pos.y + pc.u_shift) / 256.0 - 1.0, 0.0, 1.0);
     v_col = in_col;
+    v_npos = in_pos;
+    v_dith = int(in_dith + 0.5);
 }

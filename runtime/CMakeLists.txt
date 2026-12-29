@@ -1016,6 +1016,18 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                     --output "${CMAKE_CURRENT_BINARY_DIR}/vk-parity-results")
             set_tests_properties(vk_gr_parity_test PROPERTIES
                 LABELS "gpu;vulkan;hardware" TIMEOUT 180 SKIP_RETURN_CODE 77)
+            add_test(NAME vk_dithering_test
+                COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_vk_depth24_authority.py" --dither
+                    --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vk_dithering.c"
+                    --cc "${CMAKE_C_COMPILER}"
+                    --sdl-include "$<TARGET_PROPERTY:SDL3::Headers,INTERFACE_INCLUDE_DIRECTORIES>"
+                    --sdl-library "$<TARGET_FILE:SDL3::SDL3-static>"
+                    --vulkan-include "${_vk_sync_test_include}"
+                    --glslc "${_vk_depth24_glslc}"
+                    --output "${CMAKE_CURRENT_BINARY_DIR}/vk-dither-results")
+            set_tests_properties(vk_dithering_test PROPERTIES
+                LABELS "gpu;vulkan;hardware" TIMEOUT 180 SKIP_RETURN_CODE 77)
         endif()
         foreach(_depth_window 0 1)
             add_test(NAME gl_depth_clear_${_depth_window}_test
@@ -3103,6 +3115,11 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/gen_gr_random.py
                 --replay $<TARGET_FILE:gr_replay>
                 --out ${CMAKE_CURRENT_BINARY_DIR}/gr_random)
+        add_test(NAME dither_header_test
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/../tools/embed_glsl.py --check)
+        set_tests_properties(dither_header_test PROPERTIES
+            LABELS "gpu;decoder" TIMEOUT 180 SKIP_RETURN_CODE 77)
         add_test(NAME gr_parity_decode_test
             COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gr_parity.py

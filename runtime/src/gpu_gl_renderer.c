@@ -76,6 +76,8 @@
 #include "host_overlay.h"
 #include "gpu.h"
 #include "gpu_render.h"
+#include "gpu_dither.h"
+#include "../shaders/shared/psx_dither.h"
 #include "gl_scale_limits.h"
 #include "gpu_sw_renderer.h"
 #include "gpu_fmv_hd.h"
@@ -996,7 +998,8 @@ static int s_poly_rect = 0;   /* the rect draws are a polygon's (gr_set_polygon_
 /* Added to a geometry vertex's a_col.a (as 2*131072) for an eligible prim. */
 #define GPU_GEO_DITHER_CODE 262144.0f
 static float geo_dither_code(void) {
-    return (s_dither_mode && s_dither_bit && s_prim_shaded) ? GPU_GEO_DITHER_CODE : 0.0f;
+    const int mode = psx_dither_mode(s_dither_mode, s_dither_bit, 0, s_prim_shaded, 0, 0, 0);
+    return mode ? GPU_GEO_DITHER_CODE : 0.0f;
 }
 /* Opaque textured draws carry the exact mask bit in FBO alpha. Keeping the
  * duplicate stencil copy current is deferred until mask checking is requested. */
@@ -1836,15 +1839,7 @@ static const char *PRESENT_FS =
 #define PSX_DITHER_GLSL \
     "uniform int u_dither;\n" \
     "uniform int u_accurate;  /* [video] accurate_blending: VRAM in the k*8/255 basis */\n" \
-    "vec3 psx_dither(vec3 c, vec2 npos, int eligible){\n" \
-    "  if (u_dither == 0 || eligible == 0) return c;\n" \
-    "  /* eligible 2: the PS1 grid in every mode (an exact pixel copy) */\n" \
-    "  ivec2 p = (u_dither == 2 && eligible != 2 ? ivec2(gl_FragCoord.xy) : ivec2(floor(npos))) & 3;\n" \
-    "  const float m[16] = float[16](-4.0,0.0,-3.0,1.0, 2.0,-2.0,3.0,-1.0,\n" \
-    "                                -3.0,1.0,-4.0,0.0, 3.0,-1.0,2.0,-2.0);\n" \
-    "  vec3 k = clamp(floor((c * 255.0 + m[p.y * 4 + p.x]) / 8.0), 0.0, 31.0);\n" \
-    "  return u_accurate != 0 ? k * (8.0 / 255.0) : k / 31.0;   /* the surface's basis */\n" \
-    "}\n"
+    PSX_DITHER_BODY
 static const char *GEO_VS =
     "#version 330\n"
     "layout(location=0) in vec2 a_pos;\n"
@@ -1899,7 +1894,7 @@ static const char *GEO_FS =
     "    if (u_bcls >= 3 && (u_bcls == 3) == (v_b3d > 0.999)) discard;   /* 3: 2D, 4: 3D */\n"
     "    frag = vec4(0.0); return; }\n"
     "  frag = v_cp != 0 ? vec4(v_col_p, v_col.a) : v_col;\n"
-    "  frag.rgb = psx_dither(frag.rgb, v_npos, v_dith); }\n";
+    "  frag.rgb = psx_dither(frag.rgb, v_npos, gl_FragCoord.xy, v_dith, u_dither, u_accurate); }\n";
 
 /* Textured prims: sample raw 1555 VRAM (integer), CLUT decode per depth,
  * texture window, optional bilinear, texel-0 discard, STP-split discard,
@@ -2288,7 +2283,8 @@ static const char *TEX_FS =
     "  if (u_semipass == 1 && stp == 1) discard;\n"
     "  if (u_semipass == 2 && stp == 0) discard;\n"
     "  if (v_raw == 0) rgb = clamp(rgb * (v_cp != 0 ? v_col_p : v_col.rgb) * (255.0 / 128.0), 0.0, 1.0);\n"
-    "  rgb = psx_dither(rgb, v_npos, v_dith != 0 && (v_filter & 32) != 0 ? 2 : v_dith);\n"
+    "  rgb = psx_dither(rgb, v_npos, gl_FragCoord.xy,\n"
+    "                   v_dith != 0 && (v_filter & 32) != 0 ? 2 : v_dith, u_dither, u_accurate);\n"
     "  float dst_factor = 0.0;\n"
     "  if (u_semimode == 4 && v_semi != 0 && stp != 0) {\n"
     "    dst_factor = v_semi == 1 ? 0.5 : 1.0;\n"
@@ -5387,7 +5383,8 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
     /* PS1 dithering: texture-modulated polygons only (never raw texels or
      * rectangles), while E1 bit 9 is set. A polygon gpu.c draws through the
      * rectangle path stays a polygon. */
-    const int dither_tex = s_dither_mode && s_dither_bit && !rawtex && (!s_prim_rect || s_poly_rect);
+    const int dither_tex = psx_dither_mode(s_dither_mode, s_dither_bit, 1, 0, rawtex,
+                                           s_prim_rect, s_poly_rect) != 0;
     // Mode 2 needs proven world geometry. Sprites, HUD and untracked packets
     // retain point sampling; their cutout pixels must stay sharp.
     const int untracked=(lim && !s_projected_uv_valid) || (!s_pc_valid && !s_pq_valid);
@@ -11882,6 +11879,7 @@ static const GpuRenderBackend GL_BACKEND = {
     .set_perspective_triangle = glb_set_perspective_triangle,
     .set_dither = glb_set_dither,
     .set_polygon_rect = glb_set_polygon_rect,
+    .set_dithering = gl_renderer_set_dithering,
     .fill_rect = glb_fill_rect, .copy_rect = glb_copy_rect,
     .draw_flat_triangle = glb_draw_flat_triangle, .draw_gouraud_triangle = glb_draw_gouraud_triangle,
     .draw_textured_triangle = glb_draw_textured_triangle,
@@ -12610,6 +12608,7 @@ static const GpuRenderBackend GL_RT_BACKEND = {
     .set_perspective_triangle = rtb_set_perspective_triangle,
     .set_dither = rtb_set_dither,
     .set_polygon_rect = rtb_set_polygon_rect,
+    .set_dithering = gl_renderer_set_dithering,
     .fill_rect = rtb_fill_rect, .copy_rect = rtb_copy_rect,
     .draw_flat_triangle = rtb_draw_flat_triangle, .draw_gouraud_triangle = rtb_draw_gouraud_triangle,
     .draw_textured_triangle = rtb_draw_textured_triangle,
