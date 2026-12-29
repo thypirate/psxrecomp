@@ -157,7 +157,9 @@ static int      s_culling = 0;             /* precise NCLIP sign (G1.12)   */
 static uint32_t s_suppress = 0;
 static int      s_deferred_invalidate = 0;
 
-/* Single hot-path gate for every hook. */
+/* Manual transport retains projection and publication but skips the CPU
+ * instruction stream. Source tracking is an independent consumer. */
+static bool s_manual_transport;
 static int g_pgxp_active = 0;
 extern "C" {
 int psx_pgxp_plain_enabled = 0;
@@ -186,7 +188,7 @@ static void put_load_register(uint32_t reg,const PGXPLoadRegister& saved) {
 }
 extern "C" int psx_pgxp_load_delay_prepare(uint32_t reg) {
     s_load_window.prepared_reg=0;
-    if(!g_pgxp_active || !reg || reg>=32u)return 0;
+    if(!psx_pgxp_plain_enabled || !reg || reg>=32u)return 0;
     flush_plain_writes();
     s_load_window.prepared=load_register(reg);
     s_load_window.prepared_reg=reg;
@@ -194,14 +196,14 @@ extern "C" int psx_pgxp_load_delay_prepare(uint32_t reg) {
 }
 extern "C" void psx_pgxp_load_delay_arm(uint32_t reg) {
     s_load_window.armed=false;s_load_window.hidden=false;
-    if(!g_pgxp_active || s_load_window.prepared_reg!=reg)return;
+    if(!psx_pgxp_plain_enabled || s_load_window.prepared_reg!=reg)return;
     s_load_window.old=s_load_window.prepared;
     s_load_window.prepared_reg=0;s_load_window.reg=reg;
     s_load_window.gen=s_gen;s_load_window.armed=true;
 }
 extern "C" void psx_pgxp_load_delay_begin(uint32_t reg) {
     if(!s_load_window.armed || s_load_window.reg!=reg ||
-       s_load_window.gen!=s_gen || !g_pgxp_active)return;
+       s_load_window.gen!=s_gen || !psx_pgxp_plain_enabled)return;
     flush_plain_writes();
     s_load_window.loaded=load_register(reg);
     put_load_register(reg,s_load_window.old);
@@ -216,7 +218,15 @@ extern "C" void psx_pgxp_load_delay_end(uint32_t reg,int keep_writer) {
 extern "C" void psx_pgxp_load_delay_discard(void) { s_load_window={}; }
 static inline void recompute_active(void) {
     g_pgxp_active = ((s_enabled || s_source_tracking) && s_suppress == 0) ? 1 : 0;
-    psx_pgxp_plain_enabled = g_pgxp_active;
+    psx_pgxp_plain_enabled = g_pgxp_active && (!s_manual_transport || s_source_tracking);
+}
+
+extern "C" void pgxp_set_manual_transport(int enabled) {
+    if (s_manual_transport == (enabled != 0)) return;
+    s_manual_transport = enabled != 0;
+    psx_pgxp_load_delay_discard();
+    pgxp_invalidate_all();
+    recompute_active();
 }
 
 static PGXPStats s_stats;
@@ -912,7 +922,7 @@ static inline void gte_sxy2_mirror(uint32_t reg) {
 extern "C" void psx_pgxp_load(struct CPUState *cpu, uint32_t instr,
                               uint32_t addr, uint32_t value) {
     (void)cpu;
-    if (!g_pgxp_active) return;
+    if (!psx_pgxp_plain_enabled) return;
     ++s_hook_stats.load;
     flush_plain_writes();
     uint32_t rt = f_rt(instr);
@@ -1011,7 +1021,7 @@ static void publish_half_shadow(PGXPValue *dst, uint32_t addr, uint32_t value,
 extern "C" void psx_pgxp_store(struct CPUState *cpu, uint32_t instr,
                                uint32_t addr, uint32_t value) {
     (void)cpu;
-    if (!g_pgxp_active) return;
+    if (!psx_pgxp_plain_enabled) return;
     ++s_hook_stats.store;
     flush_plain_writes();
     PGXPValue *dst = pgxp_ptr_w(addr);
@@ -1233,7 +1243,7 @@ extern "C" int psx_mod_pgxp_require_projection(uint32_t addr, uint32_t word) {
 extern "C" void psx_pgxp_cop2(struct CPUState *cpu, uint32_t instr,
                               uint32_t value, uint32_t addr) {
     (void)cpu;
-    if (!g_pgxp_active) return;
+    if (!psx_pgxp_plain_enabled) return;
     ++s_hook_stats.cop2;
     flush_plain_writes();
 
@@ -1874,7 +1884,7 @@ static void alu_halves(uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2
 
 extern "C" void psx_pgxp_region_materialize(struct CPUState *cpu, uint32_t mask,
         uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {
-    if (!g_pgxp_active || !cpu) return;
+    if (!psx_pgxp_plain_enabled || !cpu) return;
     flush_plain_writes();
     const uint32_t x = s_cpu_mode ? x1 : x0, y = s_cpu_mode ? y1 : y0;
     mask &= ~1u;
@@ -1897,7 +1907,7 @@ extern "C" void psx_pgxp_region_materialize(struct CPUState *cpu, uint32_t mask,
  * receipt batch, never a guest instruction stream or a shadow-CPU loop. */
 extern "C" void psx_pgxp_region_add_immediates(CPUState *cpu,
         const PSXPGXPRegionAdd *definitions, uint32_t count) {
-    if (!g_pgxp_active || !cpu || !definitions || count > 31u) return;
+    if (!psx_pgxp_plain_enabled || !cpu || !definitions || count > 31u) return;
     flush_plain_writes();
     struct Incoming { PGXPTemp shadow; PGXPScalar scalar; uint32_t value, result; } incoming[31];
     for (uint32_t i = 0; i < count; ++i) {
@@ -2141,7 +2151,7 @@ static void alu_fields(uint32_t instr, uint32_t result, uint32_t s1, uint32_t s2
 extern "C" void psx_pgxp_alu(struct CPUState *cpu, uint32_t instr,
                              uint32_t result, uint32_t s1, uint32_t s2) {
     (void)cpu;
-    if (!g_pgxp_active) return;
+    if (!psx_pgxp_plain_enabled) return;
     ++s_hook_stats.alu;
     flush_plain_writes();
     int dst = -1;
@@ -2317,7 +2327,7 @@ extern "C" void psx_pgxp_muldiv(struct CPUState *cpu, uint32_t instr,
                                 uint32_t hi, uint32_t lo,
                                 uint32_t s1, uint32_t s2) {
     (void)cpu;
-    if (!g_pgxp_active) return;
+    if (!psx_pgxp_plain_enabled) return;
     ++s_hook_stats.muldiv;
     flush_plain_writes();
     /* Products/quotients of screen coordinates are not screen coordinates:
@@ -2894,7 +2904,10 @@ extern "C" int pgxp_peek_precise_vertex_depth(uint32_t addr, uint32_t packet_wor
  * DLLs). In the pgxp flavour psx_pgxp_cop2 supersedes it for the same swc2 —
  * the double write is idempotent (same source shadow, same destination). */
 extern "C" void pgxp_store_gte_reg(uint32_t addr, uint8_t reg) {
-    if (!g_pgxp_active) return;
+    /* Manual transport: a face whose other corners reach the packet through
+     * the CPU would get only its SWC2 corners exact and split from its
+     * neighbours. */
+    if (!psx_pgxp_plain_enabled) return;
     PGXPValue *dst = pgxp_ptr_w(addr);
     if (!dst) return;
     const PGXPValue *src = &s_gte[reg & 31u];

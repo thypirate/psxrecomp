@@ -32,6 +32,9 @@ int  pgxp_enabled(void);
 /* Armed and not inside a suppression bracket (speculative/replay pass):
  * whether the hooks record anything right now. */
 int  pgxp_active(void);
+/* Session opt-in for callers supplying their own packet shadows. Keeps
+ * projection and lookup active without generic instruction propagation. */
+void pgxp_set_manual_transport(int enabled);
 
 /* Tier-2 propagation through CPU arithmetic (default off, like the reference
  * implementations' default). Off is SAFE — value validation already stops
