@@ -520,7 +520,7 @@ enum {
     RTH_WIDE_DISABLE, RTH_WIDE_CLEAR, RTH_WIDE_CLEAR_MARGINS, RTH_PROJ_TRI,
     RTH_WIDE_RECOVERY, RTH_INTERP_SUSPENDED, RTH_PRESENT_VRAM,
     RTH_PRESENT_WIDE, RTH_STATE, RTH_PEEK, RTH_RING_CAPTURE, RTH_DYN_STEP,
-    RTH_FRAME, RTH_FG_SRC, RTH_DEPTH, RTH_HD_NOTE, RTH_DITHER, RTH_WIDE_FEEDBACK,
+    RTH_FRAME, RTH_FG_SRC, RTH_DEPTH, RTH_HD_NOTE, RTH_DITHER, RTH_WIDE_FEEDBACK, RTH_WIDE_MARGINS,
     RTH_PRESENTATION_CAPTURE, RTH_VRAM_SYNC_COPY, RTH_POLY_RECT, RTH_UPLOAD_SRC
 };
 /* GP0(A0) whose payload gpu.c is still streaming into its array (the
@@ -8388,6 +8388,90 @@ static void glb_wide_feedback_rect(int src_base, int src_x, int src_y, int dst_x
     wst_add(wide_index(g_wide_cur), dl, dst_y, dl + w, dst_y + h);
 }
 
+/* gr_wide_copy_margins. A plain copy blits inside the surface (the rows never
+ * overlap). A recolour goes tile by tile through the scratch texture, because a
+ * surface cannot be sampled while it is drawn to, and works on 5-bit colour like
+ * the game's own pass over the centre. */
+static const char *MARGIN_FS =
+    "#version 330\n"
+    "out vec4 frag;\n"
+    "uniform sampler2D u_src;\n"
+    "uniform ivec2 u_origin;    /* target px of the tile's first texel */\n"
+    "uniform vec3 u_r, u_g, u_b;\n"
+    "uniform int u_accurate;    /* the surfaces' colour basis, as TEX_FS */\n"
+    "void main(){\n"
+    "  vec4 c = texelFetch(u_src, ivec2(gl_FragCoord.xy) - u_origin, 0);\n"
+    "  vec3 k = floor(floor(c.rgb * 255.0 + 0.5) / 8.0);\n"
+    "  vec3 o = clamp(floor(vec3(dot(k, u_r), dot(k, u_g), dot(k, u_b)) + 0.0001), 0.0, 31.0);\n"
+    "  frag = vec4(u_accurate != 0 ? o * (8.0 / 255.0) : o / 31.0, c.a);\n"
+    "}\n";
+static GLuint s_margin_prog = 0;
+static void margin_recolour(int i, int x0, int y0, int x1, int y1, int from_y, const int32_t *m) {
+    for (int y = y0; y < y1; y += GL_SCRATCH_TILE)
+        for (int x = x0; x < x1; x += GL_SCRATCH_TILE) {
+            const int w = x1 - x < GL_SCRATCH_TILE ? x1 - x : GL_SCRATCH_TILE;
+            const int h = y1 - y < GL_SCRATCH_TILE ? y1 - y : GL_SCRATCH_TILE;
+            const int sy = from_y + (y - y0);
+            if (!scratch_ensure(w, h)) return;
+            glDisable(GL_SCISSOR_TEST);
+            p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_wide_fbo[i]);
+            p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, s_scratch_fbo);
+            p_glBlitFramebuffer(x, sy, x + w, sy + h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, 0);
+            p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
+            p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_wide_fbo[i]);
+            glViewport(0, 0, g_wide_w * s_out_scale, VRAM_H * s_out_scale);
+            glDisable(GL_STENCIL_TEST);
+            glDisable(GL_BLEND);
+            p_glUseProgram(s_margin_prog);
+            p_glBindVertexArray(s_empty_vao);
+            p_glActiveTexture(PSXGL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, s_scratch_tex);
+            p_glUniform1i(p_glGetUniformLocation(s_margin_prog, "u_src"), 0);
+            p_glUniform4f(p_glGetUniformLocation(s_margin_prog, "u_rect"),
+                          (float)x, (float)y, (float)(x + w), (float)(y + h));
+            p_glUniform2f(p_glGetUniformLocation(s_margin_prog, "u_size"),
+                          (float)(g_wide_w * s_out_scale), (float)(VRAM_H * s_out_scale));
+            p_glUniform2i(p_glGetUniformLocation(s_margin_prog, "u_origin"), x, y);
+            static const char *const rows[3] = { "u_r", "u_g", "u_b" };
+            for (int k = 0; k < 3; k++)
+                p_glUniform3f(p_glGetUniformLocation(s_margin_prog, rows[k]), m[k * 3] / 4096.0f,
+                              m[k * 3 + 1] / 4096.0f, m[k * 3 + 2] / 4096.0f);
+            p_glUniform1i(p_glGetUniformLocation(s_margin_prog, "u_accurate"), s_accurate_blend);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            p_glBindVertexArray(0);
+            p_glUseProgram(0);
+            p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
+        }
+}
+static void glb_wide_copy_margins(int base_x, int src_y, int dst_y, int h, const int32_t *matrix) {
+    if (!s_raster_ok || g_wide_w <= 0 || g_wide_off <= 0) return;
+    flush_flat_batch();
+    flush_tex_batch();
+    hiw_flush_queue();   /* queued mirrors land in the surface first */
+    const int i = wide_index_existing(base_x);
+    if (i < 0) return;
+    if (matrix && !s_margin_prog && !(s_margin_prog = build_program(FB_VS, MARGIN_FS))) return;
+    const int S = s_out_scale;
+    for (int side = 0; side < 2; side++) {
+        const int n0 = side ? g_wide_w - g_wide_off : 0;
+        const int x0 = n0 * S, x1 = (n0 + g_wide_off) * S;
+        if (matrix) {
+            margin_recolour(i, x0, dst_y * S, x1, (dst_y + h) * S, src_y * S, matrix);
+        } else {
+            glDisable(GL_SCISSOR_TEST);
+            p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_wide_fbo[i]);
+            p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, s_wide_fbo[i]);
+            p_glBlitFramebuffer(x0, src_y * S, x1, (src_y + h) * S,
+                                x0, dst_y * S, x1, (dst_y + h) * S, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, 0);
+            p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
+        }
+        wst_add(i, n0, dst_y, n0 + g_wide_off, dst_y + h);
+    }
+}
+
 /* Present source: read the wide FBO for the displayed buffer (base_x) into the
  * CPU present buffer as ARGB8888, byte-identical to sw_render_wide_display's
  * output so the shared CPU present path consumes it the same way. Output is
@@ -11848,6 +11932,7 @@ static const GpuRenderBackend GL_BACKEND = {
     .wide_dump_full = glb_wide_dump_full,
     .set_depth_triangle = glb_set_depth_triangle,
     .wide_feedback_rect = glb_wide_feedback_rect,
+    .wide_copy_margins = glb_wide_copy_margins,
     .display_mode_changed = depth24_upload_policy,
 };
 
@@ -12516,6 +12601,16 @@ static void rtb_wide_feedback_rect(int src_base, int src_x, int src_y, int dst_x
     }
     glb_wide_feedback_rect(src_base, src_x, src_y, dst_x, dst_y, w, h, r, g, b, raw, semi);
 }
+static void rtb_wide_copy_margins(int base_x, int src_y, int dst_y, int h, const int32_t *matrix) {
+    if (rth_record_mode()) {
+        const int32_t *m = matrix;
+        if (m) RTH_REC(RTH_WIDE_MARGINS, 0, base_x, src_y, dst_y, h, 1,
+                       m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]);
+        else RTH_REC(RTH_WIDE_MARGINS, 0, base_x, src_y, dst_y, h, 0);
+        return;
+    }
+    glb_wide_copy_margins(base_x, src_y, dst_y, h, matrix);
+}
 static int rtb_render_wide_display(uint32_t *out, int pitch, int base_x, int disp_y, int disp_h) {
     GL_RT_SYNC("render_wide_display");
     return glb_render_wide_display(out, pitch, base_x, disp_y, disp_h);
@@ -12567,6 +12662,7 @@ static const GpuRenderBackend GL_RT_BACKEND = {
     .hd_texture_note = rtb_hd_texture_note,
     .vram_upload_open = rtb_vram_upload_open,
     .wide_feedback_rect = rtb_wide_feedback_rect,
+    .wide_copy_margins = rtb_wide_copy_margins,
     .display_mode_changed = rtb_display_mode_changed,
 };
 
@@ -12644,6 +12740,9 @@ static void gl_rth_exec(void *user, const RtCmd *c, const void *payload) {
     case RTH_WIDE_DISABLE: glb_wide_disable_target(); break;
     case RTH_WIDE_CLEAR: glb_wide_clear(v[0], v[1], v[2], (uint16_t)v[3]); break;
     case RTH_WIDE_CLEAR_MARGINS: glb_wide_clear_margins(v[0], v[1], v[2], (uint16_t)v[3], v[4]); break;
+    case RTH_WIDE_MARGINS:
+        glb_wide_copy_margins(v[0], v[1], v[2], v[3], v[4] ? v + 5 : NULL);
+        break;
     case RTH_WIDE_FEEDBACK:
         glb_wide_feedback_rect(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9],
                                v[10], v[11]);

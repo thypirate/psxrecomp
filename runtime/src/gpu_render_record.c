@@ -202,6 +202,10 @@ static void r_wide_feedback_rect(int sb, int sx, int sy, int dx, int dy, int w, 
     g_real->wide_feedback_rect(sb, sx, sy, dx, dy, w, h, r, g, b, raw, semi);
 }
 
+static void r_wide_copy_margins(int base_x, int src_y, int dst_y, int h, const int32_t *matrix) {
+    op(GRR_UNSUPPORTED); g_real->wide_copy_margins(base_x, src_y, dst_y, h, matrix);
+}
+
 int gr_record_active(void) { return g_file != NULL; }
 
 uint64_t gr_record_count(int code) {
@@ -263,6 +267,7 @@ int gr_record_start(const char *path) {
     WRAP(wide_clear, r_wide_clear);
     WRAP(wide_clear_margins, r_wide_clear_margins);
     WRAP(wide_feedback_rect, r_wide_feedback_rect);
+    WRAP(wide_copy_margins, r_wide_copy_margins);
 #undef WRAP
     gr_backend_table_replace(&g_recording);
     gr_record_set_stop_hook(gr_record_stop);

@@ -152,6 +152,7 @@ extern "C" void gpu_ws_tag_screen_mask_quad(uint32_t) {}
 extern "C" void gpu_ws_tag_reveal_edge_quad(uint32_t, int) {}
 extern "C" void gpu_ws_tag_radial_screen_mask_quad(uint32_t, float) {}
 extern "C" void gpu_ws_tag_feedback_rect(uint32_t) {}
+extern "C" int gpu_ws_copy_margins(int, int, int, int, const int32_t *) { return 0; }
 /* mod_runtime.cpp's lobby netplay commit reads the negotiated match caps.
  * This test drives netplay through mod_runtime_clear_for_netplay, so no
  * lobby match is ever negotiated. */

@@ -59,6 +59,7 @@ static const GpuRenderBackend SW_BACKEND = {
     .render_wide_display           = sw_render_wide_display,
     .wide_dump_full                = sw_wide_dump_full,
     .wide_feedback_rect            = sw_wide_feedback_rect,
+    .wide_copy_margins             = sw_wide_copy_margins,
 };
 
 /* Supplied by gpu_gl_renderer.c; returns NULL until the GL backend is ready. */
@@ -396,6 +397,14 @@ void gr_wide_feedback_rect(int src_base, int src_x, int src_y, int dst_x, int ds
     if (g_b->wide_feedback_rect)
         g_b->wide_feedback_rect(src_base, src_x, src_y, dst_x, dst_y, w, h, r, g, b,
                                 raw, semi);
+}
+int gr_wide_copy_margins(int base_x, int src_y, int dst_y, int h, const int32_t *matrix) {
+    if (!g_b->wide_copy_margins || h <= 0 || src_y < 0 || dst_y < 0 ||
+        src_y + h > 512 || dst_y + h > 512) return 0;
+    const int d = src_y > dst_y ? src_y - dst_y : dst_y - src_y;
+    if (d < h && !(d == 0 && matrix)) return 0;
+    g_b->wide_copy_margins(base_x, src_y, dst_y, h, matrix);
+    return 1;
 }
 int gr_render_wide_display(uint32_t *out, int pitch, int base_x,
                            int disp_y, int disp_h) {

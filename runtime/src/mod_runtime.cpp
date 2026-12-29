@@ -4206,6 +4206,10 @@ extern "C" void psx_mod_tag_world_primitive(uint32_t primitive, int is_world) {
 extern "C" void psx_mod_tag_feedback_rect(uint32_t primitive) {
     gpu_ws_tag_feedback_rect(primitive);
 }
+extern "C" int psx_mod_copy_widescreen_margins(int x, int src_y, int dst_y, int h,
+                                               const int32_t *matrix) {
+    return gpu_ws_copy_margins(x, src_y, dst_y, h, matrix);
+}
 
 extern "C" void psx_mod_set_adaptive_backdrop_preload(int enabled) {
     gpu_ws_set_adaptive_backdrop_preload(enabled);

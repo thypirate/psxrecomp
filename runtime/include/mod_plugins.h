@@ -502,6 +502,16 @@ void psx_mod_tag_world_primitive(uint32_t primitive, int is_world);
  * motion trail: native-wide continues it into the bands. Tag it each frame
  * after the title built it; inert at native 4:3. */
 void psx_mod_tag_feedback_rect(uint32_t primitive);
+/* For a title that itself copies or recolours a finished framebuffer (a still
+ * behind a menu, read back or copied with GP0(80h)): repeats that in the side
+ * margins, which are in no VRAM the title can reach. x: the framebuffer's left
+ * VRAM column; rows [src_y, src_y+h) go to dst_y. matrix: NULL copies; nine Q12
+ * factors (rows r, g, b) recolour the 5-bit colour, rounded down, and then the
+ * rows may stay in place. Other overlapping rows are refused. Call it when the
+ * title's own drawing is done. Returns 0, with nothing changed, at 4:3 or when
+ * the renderer cannot do it (Vulkan). */
+int psx_mod_copy_widescreen_margins(int x, int src_y, int dst_y, int h,
+                                    const int32_t *matrix);
 /* Enable aspect-derived column selection for a title that opted into the
  * auto_backdrop detector. No effect on titles that did not opt in. */
 void psx_mod_set_adaptive_backdrop_preload(int enabled);

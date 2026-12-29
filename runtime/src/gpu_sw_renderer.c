@@ -1962,6 +1962,32 @@ void sw_wide_feedback_rect(int src_base, int src_x, int src_y, int dst_x, int ds
     g_semi_trans_mode = saved_mode;
 }
 
+/* gr_wide_copy_margins: one 15-bit pixel, bit 15 kept. */
+static uint16_t margin_pixel(uint16_t p, const int32_t *m) {
+    if (!m) return p;
+    const int32_t r = p & 31, g = (p >> 5) & 31, b = (p >> 10) & 31;
+    int32_t o[3];
+    for (int i = 0; i < 3; i++) {
+        o[i] = (m[i * 3] * r + m[i * 3 + 1] * g + m[i * 3 + 2] * b) >> 12;
+        if (o[i] < 0) o[i] = 0;
+        if (o[i] > 31) o[i] = 31;
+    }
+    return (uint16_t)((p & 0x8000) | o[0] | (o[1] << 5) | (o[2] << 10));
+}
+void sw_wide_copy_margins(int base_x, int src_y, int dst_y, int h, const int32_t *matrix) {
+    uint16_t *surf = wide_surf_existing(base_x);
+    const int s = g_scale, W = g_wide_w * s, margin = g_wide_off * s;
+    if (!surf || margin <= 0 || margin * 2 >= W) return;
+    for (int row = 0; row < h * s; row++) {
+        const uint16_t *src = surf + (size_t)(src_y * s + row) * W;
+        uint16_t *dst = surf + (size_t)(dst_y * s + row) * W;
+        for (int col = 0; col < margin; col++) {
+            dst[col] = margin_pixel(src[col], matrix);
+            dst[W - 1 - col] = margin_pixel(src[W - 1 - col], matrix);
+        }
+    }
+}
+
 /* Present source: convert the wide surface for the displayed buffer (base_x) to
  * ARGB. Output is (g_wide_w*scale) wide × (disp_h*scale) tall. Returns 0 if no
  * surface exists for base_x (caller falls back to the canonical present). */

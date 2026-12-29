@@ -617,6 +617,8 @@ void gpu_ws_tag_repeat_rect(uint32_t prim, int32_t period);
  * continues it into the bands from the source buffer's wide surface.
  * Packet-guarded for the current frame; canonical VRAM is untouched. */
 void gpu_ws_tag_feedback_rect(uint32_t prim);
+/* psx_mod_copy_widescreen_margins: gr_wide_copy_margins while native-wide is active. */
+int gpu_ws_copy_margins(int x, int src_y, int dst_y, int h, const int32_t *matrix);
 /* Title-identified flat screen mask: extend vertical sides or horizontal
  * letterbox panels to adaptive edges, preserving the interior opening.
  * Packet guarded, cleared on reset/load, inert outside native-wide gameplay. */

@@ -475,6 +475,10 @@ void gr_wide_feedback_rect(int src_base, int src_x, int src_y, int dst_x, int ds
     (void)src_base; (void)src_x; (void)src_y; (void)dst_x; (void)dst_y;
     (void)w; (void)h; (void)r; (void)g; (void)b; (void)raw; (void)semi;
 }
+int gr_wide_copy_margins(int base_x, int src_y, int dst_y, int h, const int32_t *matrix) {
+    (void)base_x; (void)src_y; (void)dst_y; (void)h; (void)matrix;
+    return 0;
+}
 int gr_wide_dump_full(uint32_t *out, int cap_pixels, int *ow, int *oh, int base_x) {
     (void)out; (void)cap_pixels; (void)ow; (void)oh; (void)base_x;
     return 0;
