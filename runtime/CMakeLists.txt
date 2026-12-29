@@ -3542,11 +3542,18 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         set_tests_properties(codegen_host_cmake_options_file_test PROPERTIES
                  SKIP_RETURN_CODE 77
                  ENVIRONMENT "RECOMP_UI_ROOT=${RECOMP_UI_ROOT}")
-        # --prepare runs the title's prepare_discs hook before generate.
+        # --prepare runs the disc setup script before generate and never asks.
         add_test(NAME codegen_host_prepare_discs_test
                  COMMAND ${Python3_EXECUTABLE} -B
                          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_codegen_host_prepare_discs.py)
         set_tests_properties(codegen_host_prepare_discs_test PROPERTIES
+                 SKIP_RETURN_CODE 77
+                 ENVIRONMENT "RECOMP_UI_ROOT=${RECOMP_UI_ROOT}")
+        # Optional first-run disc rows and the scripted pre-Generate disc set.
+        add_test(NAME codegen_host_disc_roster_test
+                 COMMAND ${Python3_EXECUTABLE} -B
+                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_codegen_host_disc_roster.py)
+        set_tests_properties(codegen_host_disc_roster_test PROPERTIES
                  SKIP_RETURN_CODE 77
                  ENVIRONMENT "RECOMP_UI_ROOT=${RECOMP_UI_ROOT}")
         add_test(NAME compile_overlays_publish_marker_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compile_overlays_publish_marker.py)
