@@ -1,4 +1,5 @@
-/* A read or seek that moves the head pays its travel time (Beetle CalcSeekTime distance terms). */
+/* A read or seek that moves the head pays its travel time, and a short move from a
+ * paused drive the restart time too (Beetle CalcSeekTime). */
 #define main fifo_baseline_main
 #include "test_cdrom_sector_fifo.c"
 #undef main
@@ -16,6 +17,12 @@ static int beetle_travel(int dist) {
     return (int)t;
 }
 
+/* Beetle: a move below 2,250 sectors from DS_PAUSED, 1,237,952 cycles at 2x, twice that at 1x. */
+static int beetle_paused_travel(int dist, uint8_t mode) {
+    if (dist >= 2250) return beetle_travel(dist);
+    return beetle_travel(dist) + ((mode & 0x80) ? 1237952 : 1237952 * 2);
+}
+
 static void setloc_lba(int lba) {
     int m, s, f;
     lba_to_msf(lba, 150, &m, &s, &f);
@@ -27,10 +34,16 @@ static void setloc_lba(int lba) {
     response_clear(); ack();
 }
 
+static void finish_command(void) {
+    psx_cycle_count = pending.due_cyc; process_pending(0); response_clear(); ack();
+}
+
 static void paused_at_100(uint8_t mode) {
     setup();
-    stop_read_stream();
     mode_reg = mode;
+    exec_command(0x09);
+    response_clear(); ack();
+    finish_command();
     SEEK_CHECK(msf_to_lba(read_min, read_sec, read_sect) == 100);
 }
 
@@ -46,11 +59,11 @@ int main(void) {
         int dist = targets[t] - 100;
         if (dist < 0) dist = -dist;
 
-        /* A Setloc'd read: one start period plus the travel from the paused cursor. */
+        /* A Setloc'd read: one start period plus the travel and restart from Pause. */
         paused_at_100(modes[m]);
         setloc_lba(targets[t]);
         exec_command(reads[r]);
-        SEEK_CHECK(reading && read_delay == start + beetle_travel(dist));
+        SEEK_CHECK(reading && read_delay == start + beetle_paused_travel(dist, modes[m]));
         SEEK_CHECK(msf_to_lba(read_min, read_sec, read_sect) == targets[t]);
         response_clear(); ack();
 
@@ -59,13 +72,15 @@ int main(void) {
             paused_at_100(modes[m]);
             setloc_lba(targets[t]);
             const int old = setloc_seek_far ? CDROM_SINGLE_SPEED_SECTOR_CYCLES * 4 : 0x800;
-            const int want = beetle_travel(dist) > old ? beetle_travel(dist) : old;
+            const int travel = beetle_paused_travel(dist, modes[m]);
+            const int want = travel > old ? travel : old;
             exec_command(seek);
             SEEK_CHECK(pending.pending && pending.cmd == seek &&
                        pending.due_cyc - psx_cycle_count == (uint64_t)want);
             response_clear(); ack();
-            /* The head is now at the target: a read there travels the minimum only. */
-            psx_cycle_count = pending.due_cyc; process_pending(0); response_clear(); ack();
+            /* The head is now at the target in standby: a read there travels the
+             * minimum only and pays no restart. */
+            finish_command();
             setloc_lba(targets[t]);
             exec_command(reads[r]);
             SEEK_CHECK(read_delay == start + 20000);
@@ -73,7 +88,82 @@ int main(void) {
         }
     }
 
-    /* A read without a Setloc resumes where it paused: no travel. */
+    /* A read over a running read never paused: travel only. */
+    setup();
+    reading = 0;
+    exec_command(0x06);
+    response_clear(); ack();
+    setloc_lba(200);
+    exec_command(0x1B);
+    SEEK_CHECK(read_delay == CDROM_SINGLE_SPEED_SECTOR_CYCLES + 20000);
+    response_clear(); ack();
+
+    /* Init leaves the drive paused; so does Pause after a completed seek. */
+    setup();
+    exec_command(0x0A);
+    response_clear(); ack();
+    finish_command();
+    mode_reg = 0x80;
+    setloc_lba(200);
+    exec_command(0x1B);
+    SEEK_CHECK(read_delay == CDROM_SINGLE_SPEED_SECTOR_CYCLES + 20000 + 1237952);
+    response_clear(); ack();
+
+    paused_at_100(0x80);
+    setloc_lba(200);
+    exec_command(0x15);
+    response_clear(); ack();
+    finish_command();
+    SEEK_CHECK(!drive_paused);
+    exec_command(0x09);
+    response_clear(); ack();
+    finish_command();
+    setloc_lba(300);
+    exec_command(0x06);
+    SEEK_CHECK(read_delay == CDROM_SINGLE_SPEED_SECTOR_CYCLES + 20000 + 1237952);
+    response_clear(); ack();
+
+    /* A stopped drive is not a paused one, with or without a Pause after it. */
+    paused_at_100(0x80);
+    exec_command(0x08);
+    response_clear(); ack();
+    finish_command();
+    SEEK_CHECK(!drive_paused);
+    exec_command(0x09);
+    SEEK_CHECK(!drive_paused);
+
+    /* A savestate keeps the paused drive; a state from before the block takes it
+     * from the idle drive, and a bad value is refused. */
+    {
+        const uint32_t size = cdrom_snapshot_bytes();
+        uint8_t *wire = (uint8_t *)malloc(size);
+        SEEK_CHECK(wire != NULL);
+        if (!wire) return 1;
+        for (int seeked = 0; seeked <= 1; ++seeked) {
+            paused_at_100(0x80);
+            if (seeked) {
+                setloc_lba(200);
+                exec_command(0x15);
+                response_clear(); ack();
+                finish_command();
+            }
+            cdrom_snapshot_write(wire);
+            drive_paused = (uint8_t)seeked;
+            SEEK_CHECK(cdrom_snapshot_read(wire, size) && drive_paused == !seeked);
+        }
+        for (int busy = 0; busy <= 1; ++busy) {
+            if (busy) setup(); else paused_at_100(0x80);
+            cdrom_snapshot_write(wire);
+            drive_paused = (uint8_t)busy;
+            SEEK_CHECK(cdrom_snapshot_read(wire, size - CDROM_SNAP_CDF8_BYTES) &&
+                       drive_paused == !busy);
+        }
+        wire[size - 1] = 2;
+        SEEK_CHECK(!cdrom_snapshot_validate(wire, size));
+        free(wire);
+    }
+
+    /* A read without a Setloc resumes where it paused: no travel, no restart. */
     paused_at_100(0x80);
     exec_command(0x06);
     SEEK_CHECK(read_delay == CDROM_SINGLE_SPEED_SECTOR_CYCLES);
@@ -85,9 +175,15 @@ int main(void) {
     setloc_lba(61841);
     exec_command(0x06);
     SEEK_CHECK(read_delay == CDROM_SINGLE_SPEED_SECTOR_CYCLES / 4 + beetle_travel(61741) / 4);
+    response_clear(); ack();
+    paused_at_100(0x80);
+    g_disc_speed_divisor = 4;
+    setloc_lba(101);
+    exec_command(0x06);
+    SEEK_CHECK(read_delay == CDROM_SINGLE_SPEED_SECTOR_CYCLES / 4 + beetle_paused_travel(1, 0x80) / 4);
     g_disc_speed_divisor = 1;
 
     if (seek_failures) return 1;
-    puts("PASS: Setloc'd reads and seeks pay the head's travel time");
+    puts("PASS: Setloc'd reads and seeks pay the head's travel and restart time");
     return 0;
 }
