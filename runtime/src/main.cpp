@@ -4457,22 +4457,14 @@ extern "C" void psx_display_timing_json(char *out, int cap) {
  * which on a slow host is barely above real time (SF3's mission briefing:
  * 70-80 guest frames/s while the game unpacks a level). Presenting every Nth
  * guest frame then showed the loading bar a few times a second. Instead
- * present once per display period of wall time (PSX_TURBO_LOAD_PRESENT_MS,
- * default the guest frame period): a fast host still skips most frames, a
- * slow one shows nearly all of them, and either way the screen moves at the
+ * present once per guest frame period of wall time: a fast host still skips
+ * most frames, a slow one shows nearly all of them, and either way the screen moves at the
  * normal rate. Only wall-clock presentation changes; the guest frames are the
  * same. */
 static int turbo_load_present_due(void) {
-    static double s_interval_ms = -1.0;
-    if (s_interval_ms < 0.0) {
-        const char *e = std::getenv("PSX_TURBO_LOAD_PRESENT_MS");
-        double v = 0.0;
-        s_interval_ms = (e && e[0] && std::sscanf(e, "%lf", &v) == 1 && v >= 0.0) ? v : 0.0;
-    }
-    const double ms = s_interval_ms > 0.0 ? s_interval_ms : g_frame_period_ms;
     const uint64_t now = SDL_GetPerformanceCounter();
     const uint64_t interval =
-        (uint64_t)((double)SDL_GetPerformanceFrequency() * ms / 1000.0);
+        (uint64_t)((double)SDL_GetPerformanceFrequency() * g_frame_period_ms / 1000.0);
     if (s_turbo_last_present != 0 && now - s_turbo_last_present < interval)
         return 0;
     /* Keep the cadence on the interval grid; a long stall restarts it. */
@@ -4887,8 +4879,8 @@ static const int sdl_audio_fade_samples = 44100 * 40 / 1000;  /* 40 ms */
  * sounds and the start of its music, which on the original play while the
  * disc loads). Now a load speeds up only while the game is silent:
  *  - turbo_load_sound_gate holds a requested speed-up at normal speed until
- *    the game's output has been silent for PSX_TURBO_LOAD_QUIET_MS
- *    (default 500) and nothing audible is queued;
+ *    the game's output has been silent for g_turbo_load_quiet_ms and nothing
+ *    audible is queued;
  *  - the turbo sink (sdl_audio_pump) never drops audible output: it leaves
  *    it queued, the gate ends the speed-up on the next frame, and the normal
  *    pump plays it.
@@ -4907,7 +4899,7 @@ extern "C" {
 uint64_t g_turbo_load_sound_holds = 0;
 uint64_t g_turbo_load_sound_kept = 0;
 int g_turbo_load_force = 0;
-int g_turbo_load_quiet_ms = -1;
+int g_turbo_load_quiet_ms = 500;
 }
 
 static void turbo_load_note_audible(void) {
@@ -4916,12 +4908,6 @@ static void turbo_load_note_audible(void) {
 }
 
 static int turbo_load_sound_gate(void) {
-    if (g_turbo_load_quiet_ms < 0) {
-        const char *e = std::getenv("PSX_TURBO_LOAD_QUIET_MS");
-        int v = 0;
-        g_turbo_load_quiet_ms =
-            (e && e[0] && std::sscanf(e, "%d", &v) == 1 && v >= 0 && v <= 10000) ? v : 500;
-    }
     /* Output rendered but not yet drained counts too: a sound that starts
      * this frame keeps the frame at normal speed. */
     spu_catch_up();
@@ -23619,13 +23605,9 @@ session_reboot:
     gl_renderer_set_fmv_chroma_smoothing(g_video_fmv_chroma);
     /* 15-bit movie pictures (uploaded into a framebuffer, presented from the
      * hr surface) take the same fmv_filter as the 24-bit present, and the same
-     * AA gate. PSX_FMV_UPLOAD_FILTER=0..4 overrides it for A/B runs. */
+     * AA gate. */
     gl_renderer_set_fmv_filter(g_video_fmv_filter);
-    {
-        int fmv_upload = g_video_aa ? g_video_fmv_filter : PSXRecompV4::VIDEO_FMV_FILTER_NEAREST;
-        if (const char* e = std::getenv("PSX_FMV_UPLOAD_FILTER")) fmv_upload = std::atoi(e);
-        gl_renderer_set_fmv_upload_filter(fmv_upload);
-    }
+    gl_renderer_set_fmv_upload_filter(g_video_aa ? g_video_fmv_filter : PSXRecompV4::VIDEO_FMV_FILTER_NEAREST);
     if (const char* e = std::getenv("PSX_TEXTURE_LOD")) g_video_texture_lod = std::atoi(e);
     if (const char* e = std::getenv("PSX_ANISO")) g_video_aniso = std::atoi(e);
     gl_renderer_set_texture_lod(g_video_texture_lod, g_video_aniso);

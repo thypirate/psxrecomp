@@ -9362,8 +9362,7 @@ static void handle_gl_ws_ablate(int id, const char *json)
 }
 
 /* gl_fast_paths: how often the renderer's GPU shortcuts ran (gpu_gl_renderer.c):
- * native-wide mirrors replayed into the reveal margins only (PSX_GL_WIDE_MARGINS=0
- * turns it off). */
+ * native-wide mirrors replayed into the reveal margins only. */
 static void handle_gl_fast_paths(int id, const char *json)
 {
     (void)json;
@@ -16549,7 +16548,7 @@ static void handle_latency(int id, const char *json)
     }
 }
 
-/* "frame_queue": the OpenGL frame queue limit (PSX_GL_FRAME_QUEUE) and its fence waits. */
+/* "frame_queue": the OpenGL frame queue limit and its fence waits. */
 void gl_renderer_frame_queue_json(char *out, int cap);
 static void handle_frame_queue(int id, const char *json)
 {

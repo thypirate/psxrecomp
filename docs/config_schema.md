@@ -1035,8 +1035,8 @@ Pass `"mode":0..4` to override both OpenGL movie paths or `"mode":-1` to
 restore the configured filters. Pass `"measure":1` to reset and start GPU
 timestamp collection. Subsequent reads report separate count and total
 nanoseconds for 24-bit presents and 15-bit upload-filter batches. The
-`PSX_FMV_UPLOAD_FILTER` and `fmv_upload_filter` controls still select the
-15-bit path independently when the global debug override is absent.
+`fmv_upload_filter` debug command still selects the 15-bit path independently
+when the global debug override is absent.
 
 ### FMV chroma smoothing (`fmv_chroma_smoothing`)
 

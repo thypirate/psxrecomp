@@ -2557,7 +2557,7 @@ static void hr_end(void) {
 /* PGXP depth state for one draw (G1.14). 0: no depth (the default GL state
  * everywhere else), 1: opaque 3D polygon, 2: depth clear draw (always pass,
  * write the far clear depth, no colour or stencil), 3: title-selected opaque 3D
- * polygon (depth written before colour; see pgxp_depth_sel_bias).
+ * polygon (depth written before colour; see PGXP_DEPTH_SEL_BIAS).
  *
  * Mode 1 is two passes so that near-coplanar surfaces keep the PS1's
  * painter order (R4's lane markings and decals are separate polygons drawn
@@ -2591,23 +2591,13 @@ static float pgxp_depth_tol(void) {
  * without writing: each fragment shows only where it is within the bias of
  * the nearest marked surface at that pixel (this batch's or an earlier one's),
  * and among those painter order still decides. The bias is absolute, in SZ
- * units (PSX_PGXP_DEPTH_SEL_BIAS, default 2), so that abutting parts of a
- * model (face, hair, collar) whose interpolated depths differ by a unit or two
- * keep the PS1's order, while a part clearly in front or behind (a gun a few
- * SZ units off the thigh) is sorted. The default is not tuned yet.
+ * units (PGXP_DEPTH_SEL_BIAS), so that abutting parts of a model (face, hair,
+ * collar) whose interpolated depths differ by a unit or two keep the PS1's order, while a part clearly in front or behind (a gun a few
+ * SZ units off the thigh) is sorted. The value is not tuned yet.
  * Mode 4 is mode 3 for a marked semi-transparent triangle (selective depth 2):
  * hidden behind a nearer marked surface, it writes no depth of its own, so
  * what is drawn after it shows through it as on the PS1. */
-static float s_pgxp_depth_sel_bias = -1.0f;
-static float pgxp_depth_sel_bias(void) {
-    if (s_pgxp_depth_sel_bias < 0.0f) {
-        const char *e = getenv("PSX_PGXP_DEPTH_SEL_BIAS");
-        s_pgxp_depth_sel_bias = e && *e ? (float)atof(e) : 2.0f;
-        if (s_pgxp_depth_sel_bias < 0.0f) s_pgxp_depth_sel_bias = 0.0f;
-        if (s_pgxp_depth_sel_bias > 256.0f) s_pgxp_depth_sel_bias = 256.0f;
-    }
-    return s_pgxp_depth_sel_bias;
-}
+#define PGXP_DEPTH_SEL_BIAS 2.0f
 static void depth_mesh_write(int n, GLint zbias, GLint semipass) {
     p_glUniform1f(zbias, 0.0f);
     GLboolean st = glIsEnabled(GL_STENCIL_TEST), bl = glIsEnabled(GL_BLEND);
@@ -2626,7 +2616,7 @@ static void depth_mesh_begin(int mode, int n, GLint zbias, GLint semipass) {
     glDepthFunc(GL_LEQUAL);
     if (mode == 3) depth_mesh_write(n, zbias, semipass);
     glDepthMask(GL_FALSE);
-    p_glUniform1f(zbias, mode >= 3 ? -pgxp_depth_sel_bias() : pgxp_depth_tol());
+    p_glUniform1f(zbias, mode >= 3 ? -PGXP_DEPTH_SEL_BIAS : pgxp_depth_tol());
 }
 static void depth_mesh_end(int mode, int n, GLint zbias, GLint semipass) {
     if (mode == 1) depth_mesh_write(n, zbias, semipass);
@@ -4480,12 +4470,7 @@ static void hiw_wide_set(HiCmd *c, int gate) {
      * overwritten unread. Replay such a mirror into the two margins only: at
      * 16:9 that is a quarter of the width, and the centre was most of the
      * mirror's fill (SF3 PGXP 1440p on an M1: the mirror pushed 16:9 under 60). */
-    static int margins_on = -1;   /* PSX_GL_WIDE_MARGINS=0: mirror the full width, as before */
-    if (margins_on < 0) {
-        const char *e = getenv("PSX_GL_WIDE_MARGINS");
-        margins_on = !(e && e[0] == '0');
-    }
-    c->wmargins = (uint8_t)(margins_on && !s_hiw && wide_center_is_canonical() &&
+    c->wmargins = (uint8_t)(!s_hiw && wide_center_is_canonical() &&
                             g_wide_off > 0 && g_wide_w > 2 * g_wide_off);
 }
 
@@ -10334,11 +10319,11 @@ static void gl_swap_self_heal(Uint64 t0) {
  * each queued frame is a frame of input delay. It shows most when a title
  * presents at every vblank (in-between frames): the queue fills and input
  * reaches the screen 2-3 frames late. After each swap a fence is placed and
- * the swap that many frames back is waited for, so at most N frames are in
- * flight. PSX_GL_FRAME_QUEUE=N (1..3, default 1); 0 = driver default. */
-#define SWAPQ_MAX 4
+ * the swap SWAPQ_FRAMES back is waited for, so at most that many frames are in
+ * flight. A driver without fences keeps its own queue (limit 0). */
+#define SWAPQ_FRAMES 1
 static int   s_swapq_limit = -1, s_swapq_n;
-static void *s_swapq[SWAPQ_MAX];
+static void *s_swapq[SWAPQ_FRAMES + 1];
 static _Atomic uint64_t s_swapq_waits, s_swapq_wait_us, s_swapq_timeouts;
 void gl_renderer_frame_queue_json(char *out, int cap) {
     snprintf(out, (size_t)cap, "\"limit\":%d,\"waits\":%llu,\"wait_us\":%llu,\"timeouts\":%llu",
@@ -10347,11 +10332,7 @@ void gl_renderer_frame_queue_json(char *out, int cap) {
 }
 static void gl_swap_queue_limit(void) {
     if (s_swapq_limit < 0) {
-        const char *e = getenv("PSX_GL_FRAME_QUEUE");
-        int v = e && *e ? atoi(e) : 1;
-        if (v < 0) v = 0;
-        if (v > SWAPQ_MAX - 1) v = SWAPQ_MAX - 1;
-        if (v && (!p_glFenceSync || !p_glClientWaitSync || !p_glDeleteSync)) v = 0;
+        const int v = p_glFenceSync && p_glClientWaitSync && p_glDeleteSync ? SWAPQ_FRAMES : 0;
         s_swapq_limit = v;
         fprintf(stdout, "psxrecomp: OpenGL frame queue: %s%d\n", v ? "at most " : "driver default (", v);
     }
