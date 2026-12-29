@@ -219,6 +219,43 @@ int main(void) {
     const int world = pgxp_get_precise_vertex(addr, packed, 160, 80, &x, &y, &z);
 #if defined(PSX_PGXP) && PSX_PGXP
     CHECK(world == PGXP_SRC_DATAFLOW && x == precise_x && z == 100);
+    /* Manual transport leaves the GTE and packet consumer alive while
+     * suppressing the ordinary generated instruction stream. */
+    pgxp_set_manual_transport(1);
+    CHECK(pgxp_peek_precise_vertex(addr, packed, 160, 80, &x, &y) == PGXP_SRC_NATIVE);
+    PGXPHookStats before{}, after{};
+    pgxp_get_hook_stats(&before);
+    CPUState cpu{};
+    pgxp_gte_push_sxy(precise_x, 80 << 16, 100, packed);
+    psx_pgxp_cop2(&cpu, (0x3au << 26) | (14u << 16), packed, addr);
+    psx_pgxp_load(&cpu, 0x8c020000, addr, packed);
+    psx_pgxp_alu(&cpu, 0x00401821, packed, packed, 0);
+    psx_pgxp_store(&cpu, 0xac030000, addr, packed);
+    psx_pgxp_muldiv(&cpu, 0x00430018, 0, 0, 0, 0);
+    pgxp_store_gte_reg(addr, 14);
+    pgxp_get_hook_stats(&after);
+    CHECK(after.load == before.load && after.store == before.store &&
+          after.alu == before.alu && after.cop2 == before.cop2 &&
+          after.muldiv == before.muldiv && after.plain_batches == before.plain_batches);
+    CHECK(pgxp_peek_precise_vertex(addr, packed, 160, 80, &x, &y) == PGXP_SRC_NATIVE);
+    CHECK(pgxp_store_flagged_gte_sxy(addr, 14, packed, packed));
+    PGXPNativeWord vertex{};
+    CHECK(pgxp_native_capture_words(&addr, &packed, &vertex, 1) && vertex.word.valid);
+    const uint32_t dest = addr + 16;
+    CHECK(pgxp_native_publish_words(&dest, &vertex, 1));
+    CHECK(pgxp_get_precise_vertex(dest, packed, 160, 80, &x, &y, &z) == PGXP_SRC_DATAFLOW);
+    CHECK(x == precise_x && y == (80 << 16) && z == 100);
+    pgxp_set_manual_transport(0);
+    CHECK(pgxp_peek_precise_vertex(dest, packed, 160, 80, &x, &y) == PGXP_SRC_NATIVE);
+    CHECK(!pgxp_native_publish_words(&dest, &vertex, 1));
+    pgxp_set_manual_transport(1);
+    psx_pgxp_session_reset();
+    pgxp_set_enabled(1);
+    pgxp_gte_push_sxy(precise_x, 80 << 16, 100, packed);
+    psx_pgxp_cop2(&cpu, (0x3au << 26) | (14u << 16), packed, dest);
+    CHECK(pgxp_get_precise_vertex(dest, packed, 160, 80, &x, &y, &z) == PGXP_SRC_DATAFLOW);
+    CHECK(x == precise_x && z == 100);
+
 #else
     CHECK(world == PGXP_SRC_NATIVE && x == (160 << 16) && z == 100);
 #endif

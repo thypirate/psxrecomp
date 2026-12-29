@@ -19,6 +19,7 @@ extern "C" void psx_pgxp_session_request_corrections(int geometry, int texture) 
 }
 
 extern "C" void psx_pgxp_session_reset(void) {
+    pgxp_set_manual_transport(0);
     pgxp_mod_request(0, 0, 0);
     s_corrections_set = 0;
 }
