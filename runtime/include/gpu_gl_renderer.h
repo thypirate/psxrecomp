@@ -218,10 +218,12 @@ void gl_renderer_set_side_fill(int mode);
  * shown in a wide view. Original keeps the whole 4:3 screen, so such a movie has
  * bars on all four sides. Fill enlarges the screen about the picture, keeping its
  * shape, until the picture touches the sides (or the top and bottom) of the
- * display-aspect area; only the black rows around it can leave the window. A
- * movie whose picture is not clearly wider than 4:3 is left alone, and so is a
- * 4:3 display. Takes effect at the next present; safe to call from any thread. */
-enum { GL_MOVIE_FIT_ORIGINAL = 0, GL_MOVIE_FIT_FILL = 1 };
+ * display-aspect area; only the black rows around it can leave the window.
+ * Cover is like fill, but the picture may lose up to 10% of its height to touch
+ * the sides; if more would be lost, it falls back to fill. A movie whose picture
+ * is not clearly wider than 4:3 is left alone, and so is a 4:3 display. Takes
+ * effect at the next present; safe to call from any thread. */
+enum { GL_MOVIE_FIT_ORIGINAL = 0, GL_MOVIE_FIT_FILL = 1, GL_MOVIE_FIT_COVER = 2 };
 void gl_renderer_set_movie_fit(int mode);
 /* Picture rows [top, bottom) of the next depth24 present's canvas_h-row image
  * (gpu_depth24_picture_rows); canvas_h 0 = unknown. */
