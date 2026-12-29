@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""--prepare runs the title's prepare_discs hook, before generate.
+"""--prepare checks and records a title's other discs, before generate.
 
-A title with more discs than the one generate reads checks and records the
-others in PsxrecompCodegenHostConfig.prepare_discs. The wizard has its own way
-(prepare_with_progress), so without the hook a build without a window silently
-knew the first disc only. This builds the real host translation unit into a
-probe, runs it with --prepare in a stand-in project and checks:
+A title with more discs than the one generate reads names a disc setup script
+(PsxrecompCodegenHostConfig.disc_setup_script_relpath). The wizard runs it
+before generate; a build without a window has to do the same, without asking
+anything. This builds the real host translation unit into a probe, runs it with
+--prepare in a stand-in project and checks:
 
-  hook returns 1    it got the absolute --disc path and generate runs after it
-  hook returns 0    exit 1, the reason is the last line, generate does not run
-  hook returns -1   exit 3 with "wrong-input <id> <reason>", no generate
-  no hook           generate runs, as before
+  Disc 2 found       the script records both discs, then generate runs
+  Disc 2 missing     nobody is asked, a warning is printed, the script records
+                     Disc 1 only, then generate runs
+  Disc 2 is wrong    exit 3 with "wrong-input <id> <reason>", no generate
+  the script fails   exit 1, the reason is the last line, no generate
+  no script named    generate runs, as before
 
 The project's CLI is a stand-in that records its arguments and fails, so
 nothing is generated or built. Without recomp-ui, a C compiler or installed
@@ -34,23 +36,14 @@ SKIPPED = 77
 PROBE = r"""
 #include "psxrecomp_codegen_host.c"
 int recomp_launcher_relaunch_exe(char* o, size_t c) { (void)o; (void)c; return 0; }
-static int g_result;
-static int hook(const char* disc, char* err, size_t cap,
-                RecompLauncherCPrepareProgressFn on_progress, void* ctx) {
+static int probe_confirm(const char* prompt, const char* title) {
     FILE* f = fopen(getenv("PROBE_RECORD"), "ab");
-    if (f) {
-        const char* py = getenv("RETCOMM_PYTHON");
-        fprintf(f, "hook %s\n", disc);
-        fprintf(f, "python %d\n", py && path_is_file(py));
-        fclose(f);
-    }
-    on_progress(ctx, 0.5f, "hook progress");
-    snprintf(err, cap, "the second disc is wrong");
-    return g_result;
+    (void)prompt; (void)title;
+    if (f) { fputs("asked\n", f); fclose(f); }
+    return 0;
 }
 int main(int argc, char** argv) {
     static PsxrecompCodegenHostConfig cfg;
-    const char* want = getenv("PROBE_HOOK");
     snprintf(g_project_root, sizeof(g_project_root), "%s", getenv("PSXRECOMP_PROJECT_ROOT"));
 #if defined(_WIN32)
     activate_toolchain_path();
@@ -62,10 +55,13 @@ int main(int argc, char** argv) {
     cfg.exe_basename = "Probe";
     cfg.gen_marker_relpath = "generated/PROBE_dispatch.c";
     cfg.build_dir_name = "build-release";
-    if (want[0]) {
-        g_result = atoi(want);
-        cfg.prepare_discs = hook;
+    if (getenv("PROBE_CASE")[0]) {
+        cfg.disc_setup_script_relpath = "scripts/check_discs.py";
+        cfg.disc_setup_error_prefix = "disc_setup: ";
+        cfg.disc_setup_wrong_dump_marker = "not the expected Disc 2";
+        cfg.disc_setup_wrong_dump_error = "Wrong Disc 2: %s. Details: %s";
     }
+    host_confirm_disc1_only = probe_confirm;
     psxrecomp_codegen_host_forward_if_built(&cfg, argc, argv);
     return 99; /* --prepare never returns */
 }
@@ -76,6 +72,24 @@ import os, sys
 with open(os.environ["PROBE_RECORD"], "a", encoding="utf-8") as f:
     f.write("cli " + " ".join(sys.argv[1:2]) + "\n")
 sys.exit(1)
+"""
+
+DISC_SCRIPT = r"""
+import os, sys
+from pathlib import Path
+case, args = os.environ["PROBE_CASE"], sys.argv[1:]
+disc1 = Path(args[args.index("--disc1") + 1])
+find = "--find-disc2" in args
+with open(os.environ["PROBE_RECORD"], "a", encoding="utf-8") as f:
+    f.write(("find " if find else "record ") + "|".join(a for a in args if not a.startswith("--")) + "\n")
+if find:
+    if case != "missing":
+        print("DISC2=" + str(disc1.with_name("Game (Disc 2).cue")))
+elif case == "wrong":
+    sys.exit("disc_setup: Game (Disc 2).cue is not the expected Disc 2")
+elif case == "fails":
+    print("disc_setup: game.toml is read-only", file=sys.stderr)
+    sys.exit(2)
 """
 
 
@@ -116,16 +130,21 @@ def main() -> int:
             print("FAIL: could not build probe\n" + build.stderr[-2000:])
             return 1
 
-        for hook, code in (("1", 1), ("0", 1), ("-1", 3), ("", 1)):
-            label = f"hook returns {hook}" if hook else "no hook"
-            proj = tmp / ("kit (1) " + (hook or "none"))
+        for case, code in (("found", 1), ("missing", 1), ("wrong", 3), ("fails", 1), ("", 1)):
+            label = f"Disc 2 {case}" if case in ("found", "missing", "wrong") else case or "no script"
+            proj = tmp / ("kit (1) " + (case or "none"))
             (proj / "psxrecomp").mkdir(parents=True)
             (proj / "psxrecomp" / "psxrecomp_cli.py").write_text(STUB_CLI, encoding="utf-8")
+            (proj / "scripts").mkdir()
+            (proj / "scripts" / "check_discs.py").write_text(DISC_SCRIPT, encoding="utf-8")
             (proj / "game.toml").write_text('[game]\nid = "TEST-00001"\n', encoding="utf-8")
             disc = proj / "Game (Disc 1).cue"
+            disc2 = proj / "Game (Disc 2).cue"
             disc.write_text("", encoding="utf-8")
+            if case != "missing":
+                disc2.write_text("", encoding="utf-8")
             record = proj / "record.txt"
-            env = dict(os.environ, PROBE_HOOK=hook, PROBE_RECORD=str(record),
+            env = dict(os.environ, PROBE_CASE=case, PROBE_RECORD=str(record),
                        PSXRECOMP_PROJECT_ROOT=str(proj))
             env.pop("RETCOMM_PYTHON", None)
             # The host refuses a project below the temp folder: give the probe its own.
@@ -141,29 +160,32 @@ def main() -> int:
             rec = record.read_text(encoding="utf-8").splitlines() if record.is_file() else []
             detail = f"exit {run.returncode}\n  {out}\n  {rec}\n  {run.stderr[-800:]}"
             check(run.returncode == code, f"{label}: exit {code}", detail)
-            generated = [i for i, l in enumerate(rec) if l == "cli generate"]
-            if hook:
-                hooked = [l[5:] for l in rec if l.startswith("hook ")]
-                check(len(hooked) == 1 and os.path.isabs(hooked[0]) and os.path.samefile(hooked[0], disc),
-                      f"{label}: called once with the absolute disc path", detail)
-                check(any("hook progress" in l for l in out if l.startswith("progress ")),
-                      f"{label}: its progress is printed", detail)
-                if os.name == "nt":
-                    check("python 1" in rec, f"{label}: RETCOMM_PYTHON names the Python", detail)
-            if hook in ("1", ""):
-                check(bool(generated) and (not hook or rec[0].startswith("hook ")),
-                      f"{label}: generate runs" + (", after the hook" if hook else ""), detail)
-            else:
-                want = "the second disc is wrong"
-                if hook == "-1":
-                    want = "wrong-input pick " + want
-                check(bool(out) and out[-1] == want, f"{label}: the reason is the last line", detail)
-                check(not generated, f"{label}: generate does not run", detail)
+            check("asked" not in rec, f"{label}: nobody is asked", detail)
+            steps = [line.split(" ", 1)[0] for line in rec]
+            if not case:
+                check(steps == ["cli"], f"{label}: generate runs, nothing else", detail)
+                continue
+            runs_generate = case in ("found", "missing")
+            check(steps == ["find", "record"] + (["cli"] if runs_generate else []),
+                  f"{label}: find, record" + (", then generate" if runs_generate else ", no generate"), detail)
+            given = [Path(p) for p in rec[1].split(" ", 1)[1].split("|")] if len(rec) > 1 else []
+            want = [disc] if case == "missing" else [disc, disc2]
+            check(len(given) == len(want) and all(g.is_absolute() and os.path.samefile(g, w)
+                                                  for g, w in zip(given, want)),
+                  f"{label}: the script gets the absolute path of {len(want)} disc(s)", detail)
+            if case == "missing":
+                check(any("Disc 1 only (no Disc 2)" in line for line in out), f"{label}: the warning is printed", detail)
+            elif case == "wrong":
+                check(bool(out) and out[-1].startswith("wrong-input pick Wrong Disc 2: Game (Disc 2).cue. Details: "),
+                      f"{label}: the reason is the last line", detail)
+            elif case == "fails":
+                check(bool(out) and "game.toml is read-only" in out[-1] and not out[-1].startswith("wrong-input"),
+                      f"{label}: the reason is the last line", detail)
 
     if failures:
         print(f"{failures} check(s) failed")
         return 1
-    print("PASS: --prepare runs the title's prepare_discs hook before generate")
+    print("PASS: --prepare checks and records the other discs before generate")
     return 0
 
 

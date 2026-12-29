@@ -40,6 +40,8 @@ static int host_paths_same_file(const char* a, const char* b);
 static int restore_dir_aside(const char* aside, const char* path);
 static int pack_root_has_cmake_direct(const char* root);
 static void prune_old_toolchain_tags(const char* keep_pack);
+static int run_cmdline_wait_ex(const char* cmdline, int* out_code,
+                               const char* root, const char* log_path);
 #if defined(_WIN32)
 static int junction_dir(const char* link_path, const char* target_path);
 static int run_cmdline_wait(const char* cmdline, DWORD* out_code);
@@ -82,9 +84,11 @@ static const char* g_tc_check_step = "";
 static int g_wizard_bios_explicit;
 /* --prepare (host_prepare_cli_or_return): rebuild in this process instead of
  * through the Windows deferred helper, and start every child without a
- * console window. The wizard leaves both off. */
+ * console window, and never ask the player anything. The wizard leaves all
+ * three off. */
 static int g_rebuild_inline;
 static int g_hide_child_windows;
+static int g_never_ask;
 
 #if defined(_WIN32)
 /* system() with g_hide_child_windows: the same `cmd.exe /c <cmd>`, started
@@ -1725,6 +1729,17 @@ static char g_wizard_discs[PSX_HOST_MAX_DISCS][1024];
 static int  g_wizard_disc_count;
 static RecompLauncherCDisc g_disc_roster[PSX_HOST_MAX_DISCS];
 static int  g_num_discs;
+/* Scripted disc setup refuses an overlong picked path instead of retaining a
+ * truncated one. One bit per row; bit 0 is the boot disc. */
+static unsigned int g_disc_setup_path_errors;
+/* The last scripted disc setup refused the player's Disc 2 dump: --prepare
+ * reports that as wrong-input, every other failure as a plain error. */
+static int g_disc_setup_wrong_dump;
+
+static int host_has_disc_setup_script(void) {
+    return g_cfg && g_cfg->disc_setup_script_relpath &&
+           g_cfg->disc_setup_script_relpath[0];
+}
 
 static int host_path_is_absolute(const char* p) {
     if (!p || !p[0]) return 0;
@@ -1855,6 +1870,35 @@ static int host_persist_setup(void* ctx, const char* rom_path,
     return 0;
 }
 
+/* A scripted title records its whole roster through the script, after its
+ * checks. Keep every resolved pick for that step, but leave disc.cfg as the
+ * traditional one-line boot-disc cache. */
+static int host_persist_scripted_discs(void* ctx, const char* const* disc_paths,
+                                       int disc_count, const char* bios_path) {
+    int i;
+    g_disc_setup_path_errors = 0;
+    g_wizard_disc_count = 0;
+    for (i = 0; i < PSX_HOST_MAX_DISCS; ++i)
+        g_wizard_discs[i][0] = '\0';
+    if (disc_paths && disc_count > 0) {
+        if (disc_count > PSX_HOST_MAX_DISCS)
+            disc_count = PSX_HOST_MAX_DISCS;
+        for (i = 0; i < disc_count; ++i) {
+            const char* d = disc_paths[i] ? disc_paths[i] : "";
+            if (!d[0] || !path_is_file(d))
+                continue; /* an unlocated placeholder is not a picked file */
+            if (!absolutize_existing_file(g_wizard_discs[i],
+                                          sizeof(g_wizard_discs[i]), d)) {
+                g_disc_setup_path_errors |= 1u << i;
+                continue;
+            }
+            g_wizard_disc_count = i + 1;
+        }
+    }
+    return host_persist_setup(
+        ctx, g_wizard_discs[0][0] ? g_wizard_discs[0] : NULL, bios_path);
+}
+
 /* Multi-disc flush (RecompLauncherCGameInfo.persist_setup_discs).
  *
  * disc.cfg becomes one path per line, in disc order. Readers that take only
@@ -1873,6 +1917,10 @@ static int host_persist_setup_discs(void* ctx, const char* const* disc_paths,
     char path[1200];
     size_t o = 0;
     int i, any = 0;
+
+    if (host_has_disc_setup_script())
+        return host_persist_scripted_discs(ctx, disc_paths, disc_count,
+                                           bios_path);
 
     host_persist_setup(ctx, NULL, bios_path);
 
@@ -2824,39 +2872,108 @@ static int remove_dir_aside(const char* aside) {
 }
 
 #if defined(_WIN32)
-static int run_cmdline_wait(const char* cmdline, DWORD* out_code) {
+static int run_cmdline_wait_ex(const char* cmdline, int* out_code,
+                               const char* root, const char* log_path) {
+    SECURITY_ATTRIBUTES sa;
     STARTUPINFOA si;
     PROCESS_INFORMATION pi;
     char mutable_cmd[8192];
     DWORD code = 1;
     HANDLE hin, hout, herr;
+    HANDLE log_out = INVALID_HANDLE_VALUE;
+    HANDLE log_in = INVALID_HANDLE_VALUE;
+    BOOL ok;
+    memset(&sa, 0, sizeof(sa));
     memset(&si, 0, sizeof(si));
     memset(&pi, 0, sizeof(pi));
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
     si.cb = sizeof(si);
-    /* GUI launchers often have INVALID std handles. Passing those with
-     * STARTF_USESTDHANDLES makes console children (cmake/curl) fail even when
-     * the exe is fine — do not inherit broken handles. */
-    hin = GetStdHandle(STD_INPUT_HANDLE);
-    hout = GetStdHandle(STD_OUTPUT_HANDLE);
-    herr = GetStdHandle(STD_ERROR_HANDLE);
-    if (hin != INVALID_HANDLE_VALUE && hin != NULL &&
-        hout != INVALID_HANDLE_VALUE && hout != NULL &&
-        herr != INVALID_HANDLE_VALUE && herr != NULL) {
+    if (log_path) {
+        log_out = CreateFileA(log_path, GENERIC_WRITE, FILE_SHARE_READ, &sa,
+                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (log_out == INVALID_HANDLE_VALUE)
+            return 0;
+        log_in = CreateFileA("NUL", GENERIC_READ,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                             OPEN_EXISTING, 0, NULL);
+        if (log_in == INVALID_HANDLE_VALUE) {
+            CloseHandle(log_out);
+            return 0;
+        }
         si.dwFlags = STARTF_USESTDHANDLES;
-        si.hStdInput = hin;
-        si.hStdOutput = hout;
-        si.hStdError = herr;
+        si.hStdInput = log_in;
+        si.hStdOutput = log_out;
+        si.hStdError = log_out;
+    } else {
+        /* GUI launchers often have INVALID std handles. Passing those with
+         * STARTF_USESTDHANDLES makes console children fail even when the exe
+         * is fine — do not inherit broken handles. */
+        hin = GetStdHandle(STD_INPUT_HANDLE);
+        hout = GetStdHandle(STD_OUTPUT_HANDLE);
+        herr = GetStdHandle(STD_ERROR_HANDLE);
+        if (hin != INVALID_HANDLE_VALUE && hin != NULL &&
+            hout != INVALID_HANDLE_VALUE && hout != NULL &&
+            herr != INVALID_HANDLE_VALUE && herr != NULL) {
+            si.dwFlags = STARTF_USESTDHANDLES;
+            si.hStdInput = hin;
+            si.hStdOutput = hout;
+            si.hStdError = herr;
+        }
     }
-    snprintf(mutable_cmd, sizeof(mutable_cmd), "%s", cmdline);
-    if (!CreateProcessA(NULL, mutable_cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW,
-                        NULL, NULL, &si, &pi))
+    if ((size_t)snprintf(mutable_cmd, sizeof(mutable_cmd), "%s", cmdline) >=
+        sizeof(mutable_cmd)) {
+        if (log_out != INVALID_HANDLE_VALUE) CloseHandle(log_out);
+        if (log_in != INVALID_HANDLE_VALUE) CloseHandle(log_in);
+        return 0;
+    }
+    ok = CreateProcessA(NULL, mutable_cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW,
+                        NULL, root, &si, &pi);
+    if (log_out != INVALID_HANDLE_VALUE) CloseHandle(log_out);
+    if (log_in != INVALID_HANDLE_VALUE) CloseHandle(log_in);
+    if (!ok)
         return 0;
     WaitForSingleObject(pi.hProcess, INFINITE);
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     if (out_code)
-        *out_code = code;
+        *out_code = (int)code;
+    return 1;
+}
+
+static int run_cmdline_wait(const char* cmdline, DWORD* out_code) {
+    int code = 1;
+    if (!run_cmdline_wait_ex(cmdline, &code, NULL, NULL))
+        return 0;
+    if (out_code)
+        *out_code = (DWORD)code;
+    return 1;
+}
+#else
+static int run_cmdline_wait_ex(const char* cmdline, int* out_code,
+                               const char* root, const char* log_path) {
+    char cmd[8192];
+    int n, st;
+    if (!cmdline || !cmdline[0])
+        return 0;
+    if (root && log_path)
+        n = snprintf(cmd, sizeof(cmd), "cd \"%s\" && %s </dev/null >\"%s\" 2>&1",
+                     root, cmdline, log_path);
+    else if (root)
+        n = snprintf(cmd, sizeof(cmd), "cd \"%s\" && %s", root, cmdline);
+    else if (log_path)
+        n = snprintf(cmd, sizeof(cmd), "%s </dev/null >\"%s\" 2>&1", cmdline,
+                     log_path);
+    else
+        n = snprintf(cmd, sizeof(cmd), "%s", cmdline);
+    if (n < 0 || (size_t)n >= sizeof(cmd))
+        return 0;
+    st = system(cmd);
+    if (st == -1)
+        return 0;
+    if (out_code)
+        *out_code = WIFEXITED(st) ? WEXITSTATUS(st) : 1;
     return 1;
 }
 #endif
@@ -4559,6 +4676,204 @@ static int host_ensure_toolchain(RecompLauncherCPrepareProgressFn on_progress,
                                                on_progress, progress_ctx);
 }
 
+/* The Windows prompt is replaceable by host tests; other systems keep the
+ * script's Disc-1-only behavior without an interactive question. */
+static int host_confirm_disc1_only_default(const char* prompt,
+                                           const char* title) {
+#if defined(_WIN32)
+    return MessageBoxA(NULL, prompt, title,
+                       MB_YESNO | MB_ICONWARNING | MB_TOPMOST |
+                       MB_SETFOREGROUND) == IDYES;
+#else
+    (void)prompt;
+    (void)title;
+    return 1;
+#endif
+}
+static int (*host_confirm_disc1_only)(const char* prompt, const char* title) =
+    host_confirm_disc1_only_default;
+
+static int host_disc_setup_boot_image(const char* source_path, char* disc1,
+                                      size_t disc1_cap, char* err_msg,
+                                      size_t err_cap) {
+    int n;
+    if (g_disc_setup_path_errors & 1u) {
+        snprintf(err_msg, err_cap, "The selected Disc 1 path is too long.");
+        return 0;
+    }
+    if (g_wizard_discs[0][0] && path_is_file(g_wizard_discs[0])) {
+        n = snprintf(disc1, disc1_cap, "%s", g_wizard_discs[0]);
+        if (n >= 0 && (size_t)n < disc1_cap)
+            return 1;
+        snprintf(err_msg, err_cap, "The selected Disc 1 path is too long.");
+        return 0;
+    }
+    if (source_path && path_is_file(source_path) &&
+        absolutize_existing_file(disc1, disc1_cap, source_path))
+        return 1;
+    if (source_path && path_is_file(source_path))
+        snprintf(err_msg, err_cap, "The selected Disc 1 path is too long.");
+    else
+        snprintf(err_msg, err_cap,
+                 "Pick your Disc 1 image (.cue) in the Disc 1 row first.");
+    return 0;
+}
+
+/* Read the first prefixed script log line without ever retaining a cut path or
+ * message. The script owns validation and game.toml writes; this is only how
+ * its discovery result and diagnostic text get back to the launcher. */
+static int host_disc_setup_log_line(const char* log, const char* prefix,
+                                    char* out, size_t cap) {
+    char line[2048];
+    FILE* f;
+    size_t prefix_n;
+    if (!out || cap == 0)
+        return 0;
+    out[0] = '\0';
+    if (!log || !prefix)
+        return 0;
+    f = fopen(log, "rb");
+    if (!f)
+        return 0;
+    prefix_n = strlen(prefix);
+    while (fgets(line, sizeof(line), f)) {
+        size_t n = strlen(line);
+        int written;
+        while (n && (line[n - 1] == '\n' || line[n - 1] == '\r'))
+            line[--n] = '\0';
+        if (strncmp(line, prefix, prefix_n) != 0)
+            continue;
+        written = snprintf(out, cap, "%s", line + prefix_n);
+        if (written < 0 || (size_t)written >= cap)
+            out[0] = '\0';
+        fclose(f);
+        return out[0] != '\0';
+    }
+    fclose(f);
+    return 0;
+}
+
+static int host_prepare_disc_setup(const char* disc1, char* err_msg,
+                                   size_t err_cap,
+                                   RecompLauncherCPrepareProgressFn on_progress,
+                                   void* progress_ctx) {
+    char script[1200], log[1200], disc2[1024], found[1024];
+    char cmd[4096], msg[1024];
+    const char* script_rel = g_cfg->disc_setup_script_relpath;
+    const char* error_prefix = cfg_or(g_cfg->disc_setup_error_prefix, "");
+    int off, rc = -1;
+
+    g_disc_setup_wrong_dump = 0;
+    if (g_disc_setup_path_errors) {
+        snprintf(err_msg, err_cap, "A selected disc path is too long.");
+        return 0;
+    }
+    if (!join_path(script, sizeof(script), g_project_root, script_rel)) {
+        snprintf(err_msg, err_cap, "The disc setup script path is too long.");
+        return 0;
+    }
+    if (!path_is_file(script))
+        return 1; /* no script: the normal one-disc Generate below */
+    if (!join_path(log, sizeof(log), g_project_root,
+                   cfg_or(g_cfg->disc_setup_log_name, "setup_discs.log"))) {
+        snprintf(err_msg, err_cap, "The disc setup log path is too long.");
+        return 0;
+    }
+
+    disc2[0] = '\0';
+    if (g_wizard_discs[1][0] && path_is_file(g_wizard_discs[1]) &&
+        (size_t)snprintf(disc2, sizeof(disc2), "%s", g_wizard_discs[1]) >=
+            sizeof(disc2)) {
+        snprintf(err_msg, err_cap, "The selected Disc 2 path is too long.");
+        return 0;
+    }
+
+    off = snprintf(cmd, sizeof(cmd), "\"%s\" -I \"%s\" --disc1 \"%s\"",
+                   g_python, script, disc1);
+    if (off < 0 || (size_t)off >= sizeof(cmd)) {
+        snprintf(err_msg, err_cap, "The disc setup command is too long.");
+        return 0;
+    }
+    if (!disc2[0]) {
+        int n;
+        if (on_progress)
+            on_progress(progress_ctx, 0.01f,
+                        "Looking for Disc 2 next to Disc 1...");
+        n = snprintf(cmd + off, sizeof(cmd) - (size_t)off, " --find-disc2");
+        if (n < 0 || (size_t)n >= sizeof(cmd) - (size_t)off) {
+            snprintf(err_msg, err_cap, "The disc setup command is too long.");
+            return 0;
+        }
+        if (!run_cmdline_wait_ex(cmd, &rc, g_project_root, log)) {
+            snprintf(err_msg, err_cap,
+                     "Python could not be started to check the discs. Install "
+                     "the build tools (page 1 of this setup) and try again.");
+            return 0;
+        }
+        (void)host_disc_setup_log_line(log, "DISC2=", found, sizeof(found));
+        if (found[0]) {
+            if (absolutize_existing_file(disc2, sizeof(disc2), found) &&
+                path_is_file(disc2)) {
+                /* discovered and resolved */
+            } else {
+                disc2[0] = '\0';
+            }
+        }
+        if (!disc2[0] && !g_never_ask && !host_confirm_disc1_only(
+                cfg_or(g_cfg->disc_setup_missing_prompt,
+                       "Disc 2 was not found next to Disc 1.\n\n"
+                       "Yes: build with Disc 1 only.\n\n"
+                       "No: go back and pick Disc 2."),
+                cfg_or(g_cfg->disc_setup_missing_title,
+                       "Game setup - Disc 2 missing"))) {
+            snprintf(err_msg, err_cap, "%s",
+                     cfg_or(g_cfg->disc_setup_missing_error,
+                            "Disc 2 was not found. Pick it in the Disc 2 row, "
+                            "then press Generate & rebuild again."));
+            return 0;
+        }
+    }
+
+    if (on_progress)
+        on_progress(progress_ctx, 0.02f,
+                    disc2[0] ? "Checking Disc 2..." : "Recording Disc 1 only...");
+    off = snprintf(cmd, sizeof(cmd), "\"%s\" -I \"%s\" --disc1 \"%s\"",
+                   g_python, script, disc1);
+    if (off < 0 || (size_t)off >= sizeof(cmd)) {
+        snprintf(err_msg, err_cap, "The disc setup command is too long.");
+        return 0;
+    }
+    if (disc2[0]) {
+        int n = snprintf(cmd + off, sizeof(cmd) - (size_t)off,
+                         " --disc2 \"%s\"", disc2);
+        if (n < 0 || (size_t)n >= sizeof(cmd) - (size_t)off) {
+            snprintf(err_msg, err_cap, "The disc setup command is too long.");
+            return 0;
+        }
+    }
+    if (!run_cmdline_wait_ex(cmd, &rc, g_project_root, log))
+        rc = -1;
+    if (rc != 0) {
+        (void)host_disc_setup_log_line(log, error_prefix, msg, sizeof(msg));
+        if (rc == 1 && disc2[0] && g_cfg->disc_setup_wrong_dump_marker &&
+            strstr(msg, g_cfg->disc_setup_wrong_dump_marker) &&
+            g_cfg->disc_setup_wrong_dump_error) {
+            g_disc_setup_wrong_dump = 1;
+            snprintf(err_msg, err_cap, g_cfg->disc_setup_wrong_dump_error,
+                     path_base_name(disc2), log);
+        } else {
+            snprintf(err_msg, err_cap, "Recording the discs failed (%s). Details: %s",
+                     msg[0] ? msg : (rc < 0 ? "Python could not be started" : "see the log"),
+                     log);
+        }
+        return 0;
+    }
+    if (!disc2[0] && on_progress)
+        on_progress(progress_ctx, 0.02f,
+                    "WARNING: building with Disc 1 only (no Disc 2).");
+    return 1;
+}
+
 /* Record the located set in game.toml before Generate reads it.
  *
  * disc.cfg is the mounted-image cache and the runtime takes only its first
@@ -4805,11 +5120,19 @@ static int host_prepare_generate(const char* source_path, char* out_path,
                                  size_t out_cap, char* err_msg, size_t err_cap,
                                  RecompLauncherCPrepareProgressFn on_progress,
                                  void* progress_ctx) {
+    char disc_setup_boot[1024];
+    const int scripted_discs = host_has_disc_setup_script();
     if (!g_ready) {
         snprintf(err_msg, err_cap, "Local codegen tools are not available.");
         return 0;
     }
-    if (!source_path || !source_path[0]) {
+    if (scripted_discs) {
+        if (!host_disc_setup_boot_image(source_path, disc_setup_boot,
+                                        sizeof(disc_setup_boot), err_msg,
+                                        err_cap))
+            return 0;
+        source_path = disc_setup_boot;
+    } else if (!source_path || !source_path[0]) {
         snprintf(err_msg, err_cap, "No disc selected.");
         return 0;
     }
@@ -4828,11 +5151,18 @@ static int host_prepare_generate(const char* source_path, char* out_path,
             return 0;
         }
     }
+    if (scripted_discs &&
+        !host_prepare_disc_setup(source_path, err_msg, err_cap, on_progress,
+                                 progress_ctx))
+        return 0;
+
     if (on_progress)
         on_progress(progress_ctx, 0.02f, "Starting psxrecomp generate…");
 
-    /* Must precede the CLI: generate reads game.toml. */
-    host_update_disc_set(on_progress, progress_ctx);
+    /* Must precede the CLI: generate reads game.toml. A scripted title has
+     * just validated and recorded its own set, so do not write it twice. */
+    if (!scripted_discs)
+        host_update_disc_set(on_progress, progress_ctx);
 
     /* Hand the CLI the launcher's staged disc + BIOS. Empty g_wizard_bios means
      * OpenBIOS unless setup can adopt a retail dump beside the install. */
@@ -5574,8 +5904,10 @@ static int handover_adds_launcher(int argc, char** argv) {
  * verification prints `wrong-input <id> <reason>` (id from --input-id,
  * default "game") and exits 3. Exit 2 is a usage error, 1 any other failure;
  * the reason is the last line printed either way. Without --bios the build
- * uses OpenBIOS. --disc=<path> and --disc <path> both work. A title with more
- * discs checks and records them in its prepare_discs hook, before generate.
+ * uses OpenBIOS. --disc=<path> and --disc <path> both work. A title with a
+ * disc setup script (disc_setup_script_relpath) checks and records its other
+ * discs before generate, without asking: with no Disc 2 beside --disc it warns
+ * and builds with Disc 1 only; a wrong Disc 2 is a wrong-input.
  *
  * <build dir>/psxrecomp_prepared.txt records what was built: the kit's VERSION
  * and KIT_MANIFEST.txt and the BIOS choice. When it matches and the game exe
@@ -5691,6 +6023,7 @@ static void host_prepare_cli_or_return(const PsxrecompCodegenHostConfig* cfg,
 
     g_rebuild_inline = 1;
     g_hide_child_windows = 1;
+    g_never_ask = 1;
     disc_arg = prepare_arg(argc, argv, "--disc");
     bios_arg = prepare_arg(argc, argv, "--bios");
     input_id = prepare_arg(argc, argv, "--input-id");
@@ -5761,20 +6094,6 @@ static void host_prepare_cli_or_return(const PsxrecompCodegenHostConfig* cfg,
 
     span.lo = 0.15f;
     span.hi = 0.5f;
-    if (cfg->prepare_discs) {
-        int discs_ok;
-        err[0] = '\0';
-        discs_ok = cfg->prepare_discs(disc, err, sizeof(err), prepare_progress,
-                                      &span);
-        if (discs_ok < 0) {
-            printf("wrong-input %s ", input_id);
-            prepare_line(NULL, 0.0f, err);
-            exit(3);
-        }
-        if (!discs_ok)
-            prepare_fail(1, err[0] ? err : "The game's other discs could not "
-                                           "be prepared.");
-    }
     prepare_progress(&span, 0.0f, "Checking your disc and recompiling it");
     if (!host_prepare_generate(disc, out_path, sizeof(out_path), err,
                                sizeof(err), prepare_progress, &span)) {
@@ -5783,6 +6102,11 @@ static void host_prepare_cli_or_return(const PsxrecompCodegenHostConfig* cfg,
             printf("wrong-input %s This is not the disc this game needs, or "
                    "the dump is damaged. ",
                    input_id);
+            prepare_line(NULL, 0.0f, err);
+            exit(3);
+        }
+        if (g_disc_setup_wrong_dump) {
+            printf("wrong-input %s ", input_id);
             prepare_line(NULL, 0.0f, err);
             exit(3);
         }
@@ -6017,7 +6341,8 @@ void psxrecomp_codegen_host_apply(RecompLauncherCGameInfo* gi,
     g_helper_path[0] = '\0';
     g_toolchain_bin[0] = '\0';
     g_cli_toolchain_bin[0] = '\0';
-    /* Keep g_wizard_bios across re-apply within the same process. */
+    /* Keep g_wizard_bios and the located discs (g_wizard_discs, their count and
+     * path errors) across re-apply within the same process. */
 
     snprintf(g_display, sizeof(g_display), "%s",
              cfg_or(cfg->display_name, "Game"));
@@ -6075,6 +6400,13 @@ void psxrecomp_codegen_host_apply(RecompLauncherCGameInfo* gi,
     if (g_num_discs > 1) {
         gi->discs = g_disc_roster;
         gi->num_discs = g_num_discs;
+        gi->persist_setup_discs = host_persist_setup_discs;
+    } else if (cfg->disc_setup_roster && cfg->disc_setup_roster_count > 1) {
+        int count = cfg->disc_setup_roster_count;
+        if (count > PSX_HOST_MAX_DISCS)
+            count = PSX_HOST_MAX_DISCS;
+        gi->discs = cfg->disc_setup_roster;
+        gi->num_discs = count;
         gi->persist_setup_discs = host_persist_setup_discs;
     }
     gi->prepare_with_progress = host_prepare_generate;

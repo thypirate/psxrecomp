@@ -51,17 +51,37 @@ typedef struct PsxrecompCodegenHostConfig {
      * before rebuild_cmake_extra's. NULL → none. */
     const char* rebuild_cmake_options_file;
 
-    /* Optional, for a title with more discs than the one generate reads.
-     * --prepare calls it when the build tools are ready (RETCOMM_PYTHON names
-     * the Python) and before generate, with the absolute path of --disc, so
-     * the title can find, check and record the other discs in game.toml. The
-     * wizard does not call it: there a title wraps prepare_with_progress. It
-     * must not ask anything. Returns 1 to go on, -1 for a disc the player has
-     * to replace (reported as wrong-input, exit 3), 0 for any other failure
-     * (exit 1); err_msg holds the reason. NULL → none. */
-    int (*prepare_discs)(const char* disc_path, char* err_msg, size_t err_cap,
-                         RecompLauncherCPrepareProgressFn on_progress,
-                         void* progress_ctx);
+    /* Optional first-run rows when game.toml has no multi-disc roster yet.
+     * Borrowed, in disc order; NULL/0 keeps the normal one-disc setup. */
+    const RecompLauncherCDisc* disc_setup_roster;
+    int disc_setup_roster_count;
+
+    /* Optional script, relative to the project root, that validates and
+     * records a disc set before Generate. The host calls it with -I, --disc1
+     * and, when picked, --disc2. With no Disc 2 pick it first calls the same
+     * command plus --find-disc2 and reads a DISC2=<path> output line. A missing
+     * script leaves the normal one-disc Generate path unchanged. --prepare runs
+     * the same step. */
+    const char* disc_setup_script_relpath;
+
+    /* Optional script log name under the project root (default:
+     * "setup_discs.log") and output prefix used to extract its error line. */
+    const char* disc_setup_log_name;
+    const char* disc_setup_error_prefix;
+
+    /* Optional Windows Yes/No prompt when Disc 2 cannot be found, and the
+     * error shown when the player answers No. Other systems, and --prepare
+     * everywhere, continue with Disc 1 only without a prompt. */
+    const char* disc_setup_missing_prompt;
+    const char* disc_setup_missing_title;
+    const char* disc_setup_missing_error;
+
+    /* A marker in the script's prefixed error line that identifies a wrong
+     * Disc 2 dump, and the corresponding player error. The error is a printf
+     * format with two %s slots: the Disc 2 file name, then the log path.
+     * --prepare reports it as wrong-input (exit 3). */
+    const char* disc_setup_wrong_dump_marker;
+    const char* disc_setup_wrong_dump_error;
 } PsxrecompCodegenHostConfig;
 
 void psxrecomp_codegen_host_apply(RecompLauncherCGameInfo* gi,
