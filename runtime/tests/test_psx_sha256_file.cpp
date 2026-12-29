@@ -17,6 +17,10 @@ static void check(bool value, const char* message) {
     }
 }
 
+// Asked after each chunk: lets the first ones pass, then stops.
+static int stop_after = 0, stop_calls = 0;
+static int stop_at_limit(void) { return ++stop_calls > stop_after; }
+
 static std::string hex(const uint8_t* digest) {
     constexpr char alphabet[] = "0123456789abcdef";
     std::string result;
@@ -101,6 +105,37 @@ int main(int argc, char** argv) {
               "native failure falls back");
         check(backend.failed && observed == expected, "fallback restarts at byte zero");
         if (stage == 1) check(backend.calls == 2, "injected partial update failure");
+    }
+    // A stop in the middle publishes nothing, also after a backend failure has
+    // restarted the file, and one that never asks to stop changes nothing.
+    {
+        const auto want = expected;
+        std::array<uint8_t, 32> untouched{};
+        untouched.fill(0x5a);
+        observed = untouched;
+        stop_after = 1, stop_calls = 0;
+        check(psx_sha256_file(path, observed.data(), stop_at_limit) == PsxFileHashResult::Stopped &&
+              stop_calls == 2 && observed == untouched, "stopped after the second chunk");
+        FailedBackend backend{0};
+        stop_calls = 0;
+        check(hash_file(path, observed.data(), backend, stop_at_limit) == PsxFileHashResult::Stopped &&
+              stop_calls == 2 && observed == untouched, "portable hash stopped after the second chunk");
+        stop_after = 1000, stop_calls = 0;
+        check(psx_sha256_file(path, observed.data(), stop_at_limit) == PsxFileHashResult::Ok &&
+              observed == want, "never stopped");
+        // The entry for C callers (an ASCII path: it takes the host's own encoding).
+        const auto plain = root / "plain.bin";
+        std::filesystem::copy_file(path, plain);
+        observed = untouched;
+        check(psx_sha256_file_c(plain.string().c_str(), observed.data(), nullptr) == 1 &&
+              observed == want, "C entry hashes");
+        observed = untouched;
+        stop_after = 0, stop_calls = 0;
+        check(psx_sha256_file_c(plain.string().c_str(), observed.data(), stop_at_limit) == -1 &&
+              observed == untouched, "C entry stops");
+        check(std::filesystem::remove(plain), "remove second fixture file");
+        check(psx_sha256_file_c(plain.string().c_str(), observed.data(), nullptr) == 0 &&
+              observed == untouched, "C entry reports a missing file");
     }
     {
         std::ofstream file(path, std::ios::binary | std::ios::trunc);

@@ -71,7 +71,7 @@ private:
 // never mix states from different implementations or publish a partial hash.
 template<class Hash>
 bool try_native(std::ifstream& file, std::vector<uint8_t>& buffer,
-                uint8_t digest[32], Hash& native) {
+                uint8_t digest[32], Hash& native, int (*stop)(void), bool& stopped) {
     if (!native.init()) return false;
     while (file) {
         file.read(reinterpret_cast<char*>(buffer.data()),
@@ -79,13 +79,17 @@ bool try_native(std::ifstream& file, std::vector<uint8_t>& buffer,
         const auto got = file.gcount();
         if (got > 0 && !native.update(buffer.data(), static_cast<size_t>(got)))
             return false;
+        if (stop && stop()) {
+            stopped = true;
+            return false;
+        }
     }
     return !file.bad() && file.eof() && native.finish(digest);
 }
 
 template<class Hash>
 PsxFileHashResult hash_file(const std::filesystem::path& path,
-                           uint8_t out[32], Hash& native) {
+                           uint8_t out[32], Hash& native, int (*stop)(void) = nullptr) {
     // Only a regular file, or a link to one, has the bytes we promise to hash.
     // libc++ opens a directory and reads it as empty, so check before opening.
     std::error_code status_error;
@@ -101,7 +105,9 @@ PsxFileHashResult hash_file(const std::filesystem::path& path,
     if (!file) return PsxFileHashResult::OpenError;
     std::vector<uint8_t> buffer(1024 * 1024);
     uint8_t digest[32];
-    if (!try_native(file, buffer, digest, native)) {
+    bool stopped = false;
+    if (!try_native(file, buffer, digest, native, stop, stopped)) {
+        if (stopped) return PsxFileHashResult::Stopped;
         if (file.bad()) return PsxFileHashResult::ReadError;
         file.clear();
         file.seekg(0, std::ios::beg);
@@ -114,6 +120,7 @@ PsxFileHashResult hash_file(const std::filesystem::path& path,
             const auto got = file.gcount();
             if (got > 0)
                 psx_sha256_update(&portable, buffer.data(), static_cast<size_t>(got));
+            if (stop && stop()) return PsxFileHashResult::Stopped;
         }
         if (file.bad() || !file.eof()) return PsxFileHashResult::ReadError;
         psx_sha256_final(&portable, digest);
@@ -125,7 +132,17 @@ PsxFileHashResult hash_file(const std::filesystem::path& path,
 } // namespace
 
 PsxFileHashResult psx_sha256_file(const std::filesystem::path& path,
-                                uint8_t out[32]) {
+                                uint8_t out[32], int (*stop)(void)) {
     NativeHash native;
-    return hash_file(path, out, native);
+    return hash_file(path, out, native, stop);
+}
+
+extern "C" int psx_sha256_file_c(const char* path, uint8_t out[32], int (*stop)(void)) {
+    try {
+        const auto result = psx_sha256_file(std::filesystem::path(path), out, stop);
+        if (result == PsxFileHashResult::Stopped) return -1;
+        return result == PsxFileHashResult::Ok;
+    } catch (...) {  // out of memory, or a path the host cannot represent
+        return 0;
+    }
 }

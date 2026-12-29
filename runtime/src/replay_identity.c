@@ -1,6 +1,7 @@
 /* Player replay identity. See replay_identity.h. */
 #include "replay_identity.h"
 #include "psx_sha256.h"
+#include "psx_sha256_file.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -109,36 +110,6 @@ void replay_identity_set_product(const char *disc_serial, const char *disc_path,
     s_bios_stem[n] = 0;
 }
 
-/* 1 = hashed, 0 = cannot read, -1 = stopped (`cancellable`: the worker). */
-static int file_sha256(const char *path, uint8_t out[32], int cancellable)
-{
-    const size_t chunk_bytes = (size_t)1 << 16;
-    FILE *f = fopen(path, "rb");
-    uint8_t *chunk = f ? (uint8_t *)malloc(chunk_bytes) : NULL;
-    size_t n;
-    int failed, stopped = 0;
-    psx_sha256_ctx ctx;
-    if (!chunk) {
-        if (f) fclose(f);
-        return 0;
-    }
-    psx_sha256_init(&ctx);
-    while ((n = fread(chunk, 1, chunk_bytes, f)) > 0) {
-        psx_sha256_update(&ctx, chunk, n);
-        if (cancellable && job_cancelled()) {
-            stopped = 1;
-            break;
-        }
-    }
-    failed = ferror(f);
-    free(chunk);
-    fclose(f);
-    if (stopped) return -1;
-    if (failed) return 0;
-    psx_sha256_final(&ctx, out);
-    return 1;
-}
-
 static int ends_with_ci(const char *text, const char *suffix)
 {
     size_t a = strlen(text), b = strlen(suffix);
@@ -180,7 +151,8 @@ static int cue_file_line(const char *line, char *name, size_t size)
     return *p ? -1 : 1;
 }
 
-/* Both the caller's thread and the worker run this: no static buffers. */
+/* Both the caller's thread and the worker run this: no static buffers.
+ * `cancellable`: the worker, which set_product and shutdown can stop. */
 static const char *disc_digest(const char *path, uint32_t *kind, uint8_t out[32], int cancellable)
 {
     enum { DIR = 0, NAME = PATH_BYTES, TRACK = 2 * PATH_BYTES };
@@ -194,8 +166,9 @@ static const char *disc_digest(const char *path, uint32_t *kind, uint8_t out[32]
     FILE *f;
     char *cue, *line;
     long size;
+    int (*const stop)(void) = cancellable ? job_cancelled : NULL;
     if (!path || !path[0]) return "no disc is mounted";
-    hashed = file_sha256(path, digest, cancellable);
+    hashed = psx_sha256_file_c(path, digest, stop);
     if (hashed < 0) return k_stopped;
     if (!hashed) return "cannot read the disc image";
     if (!ends_with_ci(path, ".cue")) {
@@ -241,7 +214,7 @@ static const char *disc_digest(const char *path, uint32_t *kind, uint8_t out[32]
             else {
                 memcpy(track, dir, dir_len);
                 strcpy(track + dir_len, name);
-                hashed = file_sha256(track, digest, cancellable);
+                hashed = psx_sha256_file_c(track, digest, stop);
                 if (hashed < 0) error = k_stopped;
                 else if (!hashed) error = "cannot read a cue track";
                 else {
@@ -319,8 +292,6 @@ static void job_start_locked(void)
 #ifdef _WIN32
     s_thread = CreateThread(NULL, 0, digest_worker, (LPVOID)1, 0, NULL);
     started = s_thread != NULL;
-    /* Whole-image reads must not take time from the game's own threads. */
-    if (started) SetThreadPriority(s_thread, THREAD_PRIORITY_BELOW_NORMAL);
 #else
     started = pthread_create(&s_thread, NULL, digest_worker, (void *)1) == 0;
 #endif
@@ -348,16 +319,6 @@ static void job_stop_and_join(void)
 static int job_take_locked(int wait, uint32_t *kind, uint8_t out[32], const char **error)
 {
     if (s_job.state == DIGEST_IDLE) job_start_locked();
-#ifdef _WIN32
-    /* A thread now waits for the digest (a replay is written: a save state
-     * was loaded, the game quits or changes disc). The worker no longer
-     * yields to the game's threads: at below-normal priority, with other work
-     * on the game's CPUs, it held the waiting main thread for more than 20 s
-     * with no frames (4.5-9.6 s at the waiter's priority). It takes the
-     * waiter's priority. */
-    if (wait && s_job.state == DIGEST_RUNNING && s_job.thread_live && s_thread)
-        SetThreadPriority(s_thread, GetThreadPriority(GetCurrentThread()));
-#endif
     while (wait && s_job.state == DIGEST_RUNNING) job_wait();
     if (s_job.state == DIGEST_RUNNING) return -1;
     job_join_locked();

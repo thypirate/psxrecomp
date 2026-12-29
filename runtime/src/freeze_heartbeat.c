@@ -132,9 +132,9 @@ static int    s_sym_initialized = 0;
  * Before the first healthy window the main thread does one-time host work
  * inside its first vblanks, and the frame count stands still meanwhile. The
  * observed case: a power-on replay recording hashes the whole disc image
- * (file_sha256 under replay_identity_disc_digest, ~3 s for a 700 MB image)
- * in the first vblank, and every launch wrote a slow_frames and a
- * hard_freeze dump at frame 1. Such a stall is not a wedge, and it also spent
+ * (replay_identity_disc_digest, ~3 s for a 700 MB image with the software
+ * SHA-256 it used then) in the first vblank, and every launch wrote a
+ * slow_frames and a hard_freeze dump at frame 1. Such a stall is not a wedge, and it also spent
  * both automatic slots before the game had run at all.
  *
  * A real hang before the first healthy window is still reported: the
