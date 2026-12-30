@@ -1328,7 +1328,10 @@ faces (a lip-sync plate over the head) showed dark slivers across eyes and
 mouth: 8-11 disagreeing shared vertices per frame in the Tokyo phone call,
 1 in 39 frames with the weld. Native vertices never move, and nothing carries
 across frames. It does not close T-junctions (a vertex on a neighbour's edge);
-seam expansion does, with the depth buffer. `pgxp_weld_test` covers it.
+seam expansion does, with the depth buffer. The rule is in `pgxp_weld.h`: a
+title that draws the frame's triangles again (an in-between frame) runs it with
+a table of its own, to put each corner where the GPU does. `pgxp_weld_test`
+covers both.
 
 **R4 (hook flavor, 10x headless-opengl, Helter Skelter tunnel, savestates
 at the entrance and inside).** Thin-feature pixel counts (features narrower
