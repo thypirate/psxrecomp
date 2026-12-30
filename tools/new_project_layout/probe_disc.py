@@ -30,20 +30,14 @@ import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import disc_layout  # noqa: E402
+
 DST_SEC = 2352
 USER = 2048
 USER_OFF = 24
 EXE_HDR = 0x800
 SYNC = bytes([0x00] + [0xFF] * 10 + [0x00])
-
-
-@dataclass
-class CueTrack:
-    number: int
-    kind: str  # "AUDIO" or MODE…
-    file: str
-    index01_frames: int | None = None
-    index00_frames: int | None = None
 
 
 @dataclass
@@ -102,117 +96,6 @@ def file_hashes(path: Path) -> tuple[str, str, str, int]:
         f"{crc & 0xFFFFFFFF:08x}",
         size,
     )
-
-
-def msf_to_frames(msf: str) -> int:
-    parts = msf.strip().split(":")
-    if len(parts) != 3:
-        raise ValueError(f"bad MSF: {msf}")
-    mm, ss, ff = (int(p) for p in parts)
-    return ((mm * 60) + ss) * 75 + ff
-
-
-def resolve_cue_file(cue_path: Path, name: str) -> Path:
-    cand = Path(name.replace("\\", "/"))
-    if not cand.is_absolute():
-        cand = cue_path.parent / cand
-    if cand.is_file():
-        return cand.resolve()
-    # Case-insensitive fallback
-    parent = cand.parent
-    want = cand.name.lower()
-    if parent.is_dir():
-        for child in parent.iterdir():
-            if child.is_file() and child.name.lower() == want:
-                return child.resolve()
-    raise SystemExit(f"cue references missing bin: {cand}")
-
-
-def parse_cue(cue_path: Path) -> tuple[list[CueTrack], list[str]]:
-    text = cue_path.read_text(encoding="utf-8", errors="replace")
-    tracks: list[CueTrack] = []
-    files_order: list[str] = []
-    current_file = ""
-    current: CueTrack | None = None
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("REM"):
-            continue
-        m = re.match(r'FILE\s+"([^"]+)"\s+(\S+)', line, re.I)
-        if not m:
-            m = re.match(r"FILE\s+(\S+)\s+(\S+)", line, re.I)
-        if m:
-            current_file = m.group(1)
-            if current_file not in files_order:
-                files_order.append(current_file)
-            continue
-        m = re.match(r"TRACK\s+(\d+)\s+(\S+)", line, re.I)
-        if m:
-            if current:
-                tracks.append(current)
-            current = CueTrack(
-                number=int(m.group(1)),
-                kind=m.group(2).upper(),
-                file=current_file,
-            )
-            continue
-        m = re.match(r"INDEX\s+(\d+)\s+(\d+:\d+:\d+)", line, re.I)
-        if m and current:
-            idx = int(m.group(1))
-            frames = msf_to_frames(m.group(2))
-            if idx == 0:
-                current.index00_frames = frames
-            elif idx == 1:
-                current.index01_frames = frames
-    if current:
-        tracks.append(current)
-    if not tracks:
-        raise SystemExit(f"no TRACK lines in cue: {cue_path}")
-    return tracks, files_order
-
-
-def first_binary_bin(cue_path: Path, files_order: list[str], tracks: list[CueTrack]) -> Path:
-    t1 = next((t for t in tracks if t.number == 1), tracks[0])
-    name = t1.file or (files_order[0] if files_order else "")
-    if not name:
-        raise SystemExit(f"cue has no FILE for track 1: {cue_path}")
-    return resolve_cue_file(cue_path, name)
-
-
-def compute_disc_fp(cue_path: Path, tracks: list[CueTrack], files_order: list[str]) -> str:
-    """Match runtime disc_identity.cpp psxrecomp-toc-v1 SHA-256."""
-    next_lba = 0
-    file_start: dict[str, int] = {}
-    for name in files_order:
-        path = resolve_cue_file(cue_path, name)
-        size = path.stat().st_size
-        raw = size % DST_SEC == 0 and size > 0
-        sec = DST_SEC if raw else USER
-        if size % sec != 0:
-            raise SystemExit(f"track file size {size} not a multiple of {sec}: {path}")
-        file_start[name] = next_lba
-        next_lba += size // sec
-    leadout = next_lba
-
-    lines = [
-        "psxrecomp-toc-v1\n",
-        f"tracks={len(tracks)}\n",
-        f"leadout={leadout}\n",
-    ]
-    for t in sorted(tracks, key=lambda x: x.number):
-        if not t.file or t.file not in file_start:
-            raise SystemExit(f"track {t.number} has no FILE mapping")
-        base = file_start[t.file]
-        index01 = t.index01_frames if t.index01_frames is not None else 0
-        index00 = t.index00_frames if t.index00_frames is not None else index01
-        start = base + index01
-        pregap = base + index00
-        audio = 1 if "AUDIO" in t.kind.upper() else 0
-        lines.append(
-            f"t={t.number},a={audio},start={start},pregap={pregap}\n"
-        )
-    canonical = "".join(lines)
-    return hashlib.sha256(canonical.encode("ascii")).hexdigest()
 
 
 def scan_jal_seeds(exe: bytes) -> list[int]:
@@ -345,8 +228,13 @@ def probe(cue_path: Path, *, identity_only: bool = False) -> DiscProbe:
     if cue_path.suffix.lower() != ".cue":
         raise SystemExit("probe_disc expects a .cue (Redump multi-track layout)")
 
-    tracks, files_order = parse_cue(cue_path)
-    bin_path = first_binary_bin(cue_path, files_order, tracks)
+    cue = disc_layout.parse_cue(cue_path)
+    tracks = cue.tracks
+    if not tracks:
+        raise SystemExit(f"no TRACK lines in cue: {cue_path}")
+    bin_path = cue.files[tracks[0].file_index].resolve()
+    if not bin_path.is_file():
+        raise SystemExit(f"cue references missing bin: {bin_path}")
     if identity_only:
         md5, sha1, crc32, size = "", "", "", bin_path.stat().st_size
     else:
@@ -367,10 +255,8 @@ def probe(cue_path: Path, *, identity_only: bool = False) -> DiscProbe:
 
     disc_fp = ""
     try:
-        disc_fp = compute_disc_fp(cue_path, tracks, files_order)
-    except SystemExit as e:
-        warnings.append(f"TOC fingerprint skipped: {e}")
-    except OSError as e:
+        disc_fp = disc_layout.image_layout(cue_path).fingerprint()
+    except (disc_layout.DiscLayoutError, OSError) as e:
         warnings.append(f"TOC fingerprint skipped: {e}")
 
     print(f"  reading data track {bin_path.name} ({size} bytes)…", file=sys.stderr)
@@ -731,7 +617,6 @@ def main() -> int:
     if cue.suffix.lower() == ".chd":
         import tempfile
 
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         import psx_chd
 
         fw_root = Path(__file__).resolve().parents[2]

@@ -314,21 +314,6 @@ def file_hashes(path: Path) -> tuple[str, str, int]:
     return h_md5.hexdigest(), h_sha1.hexdigest(), size
 
 
-def resolve_cue_bin(cue_path: Path) -> Path:
-    text = cue_path.read_text(encoding="utf-8", errors="replace")
-    m = re.search(r'FILE\s+"([^"]+)"\s+BINARY', text, re.I)
-    if not m:
-        m = re.search(r"FILE\s+(\S+)\s+BINARY", text, re.I)
-    if not m:
-        raise ValueError(f"no BINARY FILE in cue: {cue_path}")
-    cand = Path(m.group(1))
-    if not cand.is_absolute():
-        cand = cue_path.parent / cand
-    if not cand.is_file():
-        raise ValueError(f"cue references missing bin: {cand}")
-    return cand
-
-
 def _find_recompiler_tool(project_root: Path, basename: str, env_name: str) -> Path:
     env = os.environ.get(env_name, "").strip()
     if env:
@@ -1115,15 +1100,16 @@ def verify_disc_path(
     the runtime checks at launch).
     """
     path = disc.resolve()
+    cue = None
     try:
         if path.suffix.lower() == ".cue":
-            disc_layout.require_cue_files(path)
+            cue = disc_layout.require_cue_files(path)
         if required_fps and not skip_hash and path.suffix.lower() != ".chd":
             disc_layout.check_layout(disc_layout.image_layout(path), required_fps)
     except (disc_layout.DiscLayoutError, OSError) as exc:
         raise DiscVerifyError(str(exc)) from exc
-    if path.suffix.lower() == ".cue":
-        path = resolve_cue_bin(path)
+    if cue is not None:
+        path = cue.files[0]
     elif path.suffix.lower() == ".chd":
         # prepare_disc records digests of the uncompressed track data. A CHD
         # is a compressed container, so it is read back through libchdr into

@@ -198,7 +198,7 @@ def digest(path, algorithm='sha256'):
 
 class Disc:
     def __init__(self, cue):
-        self.binary, raw = extractor.parse_cue_datatrack(str(cue))
+        self.binary, raw = extractor.eo.parse_cue(str(cue))
         self.reader = extractor.eo.DiscReader(self.binary, raw=raw)
         self.files = {name.upper(): (lba, size)
                       for name, lba, size in extractor.eo.enumerate_files(self.reader)}

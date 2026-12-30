@@ -25,10 +25,12 @@ Outputs:
 
 import sys
 import os
-import re
 import struct
 import argparse
 import binascii
+from pathlib import Path
+
+import disc_layout
 
 # ---------------------------------------------------------------------------
 # Disc sector reader
@@ -73,25 +75,16 @@ class DiscReader:
         return b''.join(chunks)[:size]
 
 # ---------------------------------------------------------------------------
-# CUE parser — extracts BIN path and track mode
+# CUE sheet — data track path and mode
 # ---------------------------------------------------------------------------
 
 def parse_cue(cue_path):
-    """Return (bin_path, is_raw) from a .cue file."""
-    cue_dir = os.path.dirname(os.path.abspath(cue_path))
-    bin_path = None
-    is_raw   = True   # default: MODE2/2352
-    with open(cue_path, encoding='utf-8', errors='replace') as f:
-        for line in f:
-            m = re.match(r'\s*FILE\s+"([^"]+)"\s+BINARY', line, re.IGNORECASE)
-            if m:
-                bin_path = os.path.join(cue_dir, m.group(1))
-            m = re.match(r'\s*TRACK\s+\d+\s+(MODE\d/(\d+))', line, re.IGNORECASE)
-            if m:
-                is_raw = (int(m.group(2)) == SECTOR_RAW)
-    if bin_path is None:
-        raise ValueError(f'No BINARY FILE found in {cue_path}')
-    return bin_path, is_raw
+    """Return (bin_path, is_raw) of the first data track of a .cue file: the ISO 9660 filesystem lives there."""
+    cue = disc_layout.parse_cue(Path(os.path.abspath(cue_path)))
+    for track in cue.tracks:
+        if not track.is_audio:
+            return str(cue.files[track.file_index]), track.sector_size in (0, SECTOR_RAW)
+    raise ValueError(f'No data track found in {cue_path}')
 
 # ---------------------------------------------------------------------------
 # ISO 9660 directory walker

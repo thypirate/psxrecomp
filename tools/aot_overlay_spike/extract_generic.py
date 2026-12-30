@@ -38,22 +38,6 @@ try:
 except ImportError:
     import tomli as tomllib
 
-def parse_cue_datatrack(cue_path):
-    """Return (bin_path, is_raw) for the FIRST data (MODE) track — the ISO9660
-    filesystem lives there. eo.parse_cue picks the LAST FILE, which breaks
-    multi-bin cues (separate audio-track .bin files after the data track)."""
-    cue_dir=os.path.dirname(os.path.abspath(cue_path))
-    cur_bin=None
-    with open(cue_path, encoding='utf-8', errors='replace') as f:
-        for line in f:
-            m=re.match(r'\s*FILE\s+"([^"]+)"\s+BINARY', line, re.IGNORECASE)
-            if m: cur_bin=os.path.join(cue_dir, m.group(1))
-            t=re.match(r'\s*TRACK\s+\d+\s+MODE(\d)/(\d+)', line, re.IGNORECASE)
-            if t and cur_bin:
-                return cur_bin, (int(t.group(2))==2352)
-    return eo.parse_cue(cue_path)   # fallback
-
-
 def counted_relocation_inventory(data):
     """Identify a complete container without inventing its destination or code.
 
@@ -1029,7 +1013,7 @@ def main():
     floor_page = (floor // 0x1000) * 0x1000        # page-align down
     disc=os.path.abspath(a.disc) if a.disc else os.path.join(root, disc_rel)
     print(f"game={game.get('id')} disc={os.path.basename(disc)} load=0x{load_addr:08X} floor=0x{floor_page:08X}")
-    bp,raw=parse_cue_datatrack(disc)   # multi-bin safe: pick track-1 data bin
+    bp,raw=eo.parse_cue(disc)
     dr=eo.DiscReader(bp,raw=raw)
     files=list(eo.enumerate_files(dr))
     hed_groups=hed_companion_members(dr,files)

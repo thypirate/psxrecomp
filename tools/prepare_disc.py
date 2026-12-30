@@ -31,6 +31,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import disc_layout
 from disc_companion import CompanionError, check_destination, inspect_companion, stage_companion
 import psx_chd
 
@@ -257,27 +258,11 @@ def load_config(project_root: Path, config_path: Path | None, out_dir_cli: str |
 
 
 def list_cue_bins(cue_path: Path) -> list[Path]:
-    """Return every BINARY FILE referenced by a cue, in order."""
-    text = cue_path.read_text(encoding="utf-8", errors="replace")
-    names = re.findall(r'FILE\s+"([^"]+)"\s+BINARY', text, flags=re.I)
-    if not names:
-        names = re.findall(r"FILE\s+(\S+)\s+BINARY", text, flags=re.I)
-    if not names:
-        raise SystemExit(f"no BINARY FILE in cue: {cue_path}")
-    out: list[Path] = []
-    for name in names:
-        cand = Path(name)
-        if not cand.is_absolute():
-            cand = cue_path.parent / cand
-        if not cand.is_file():
-            raise SystemExit(f"cue references missing bin: {cand}")
-        out.append(cand.resolve())
-    return out
-
-
-def resolve_cue_bin(cue_path: Path) -> Path:
-    """First BINARY file in the cue (data track for Redump multi-track sets)."""
-    return list_cue_bins(cue_path)[0]
+    """Return every file a cue names, in order."""
+    try:
+        return [path.resolve() for path in disc_layout.require_cue_files(cue_path).files]
+    except disc_layout.DiscLayoutError as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 def stage_multitrack_cue(
