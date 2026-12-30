@@ -61,6 +61,8 @@ int boot_state_last_vram_incremental(void) { return 0; }
 
 /* The PSX_RB_SNAP_AUDIT file names the seat (psx_netplay.c); one seat here. */
 int psx_netplay_local_slot(void) { return 0; }
+/* It also marks saves made while resimulating; none here. */
+int psx_netplay_is_resimulating(void) { return 0; }
 
 #include "netplay_snap_ring.h"
 #include "../src/netplay_snap_ring.c"
