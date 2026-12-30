@@ -20,7 +20,7 @@ def main():
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     source = args.generated.read_text(encoding='utf-8')
-    if 'BIOS SHA256: fabe498fbf224e4721f12f31b6f5fe0659205e341dc4e5c5f91b9bd1a1011c57' not in source:
+    if 'BIOS SHA256: c34e232938c12f5eb310da8ee4d2c9a4e77635e9a69e068fe70e2e1946860c27' not in source:
         raise ValueError('Unaudited BIOS image')
     matches = list(re.finditer(r'void OpenBIOS_func_1FC03A78\(CPUState\* cpu\)\s*\{', source))
     if len(matches) != 1:

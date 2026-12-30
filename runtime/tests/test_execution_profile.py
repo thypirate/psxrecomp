@@ -26,7 +26,7 @@ def check_openbios_paths(args, root, temp):
     body = source / 'OpenBIOS_full.c'
     # Synthetic selector fixture; the actual generated-body contract is tested
     # separately by test_openbios_read_job.py.
-    original = ('/* BIOS SHA256: fabe498fbf224e4721f12f31b6f5fe0659205e341dc4e5c5f91b9bd1a1011c57 */\n'
+    original = ('/* BIOS SHA256: c34e232938c12f5eb310da8ee4d2c9a4e77635e9a69e068fe70e2e1946860c27 */\n'
                 'typedef int CPUState; extern int result;\n'
                 'void OpenBIOS_func_1FC03A78(CPUState* cpu) { result=1; }\n')
     body.write_text(original)

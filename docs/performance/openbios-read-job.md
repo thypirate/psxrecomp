@@ -6,7 +6,7 @@ to retain the original generated request. Oracle builds also retain the
 generated firmware. Existing CMake caches explicitly set to OFF remain OFF;
 set the option to ON to adopt this default in those build directories.
 The audited OpenBIOS image is
-`fabe498fbf224e4721f12f31b6f5fe0659205e341dc4e5c5f91b9bd1a1011c57`.
+`c34e232938c12f5eb310da8ee4d2c9a4e77635e9a69e068fe70e2e1946860c27`.
 Other BIOS images are unchanged; an unaudited OpenBIOS body fails configuration.
 
 The common blocking CD request takes destination, LBA and sector count in

@@ -19,6 +19,8 @@ as the prebuilt image `bios/openbios.bin` (pin and build recipe recorded in
 `psxrecomp-bios --config bios/OpenBIOS.toml` exactly like the retail BIOS.
 Normal runtime builds stage it automatically so players supply only a disc;
 `bios/OpenBIOS.LICENSE` always rides alongside the shipped image.
+The image carries one local change, two constants in uC-sdk's `strtol`
+(`tools/patch_openbios_strtol.py`).
 
 
 ## libchdr — CHD disc-image decompressor
