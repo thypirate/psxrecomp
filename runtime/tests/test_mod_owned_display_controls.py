@@ -126,6 +126,7 @@ for reset in (
     "g_ws_adaptive_max_num = 16;",
     "g_ws_adaptive_max_den = 9;",
     "psx_mod_set_world_scene_predicate(nullptr);",
+    "psx_mod_set_world_scene_uses_mdec(0);",
     "psx_mod_set_retained_scene_predicate(nullptr);",
     "psx_mod_set_adaptive_backdrop_preload(0);",
     "(void)psx_mod_set_draw_distance_clamp(0);",

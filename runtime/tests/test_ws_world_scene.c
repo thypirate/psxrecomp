@@ -34,6 +34,18 @@ int main(void) {
     world = 1;
     fmv = 1;
     assert(native_43() == 1); /* streamed FMV veto */
+    psx_mod_set_world_scene_uses_mdec(1);
+    assert(native_43() == 0); /* a world scene with an MDEC backdrop */
+    display_depth = 1;
+    assert(native_43() == 1); /* 24-bit FMV veto stays */
+    display_depth = 0;
+    world = 0;
+    state_word = 0x100;
+    assert(native_43() == 1); /* outside the world scene it is a movie */
+    state_word = 0;
+    world = 1;
+    psx_mod_set_world_scene_uses_mdec(0);
+    assert(native_43() == 1); /* off restores the veto */
     fmv = 0;
     display_depth = 1;
     assert(native_43() == 1); /* 24-bit FMV veto */

@@ -449,6 +449,12 @@ void psx_mod_set_world_scene_predicate(PSXModWorldScenePredicate predicate) {
 static int ws_mod_world_scene(void) {
     return ws_mode == 2 && s_ws_world_scene_predicate && s_ws_world_scene_predicate();
 }
+/* The world scene decodes pictures with the MDEC (a painted backdrop), so a
+ * recent decode is no sign of a movie while the predicate holds. */
+static int s_ws_world_scene_uses_mdec;
+void psx_mod_set_world_scene_uses_mdec(int enabled) {
+    s_ws_world_scene_uses_mdec = enabled ? 1 : 0;
+}
 static int ws_game_mode(void) {
     if (ws_mod_world_scene()) return 1;
     if (ws_local_native_split()) return 1;
@@ -570,7 +576,9 @@ int gpu_ws_present_native_43(void) {
     if (f != s_ws_fmv_frame_cache) {
         s_ws_fmv_frame_cache = f;
         GpuDisplayInfo di; gpu_get_display_info(&di);
-        s_ws_fmv_cached = di.depth24 || mdec_recently_active(WS_FMV_HYSTERESIS);
+        s_ws_fmv_cached = di.depth24 ||
+            (mdec_recently_active(WS_FMV_HYSTERESIS) &&
+             !(s_ws_world_scene_uses_mdec && ws_mod_world_scene()));
     }
     if (hold_enabled)
         return ws_scene_hold_classify(&s_ws_scene_hold,
