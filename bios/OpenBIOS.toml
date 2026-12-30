@@ -11,6 +11,11 @@
 #   uC-sdk      69e06871824e2d62069487a7426ded09090ceb69
 #   toolchain   g++-mipsel-none-elf (GCC 16.1.0, static.grumpycoder.net build)
 #   build       make -C src/mips/openbios PREFIX=mipsel-none-elf FORMAT=elf32-littlemips
+#   patch       tools/patch_openbios_strtol.py: two immediates in strtol. uC-sdk
+#               takes the letters a-t for decimal digits, so atoi("12s5") was
+#               1285; retail stops at the letter. The hash below is the patched
+#               image. Run the script again after a re-pin, or drop it when
+#               uC-sdk has the fix.
 # Regenerating seeds after a re-pin (--extra is REQUIRED to keep the 5
 # empirically-discovered dispatch-miss seeds; without it they are silently
 # dropped and the regenerated set has 641 entries, not 646):
@@ -33,7 +38,7 @@ entry_pc     = "0xBFC00000"
 text_size    = "0x80000"
 
 [program.image]
-sha256          = "fabe498fbf224e4721f12f31b6f5fe0659205e341dc4e5c5f91b9bd1a1011c57"
+sha256          = "c34e232938c12f5eb310da8ee4d2c9a4e77635e9a69e068fe70e2e1946860c27"
 license         = "MIT"
 redistributable = true
 

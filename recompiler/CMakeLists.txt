@@ -1072,6 +1072,8 @@ if(BUILD_TESTING)
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bios_emitter_stamps.py
                 --cmake ${CMAKE_COMMAND})
         set_tests_properties(bios_emitter_stamps PROPERTIES TIMEOUT 0)
+        add_test(NAME openbios_strtol
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_openbios_strtol.py)
         find_program(_bios_compare_bash NAMES bash)
         find_program(_bios_compare_ninja NAMES ninja ninja-build)
         if(_bios_compare_bash AND _bios_compare_ninja)
