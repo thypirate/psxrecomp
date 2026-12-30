@@ -8,6 +8,7 @@
 #include "cpu_state.h"
 #include "dirty_ram_interp.h"
 #include "interrupts.h"
+#include "psx_bios_image.h"
 #include "psx_scheduler.h"
 
 #include <stdint.h>
@@ -41,6 +42,16 @@ void psx_icache_isc_store(uint32_t biu, uint32_t addr, uint32_t value) {
     (void)biu; (void)addr; (void)value; __builtin_trap();   /* SR.IsC is never set here */
 }
 #endif
+#ifndef PSX_STUBS_REAL_PGXP
+/* No BIOS backend is selected and no overlay is loaded: memory.c sees the empty
+ * image that psx_bios_backend.c starts with. test_pgxp_untracked_store.c brings
+ * its own copies of these. */
+PsxBiosImageInfo psx_bios_image;
+const PsxKernelBody *psx_bios_kernel_bodies;
+uint32_t psx_bios_kernel_body_count;
+void overlay_loader_active_write_check(uint32_t phys, uint32_t size) { (void)phys; (void)size; }
+#endif
+uint64_t g_vblank_raise_count;
 uint64_t psx_cycle_count;
 uint64_t s_frame_count;
 uint64_t psx_next_service_cycle;
@@ -114,6 +125,10 @@ void mdec_write(uint32_t a, uint32_t v) { (void)a; (void)v; }
 void gpu_write_gp0(uint32_t v) { (void)v; }
 void gpu_write_gp1(uint32_t v) { (void)v; }
 void gpu_set_gp0_source(uint32_t a) { (void)a; }
+/* GPU draw time (gpu_timing.c): the FIFO always has room, so DMA never waits. */
+void gpu_set_gp0_word_cycle(uint64_t cycle) { (void)cycle; }
+void gpu_clear_gp0_word_cycle(void) {}
+uint32_t gpu_dma_cycles_until_room(uint64_t now) { (void)now; return 0; }
 uint32_t gpu_read_gpuread(void) { return 0; }
 uint32_t spu_dma_read(void) { return 0; }
 void spu_dma_write(uint32_t w) { (void)w; }
