@@ -1788,10 +1788,14 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_executable(gpu_textured_dot_nw_shift_exec_test
         tests/test_gpu_textured_dot_nw_shift_exec.c
         src/psx_video_timing.c
-        src/gpu_timeline.c)
+        src/gpu_timeline.c
+        src/gpu_timing.c)
     target_include_directories(gpu_textured_dot_nw_shift_exec_test PRIVATE
         include
         src)
+    if(UNIX)
+        target_link_libraries(gpu_textured_dot_nw_shift_exec_test PRIVATE m)
+    endif()
     if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(gpu_textured_dot_nw_shift_exec_test PRIVATE
             -ffunction-sections -fdata-sections)
@@ -1808,7 +1812,8 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         tests/test_ws_auto_ui_untextured_exec.c
         src/ws_ui_group.c
         src/psx_video_timing.c
-        src/gpu_timeline.c)
+        src/gpu_timeline.c
+        src/gpu_timing.c)
     target_include_directories(ws_auto_ui_untextured_exec_test PRIVATE
         include
         src)
@@ -1826,7 +1831,7 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
 
     add_executable(gpu_native_ui_submission_test
         tests/test_gpu_native_ui_submission.c
-        src/ws_ui_group.c src/psx_video_timing.c src/gpu_timeline.c)
+        src/ws_ui_group.c src/psx_video_timing.c src/gpu_timeline.c src/gpu_timing.c)
     target_include_directories(gpu_native_ui_submission_test PRIVATE include src)
     if(UNIX)
         target_link_libraries(gpu_native_ui_submission_test PRIVATE m)
@@ -1841,8 +1846,12 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         tests/test_ws_shared_split_ui_exec.c
         src/ws_ui_group.c
         src/psx_video_timing.c
-        src/gpu_timeline.c)
+        src/gpu_timeline.c
+        src/gpu_timing.c)
     target_include_directories(ws_shared_split_ui_exec_test PRIVATE include src)
+    if(UNIX)
+        target_link_libraries(ws_shared_split_ui_exec_test PRIVATE m)
+    endif()
     if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(ws_shared_split_ui_exec_test PRIVATE
             -ffunction-sections -fdata-sections)
@@ -1854,7 +1863,8 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         tests/test_ws_local_view_margin.c
         src/ws_ui_group.c
         src/psx_video_timing.c
-        src/gpu_timeline.c)
+        src/gpu_timeline.c
+        src/gpu_timing.c)
     target_include_directories(ws_local_view_margin_test PRIVATE include src)
     if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(ws_local_view_margin_test PRIVATE
@@ -1867,7 +1877,8 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_executable(ws_cull_margin_width_test
         tests/test_ws_cull_margin_width.c
         src/psx_video_timing.c
-        src/gpu_timeline.c)
+        src/gpu_timeline.c
+        src/gpu_timing.c)
     target_include_directories(ws_cull_margin_width_test PRIVATE include src)
     if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(ws_cull_margin_width_test PRIVATE
@@ -1886,6 +1897,9 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         src/gpu_timeline.c
         src/gpu_timing.c)
     target_include_directories(depth24_present_hold_exec_test PRIVATE include src)
+    if(UNIX)
+        target_link_libraries(depth24_present_hold_exec_test PRIVATE m)
+    endif()
     if(MINGW)
         target_compile_options(depth24_present_hold_exec_test PRIVATE -flto)
         target_link_options(depth24_present_hold_exec_test PRIVATE -flto)
@@ -1943,20 +1957,25 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_executable(ws_view_anchor_test tests/test_ws_view_anchor.c)
     add_executable(ws_view_anchor_gpu_test tests/test_ws_view_anchor_gpu.c
         src/psx_video_timing.c
-        src/gpu_timeline.c)
+        src/gpu_timeline.c
+        src/gpu_timing.c)
     add_executable(native_wide_projection_test tests/test_native_wide_projection.c
         src/psx_video_timing.c
-        src/gpu_timeline.c)
+        src/gpu_timeline.c
+        src/gpu_timing.c)
     add_executable(pgxp_weld_test tests/test_pgxp_weld.c
         src/psx_video_timing.c
-        src/gpu_timeline.c)
+        src/gpu_timeline.c
+        src/gpu_timing.c)
     add_executable(ws_letterbox_band_test tests/test_ws_letterbox_band.c
         src/psx_video_timing.c
-        src/gpu_timeline.c)
+        src/gpu_timeline.c
+        src/gpu_timing.c)
     add_executable(gpu_render_pass_provenance_test tests/test_gpu_render_pass_provenance.c
         src/ws_ui_group.c
         src/psx_video_timing.c
-        src/gpu_timeline.c)
+        src/gpu_timeline.c
+        src/gpu_timing.c)
     foreach(_anchor_test ws_view_anchor ws_view_anchor_gpu native_wide_projection pgxp_weld ws_letterbox_band
                          gpu_render_pass_provenance)
         target_include_directories(${_anchor_test}_test PRIVATE include src)
@@ -1996,7 +2015,8 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_executable(ws_reveal_edge_exec_test
         tests/test_ws_reveal_edge_exec.c
         src/psx_video_timing.c
-        src/gpu_timeline.c)
+        src/gpu_timeline.c
+        src/gpu_timing.c)
     target_include_directories(ws_reveal_edge_exec_test PRIVATE include src)
     if(UNIX)
         target_link_libraries(ws_reveal_edge_exec_test PRIVATE m)

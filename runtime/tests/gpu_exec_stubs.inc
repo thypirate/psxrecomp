@@ -9,6 +9,7 @@ uint64_t psx_cycle_count;          /* gpu_timeline.c stamps notes with it */
 int g_exec_phase;
 int g_psx_render_pass_active;
 void psx_mod_counter_add(const char *name, uint32_t delta) { (void)name; (void)delta; }
+int psx_mod_host_output_scope(void) { return 0; }
 static int fixture_pgxp_enabled;
 int pgxp_enabled(void) { return fixture_pgxp_enabled; }
 static int fixture_pgxp_cpu_mode;
@@ -61,6 +62,24 @@ int pgxp_load_projection(uint32_t addr, uint32_t word, PGXPProjection *out) {
         return 1;
     }
     return 0;
+}
+/* No packet in these tests is marked by a title. */
+int pgxp_has_attached_projection(uint32_t addr, uint32_t word) { (void)addr; (void)word; return 0; }
+int pgxp_packet_requires_projection(uint32_t addr, uint32_t word) { (void)addr; (void)word; return 0; }
+/* The real rule (pgxp.cpp), over fixture_homogeneous. */
+PGXPPacketProjection pgxp_resolve_packet_projection(uint32_t addr, const uint32_t *words, unsigned count,
+                                                    unsigned stride, int available, int required,
+                                                    PGXPProjection *out, unsigned *missing) {
+    const PGXPPacketProjection unavailable = required ? PGXP_PACKET_DISCARD : PGXP_PACKET_FALLBACK;
+    if (!available) return unavailable;
+    for (unsigned i = 0; i < count; ++i) {
+        const unsigned index = 1 + stride * i;
+        if (!pgxp_load_projection(addr + 4 * index, words[index], &out[i])) {
+            if (missing) *missing = i;
+            return unavailable;
+        }
+    }
+    return PGXP_PACKET_PROJECT;
 }
 float pgxp_get_unclamped_depth(uint32_t addr, uint32_t word) {
     PGXPProjection projection;

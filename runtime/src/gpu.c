@@ -9360,7 +9360,11 @@ static void gpu_pass_scene_transfer(int restore) {
 #undef PASS_VALUE
 }
 
-static uint8_t  s_pass_regs[512];
+/* Room for gpu_snapshot_bytes(): 772 since it carries the draw timeline. A
+ * snapshot that does not fit refuses every render pass; the exec tests of
+ * gpu_pass_checkpoint_save fail then. */
+#define GPU_PASS_SNAPSHOT_CAP 1024u
+static uint8_t  s_pass_regs[GPU_PASS_SNAPSHOT_CAP];
 static uint32_t s_pass_regs_len;
 static uint32_t s_pass_poll_count;
 static int32_t  s_pass_doff_min, s_pass_doff_max;
@@ -9411,7 +9415,7 @@ void gpu_pass_checkpoint_restore(void) {
 
 /* FNV-1a over the checkpointed register set (PSX_RENDER_PASS_VERIFY). */
 uint64_t gpu_pass_state_hash(void) {
-    uint8_t buf[512];
+    uint8_t buf[GPU_PASS_SNAPSHOT_CAP];
     PstW w;
     uint64_t h = 1469598103934665603ULL;
     uint32_t n = gpu_snapshot_bytes();
