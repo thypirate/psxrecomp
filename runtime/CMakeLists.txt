@@ -1318,6 +1318,11 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
             $<IF:$<PLATFORM_ID:Darwin>,-Wl$<COMMA>-dead_strip,-Wl$<COMMA>--gc-sections>)
         target_link_libraries(pgxp_write_owned_store_test PRIVATE ZLIB::ZLIB)
         add_test(NAME pgxp_write_owned_store_test COMMAND pgxp_write_owned_store_test)
+        # dma.c reads the host clock with C11's timespec_get, which glibc hides
+        # from C99. The game targets ask for C11 too (runtime.cmake).
+        foreach(_dma_test psx_ram_runtime_map isc_store pgxp_untracked_store pgxp_write_owned_store)
+            target_compile_features(${_dma_test}_test PRIVATE c_std_11)
+        endforeach()
     endif()
 
     # Loadable BIOS backends (psx_bios_module.h): the host loader against
