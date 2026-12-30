@@ -653,6 +653,7 @@ defensive, for the state listed here.
 |---|---|---|---|
 | Fit / capped adaptive aspect | `psx_mod_set_adaptive_display_aspect` | off, cap 16:9 | every session |
 | World-scene predicate | `psx_mod_set_world_scene_predicate` | NULL | every session |
+| World scene decodes pictures with the MDEC | `psx_mod_set_world_scene_uses_mdec` | off | every session |
 | Retained-scene predicate | `psx_mod_set_retained_scene_predicate` | NULL | every session |
 | Adaptive backdrop preload | `psx_mod_set_adaptive_backdrop_preload` | 0 | every session |
 | Draw-distance clamps | `psx_mod_set_draw_distance_clamp` | off | every session |
