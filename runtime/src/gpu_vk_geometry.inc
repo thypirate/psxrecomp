@@ -81,7 +81,8 @@ static int create_geometry_resources(void) {
     pool.maxSets = VK_GEOMETRY_TEXTURES;
     pool.poolSizeCount = 1;
     pool.pPoolSizes = &size;
-    if (p_vkCreateDescriptorPool(s_dev, &pool, NULL, &s_geometry.pool) != VK_SUCCESS) goto fail;
+    VkResult result = p_vkCreateDescriptorPool(s_dev, &pool, NULL, &s_geometry.pool);
+    if (!vk_resource_result("vkCreateDescriptorPool", result)) goto fail;
     for (int i = 0; i < VK_GEOMETRY_TEXTURES; ++i) {
         VkGeometryTexture *texture = &s_geometry.textures[i];
         if (!create_geometry_image(&texture->image, VK_FORMAT_R16_UINT, 1,
@@ -91,7 +92,8 @@ static int create_geometry_resources(void) {
         alloc.descriptorPool = s_geometry.pool;
         alloc.descriptorSetCount = 1;
         alloc.pSetLayouts = &s_dsl_tex;
-        if (p_vkAllocateDescriptorSets(s_dev, &alloc, &texture->descriptor) != VK_SUCCESS) goto fail;
+        result = p_vkAllocateDescriptorSets(s_dev, &alloc, &texture->descriptor);
+        if (!vk_resource_result("vkAllocateDescriptorSets", result)) goto fail;
         VkDescriptorImageInfo image = {s_samp, texture->image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         write.dstSet = texture->descriptor;
@@ -116,14 +118,17 @@ static int create_geometry_resources(void) {
     framebuffer.width = VRAM_W * s_scale;
     framebuffer.height = VRAM_H * s_scale;
     framebuffer.layers = 1;
-    if (p_vkCreateFramebuffer(s_dev, &framebuffer, NULL, &s_geometry.framebuffer) != VK_SUCCESS) goto fail;
+    result = p_vkCreateFramebuffer(s_dev, &framebuffer, NULL, &s_geometry.framebuffer);
+    if (!vk_resource_result("vkCreateFramebuffer", result)) goto fail;
     void *mapped = NULL;
     if (!create_buffer_mapped((VkDeviceSize)VK_GEOMETRY_VERTICES * (sizeof(Vert) + sizeof(TexVert)),
             &s_geometry.vertices, &s_geometry.memory, &mapped)) goto fail;
     s_geometry.mapped = mapped;
     VkFenceCreateInfo fence = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     fence.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-    if (p_vkCreateFence(s_dev, &fence, NULL, &s_geometry.ready) == VK_SUCCESS) return 1;
+    result = p_vkCreateFence(s_dev, &fence, NULL, &s_geometry.ready);
+    if (result == VK_SUCCESS) return 1;
+    vk_fail("vkCreateFence", result);
 fail:
     vk_geometry_shutdown();
     s_geometry.failed = 1;
@@ -140,6 +145,7 @@ static VkGeometryTexture *geometry_texture(uint64_t id) {
 }
 
 uint64_t vk_geometry_snapshot(void) {
+    if (s_failed) return 0;
     if (!create_geometry_resources()) return 0;
     VkGeometryTexture *texture = NULL;
     for (int i = 0; i < VK_GEOMETRY_TEXTURES; ++i) {
@@ -163,6 +169,7 @@ uint64_t vk_geometry_snapshot(void) {
     img_to(cb, s_raw_img, &s_raw_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     img_to(cb, texture->image.image, &texture->image.layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     end_oneshot(cb);
+    if (s_failed) return 0;
     texture->references = 1;
     texture->id = s_geometry_next_id++;
     return texture->id;
@@ -210,8 +217,14 @@ static void geometry_tex_vertices(TexVert *out, const PsxPresentationTriangle *t
 
 int vk_geometry_render(const PsxPresentationTriangle *tri, uint32_t count,
                        const PsxPresentationMaterial *mat, uint32_t materials) {
-    if (!tri || !mat || !count || count > VK_GEOMETRY_VERTICES / 3 || !create_geometry_resources() ||
-        p_vkGetFenceStatus(s_dev, s_geometry.ready) != VK_SUCCESS) return 0;
+    if (s_failed || !tri || !mat || !count || count > VK_GEOMETRY_VERTICES / 3 ||
+        !create_geometry_resources()) return 0;
+    VkResult fence_status = p_vkGetFenceStatus(s_dev, s_geometry.ready);
+    if (fence_status == VK_NOT_READY) return 0;
+    if (fence_status != VK_SUCCESS) {
+        vk_fail("vkGetFenceStatus", fence_status);
+        return 0;
+    }
     int any_mask_check = 0;
     for (uint32_t i = 0; i < count; ++i) {
         if (tri[i].resource >= materials) return 0;
@@ -307,12 +320,12 @@ int vk_geometry_render(const PsxPresentationTriangle *tri, uint32_t count,
             push.filter = m->filter != 0; /* as native Vulkan draws: stable and xBR fall back to bilinear */
             for (int j = 0; j < 4; ++j) push.twin[j] = (m->texture_window >> (5 * j)) & 31;
             push.semipass = split ? 1 : 0;
-            bind_masked(cb, 1, 0, 0, check, mask);
+            if (!bind_masked(cb, 1, 0, 0, check, mask)) return 0;
             p_vkCmdPushConstants(cb, s_pl_tex, stages, 0, sizeof push, &push);
             p_vkCmdDraw(cb, vertices, 1, base, 0);
             if (split) {
                 push.semipass = 2;
-                bind_masked(cb, 1, 0, m->semi + 1, check, 1);
+                if (!bind_masked(cb, 1, 0, m->semi + 1, check, 1)) return 0;
                 p_vkCmdPushConstants(cb, s_pl_tex, stages, 0, sizeof push, &push);
                 p_vkCmdDraw(cb, vertices, 1, base, 0);
             }
@@ -326,7 +339,7 @@ int vk_geometry_render(const PsxPresentationTriangle *tri, uint32_t count,
                                                  ? (float)s_dither_mode : 0.f};
                 }
             const GeoPush push = {px_shift(), 0.f, 512.f};
-            bind_masked(cb, 0, 0, m->semi + 1, check, mask);
+            if (!bind_masked(cb, 0, 0, m->semi + 1, check, mask)) return 0;
             p_vkCmdPushConstants(cb, s_pl_geo, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof push, &push);
             p_vkCmdBindVertexBuffers(cb, 0, 1, &s_geometry.vertices, &flat_offset);
             p_vkCmdDraw(cb, vertices, 1, base, 0);
@@ -337,8 +350,13 @@ int vk_geometry_render(const PsxPresentationTriangle *tri, uint32_t count,
     img_to(cb, color->image, &color->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     end_oneshot(cb);
     s_geometry.output = 0;
-    if (p_vkResetFences(s_dev, 1, &s_geometry.ready) != VK_SUCCESS ||
-        !submit_work(s_geometry.ready)) {
+    VkResult reset = p_vkResetFences(s_dev, 1, &s_geometry.ready);
+    if (reset != VK_SUCCESS) {
+        vk_fail("vkResetFences", reset);
+        s_geometry.failed = 1;
+        return 0;
+    }
+    if (!submit_work(s_geometry.ready)) {
         s_geometry.failed = 1;
         return 0;
     }
@@ -349,8 +367,11 @@ int vk_geometry_render(const PsxPresentationTriangle *tri, uint32_t count,
 uint64_t vk_geometry_output_version(void) { return s_geometry.output; }
 
 int vk_geometry_output_ready(uint64_t version) {
-    return version && version == s_geometry.output && s_geometry.scale == s_scale &&
-           p_vkGetFenceStatus(s_dev, s_geometry.ready) == VK_SUCCESS;
+    if (s_failed || !version || version != s_geometry.output || s_geometry.scale != s_scale)
+        return 0;
+    VkResult result = p_vkGetFenceStatus(s_dev, s_geometry.ready);
+    if (result != VK_SUCCESS && result != VK_NOT_READY) vk_fail("vkGetFenceStatus", result);
+    return result == VK_SUCCESS;
 }
 
 int vk_geometry_wide_layout(int *wide_width, int *offset) {
@@ -377,9 +398,11 @@ static int vk_geometry_source(int x, int y, int w, int h, int wide_w, int wide_o
     int selected[4] = {0};
     s_geometry_wide_w = wide_w > 0 ? wide_w : 0;
     s_geometry_wide_off = wide_w > 0 ? wide_off : 0;
+    uint64_t provider_start = SDL_GetPerformanceCounter();
     const int provided = s_geometry_provider(s_geometry_provider_user, x, y, w, h,
                                              repeated && psx_present_host_late() ? 2 : repeated,
                                              selected);
+    s_perf_cur.provider_us += perf_elapsed_us(provider_start);
     s_geometry_wide_w = s_geometry_wide_off = 0;
     if (!provided || !s_geometry.output || s_geometry.scale != s_scale ||
         selected[0] < 0 || selected[1] < 0 || selected[2] != out_w || selected[3] != h ||
@@ -422,7 +445,7 @@ int vk_geometry_read_rgba(uint8_t *out, size_t capacity, int x, int y, int w, in
                           0, NULL, 1, &visible, 0, NULL);
     img_to(cb, color->image, &color->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     end_oneshot(cb);
-    gpu_sync();
+    if (!gpu_sync_reason(VK_WAIT_READ)) { free_staging(buffer, memory); return 0; }
     for (int row = 0; row < h; ++row)
         for (int col = 0; col < w; ++col)
             memcpy(out + ((size_t)row * w + col) * 4,

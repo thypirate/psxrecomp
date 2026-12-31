@@ -13,6 +13,8 @@
 static int failures, reuse_errors, next_handle = 100;
 static int live[TRACKED], owner[TRACKED], acquired[VK_FRAMES];
 static int create_calls, fail_create_at = -1;
+static int s_failed, s_recreate_swapchain;
+static VkResult reset_fence_result = VK_SUCCESS;
 static VkSemaphore submitted;
 static VkDevice s_dev;
 static VkQueue s_queue;
@@ -102,14 +104,32 @@ static VKAPI_ATTR VkResult VKAPI_CALL queue_present(VkQueue queue, const VkPrese
     return VK_SUCCESS;
 }
 
+static VKAPI_ATTR VkResult VKAPI_CALL reset_fences(
+    VkDevice device, uint32_t count, const VkFence* fences) {
+    (void)device;
+    CHECK(count == 1 && (fences[0] == s_fence[0] || fences[0] == s_fence[1]));
+    return reset_fence_result;
+}
+
 static PFN_vkCreateSemaphore p_vkCreateSemaphore = create_semaphore;
 static PFN_vkDestroySemaphore p_vkDestroySemaphore = destroy_semaphore;
 static PFN_vkEndCommandBuffer p_vkEndCommandBuffer = end_commands;
+static PFN_vkResetFences p_vkResetFences = reset_fences;
 static PFN_vkQueueSubmit p_vkQueueSubmit = queue_submit;
 static PFN_vkQueuePresentKHR p_vkQueuePresentKHR = queue_present;
 static uint64_t SDL_GetPerformanceCounter(void) { return 1; }
 static uint64_t perf_elapsed_us(uint64_t start) { (void)start; return 0; }
 static int vk_die(const char* message) { (void)message; return 0; }
+static void vk_fail(const char* operation, VkResult result) {
+    (void)operation;
+    (void)result;
+    s_failed = 1;
+}
+static int vk_resource_result(const char* operation, VkResult result) {
+    if (result == VK_SUCCESS) return 1;
+    if (result == VK_ERROR_DEVICE_LOST) vk_fail(operation, result);
+    return 0;
+}
 void psx_video_telemetry_compose(int a, int b, int c, int d, int e, int f, int g, int h) {
     (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h;
 }
