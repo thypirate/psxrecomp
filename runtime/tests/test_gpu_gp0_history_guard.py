@@ -306,6 +306,10 @@ int gl_renderer_projective_supported(void) { abort(); }
 void gl_renderer_draw_projected_triangle(const PSXProjectedVertex vertices[3],
     uint16_t texpage, uint16_t cx, uint16_t cy, int raw, int semi, int perspective)
 { (void)vertices; (void)texpage; (void)cx; (void)cy; (void)raw; (void)semi; (void)perspective; abort(); }
+int vk_renderer_projective_supported(void) { abort(); }
+void vk_renderer_draw_projected_triangle(const PSXProjectedVertex vertices[3],
+    uint16_t texpage, uint16_t cx, uint16_t cy, int raw, int semi, int perspective)
+{ (void)vertices; (void)texpage; (void)cx; (void)cy; (void)raw; (void)semi; (void)perspective; abort(); }
 void gl_renderer_note_wide_triangle_recovery(int enabled)
 { if (enabled) abort(); }
 /* Smooth motion vertex sources are an OpenGL path: never reached here. */

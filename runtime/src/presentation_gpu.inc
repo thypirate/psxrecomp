@@ -306,6 +306,7 @@ static uint64_t presentation_display_tick(void *user, uint64_t now) {
 /* Wide layout of the present a provider is serving; zero outside a call. */
 static int s_pgpu_wide_w,s_pgpu_wide_off;
 int psx_presentation_gpu_wide_layout(int *wide_width,int *offset) {
+    PGPU_VULKAN_RETURN(vk_geometry_wide_layout(wide_width,offset));
     if(wide_width)*wide_width=s_pgpu_wide_w;
     if(offset)*offset=s_pgpu_wide_off;
     return s_pgpu_wide_w>0;

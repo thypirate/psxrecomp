@@ -39,6 +39,8 @@
  * backend so the runtime still builds and simply falls back to software. */
 int  vk_renderer_init_context(struct SDL_Window *win) { (void)win; return 0; }
 void vk_renderer_shutdown(void) {}
+int  vk_renderer_projective_supported(void) { return 0; }
+void vk_renderer_draw_projected_triangle(const PSXProjectedVertex v[3],uint16_t t,uint16_t x,uint16_t y,int r,int s,int p){(void)v;(void)t;(void)x;(void)y;(void)r;(void)s;(void)p;}
 int  vk_renderer_present_vram(int a,int b,int c,int d,int e,int f){(void)a;(void)b;(void)c;(void)d;(void)e;(void)f;return 0;}
 int  vk_renderer_present_wide(int a,int b,int c,int d){(void)a;(void)b;(void)c;(void)d;return 0;}
 void vk_renderer_present_cpu(const uint32_t*p,int w,int h,int l,int f){(void)p;(void)w;(void)h;(void)l;(void)f;}
@@ -337,6 +339,7 @@ static VkImageLayout  s_wide_layout[VK_WIDE_MAX_SURF];
 static int            s_wide_base[VK_WIDE_MAX_SURF] = { -1, -1, -1, -1 };
 static int            s_wide_w = 0;        /* wide width (native px); 0 = disabled */
 static int            s_wide_offset = 0;   /* centering OFFSET (native px) */
+static int            view_enabled, view_shift, view_pad_left, view_pad_right;
 static int            s_wide_cur = -1;     /* active mirror surface index, -1 = none */
 static int            s_wide_cur_base = 0;
 static void wide_free_all(void);           /* defined with the wide helpers below */
@@ -1613,7 +1616,7 @@ int vk_renderer_init_context(SDL_Window *win) {
 static void cpres_cache_free(void);   /* fwd: CPU-present resource cache */
 static void osd_staging_free(void);
 static void vk_geometry_shutdown(void);
-static int vk_geometry_source(int x, int y, int w, int h, int force_4_3,
+static int vk_geometry_source(int x, int y, int w, int h, int wide_w, int wide_off,
                               int crop[4], VkImage *image, VkImageView *view,
                               VkImageLayout **layout);
 void vk_renderer_shutdown(void) {
@@ -2110,8 +2113,8 @@ int vk_renderer_present_vram(int disp_x, int disp_y, int w, int h,
     VkImage image = s_vram_img;
     VkImageView view = s_vram_view;
     VkImageLayout *layout = &s_vram_layout;
-    const int generated = vk_geometry_source(disp_x, disp_y, w, h, force_4_3,
-                                              crop, &image, &view, &layout);
+    const int generated = vk_geometry_source(disp_x, disp_y, w, h, 0, 0,
+                                             crop, &image, &view, &layout);
     flush_cpu_upload();   /* displayed VRAM may include pending CPU writes */
     flush_tex_batch(); flush_geometry(); gpu_sync();   /* drain all draws; VRAM in TRANSFER_SRC */
     VkImage sc; VkCommandBuffer cb; uint32_t idx, fr;
@@ -2286,6 +2289,16 @@ int vk_renderer_present_wide(int disp_x, int disp_y, int disp_h, int linear) {
     for (int k = 0; k < VK_WIDE_MAX_SURF; k++)
         if (s_wide_img[k] && s_wide_base[k] == disp_x) { i = k; break; }
     if (i < 0) return 0;
+    /* A title presentation provider (presentation_gpu.h) may supply this frame
+     * in the wide layout: native x maps to x - disp_x + offset in its target. */
+    int crop[4] = {0, disp_y, s_wide_w, disp_h};
+    VkImage image = s_wide_img[i];
+    VkImageView view = s_wide_view[i];
+    VkImageLayout *layout = &s_wide_layout[i];
+    const int generated = vk_geometry_source(disp_x, disp_y, gpu_ws_display_width(), disp_h,
+                                             s_wide_w, s_wide_offset + view_shift,
+                                             crop, &image, &view, &layout);
+    const int columns = generated ? VRAM_W : s_wide_w;   /* of the source image */
     flush_cpu_upload();
     flush_tex_batch(); flush_geometry(); gpu_sync();
     VkImage sc; VkCommandBuffer cb; uint32_t idx, fr;
@@ -2299,13 +2312,14 @@ int vk_renderer_present_wide(int disp_x, int disp_y, int disp_h, int linear) {
               4 * s_wide_w, 3 * native_w, dst);
 
     /* Opaque shader present first (see pp_draw); blit only as the fallback. */
-    img_to(cb, s_wide_img[i], &s_wide_layout[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    int drawn = pp_draw(cb, idx, fr, s_wide_view[i], linear, dst,
-                        0.0f, disp_y / (float)VRAM_H,
-                        1.0f, (disp_y + disp_h) / (float)VRAM_H);
+    img_to(cb, image, layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    int drawn = pp_draw(cb, idx, fr, view, linear, dst,
+                        crop[0] / (float)columns, crop[1] / (float)VRAM_H,
+                        (crop[0] + s_wide_w) / (float)columns, (crop[1] + disp_h) / (float)VRAM_H);
     if (drawn) {
-        img_to(cb, s_wide_img[i], &s_wide_layout[i], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        if (!generated) img_to(cb, image, layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         finish_present(cb, sc, idx, fr);
+        s_perf_cur.generated = (uint32_t)generated;
         perf_snapshot_present();
         return 1;
     }
@@ -2315,26 +2329,27 @@ int vk_renderer_present_wide(int disp_x, int disp_y, int disp_h, int linear) {
                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
     sc_clear_black(cb, sc);
 
-    img_to(cb, s_wide_img[i], &s_wide_layout[i], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    img_to(cb, image, layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
 
-    int sy0 = disp_y * S, sy1 = (disp_y + disp_h) * S;
+    int sy0 = crop[1] * S, sy1 = (crop[1] + disp_h) * S;
     if (sy0 < 0) sy0 = 0;
     if (sy1 > VRAM_H * S) sy1 = VRAM_H * S;
     VkImageBlit blit = {0};
     blit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     blit.srcSubresource.layerCount = 1;
-    blit.srcOffsets[0].x = 0;              blit.srcOffsets[0].y = sy0;
-    blit.srcOffsets[1].x = s_wide_w * S;   blit.srcOffsets[1].y = sy1;
+    blit.srcOffsets[0].x = crop[0] * S;                blit.srcOffsets[0].y = sy0;
+    blit.srcOffsets[1].x = (crop[0] + s_wide_w) * S;   blit.srcOffsets[1].y = sy1;
     blit.srcOffsets[1].z = 1;
     blit.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     blit.dstSubresource.layerCount = 1;
     blit.dstOffsets[0] = dst[0]; blit.dstOffsets[1] = dst[1];
-    p_vkCmdBlitImage(cb, s_wide_img[i], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+    p_vkCmdBlitImage(cb, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                      sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                      1, &blit, linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
-    img_to(cb, s_wide_img[i], &s_wide_layout[i], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    if (!generated) img_to(cb, image, layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
 
     finish_present(cb, sc, idx, fr);
+    s_perf_cur.generated = (uint32_t)generated;
     perf_snapshot_present();
     return 1;
 }
@@ -3001,7 +3016,6 @@ static void set_vp_scissor(VkCommandBuffer cb) {
 /* ---- native-wide compositor helpers ------------------------------------- */
 /* X-translation (native px) from canonical VRAM space into the active wide
  * surface: local_x = vram_x - base_x + OFFSET. Same as GL/SW wide_dx(). */
-static int view_enabled, view_shift, view_pad_left, view_pad_right;
 static int wide_dx(void) { return s_wide_offset + view_shift - s_wide_cur_base; }
 
 static void wide_free_all(void) {
@@ -3081,6 +3095,25 @@ static int wide_surf_for(int base_x) {
     return -1;  /* more distinct buffers than VK_WIDE_MAX_SURF — shouldn't happen */
 }
 
+/* Native-wide split screen: a draw area that is exactly the left or the right
+ * half of the canonical frame keeps its inner edge in the wide surface, so one
+ * player's view cannot spill over the other's (GL twin: wide_split_cols).
+ * x0/x1: wide-local native columns, [x0, x1). */
+static void wide_split_cols(int *x0, int *x1) {
+    const int native_w = s_wide_w - 2 * s_wide_offset;
+    if (native_w >= 2 && !(native_w & 1)) {
+        const int half = native_w / 2;
+        const int l = s_da_x1 - s_wide_cur_base, r = s_da_x2 + 1 - s_wide_cur_base;
+        const int dx = s_wide_offset + view_shift;   /* base-relative VRAM -> wide-local */
+        if (l == 0 && r == half) {
+            if (*x1 > r + dx) *x1 = r + dx;          /* left half: stop at the split */
+        } else if (l == half && r == native_w) {
+            if (*x0 < l + dx) *x0 = l + dx;          /* right half: start at the split */
+        }
+    }
+    if (*x1 < *x0) *x1 = *x0;
+}
+
 /* Begin the mirror render pass on the active wide surface inside an already-
  * recording one-shot CB (canonical pass already ended). Sets the wide viewport
  * and the mirror scissor: FULL width X (the margins are the point) but the
@@ -3117,8 +3150,9 @@ static void wide_pass_begin(VkCommandBuffer cb) {
     int y1 = s_da_y1 < 0 ? 0 : s_da_y1;
     int y2 = s_da_y2 >= VRAM_H ? VRAM_H - 1 : s_da_y2;
     int hh = y2 - y1 + 1; if (hh < 0) hh = 0;
-    VkRect2D sc = { { view_pad_left * S, y1 * S },
-        { (uint32_t)((s_wide_w - view_pad_left - view_pad_right) * S), (uint32_t)(hh * S) } };
+    int x0 = view_pad_left, x1 = s_wide_w - view_pad_right;
+    wide_split_cols(&x0, &x1);
+    VkRect2D sc = { { x0 * S, y1 * S }, { (uint32_t)((x1 - x0) * S), (uint32_t)(hh * S) } };
     p_vkCmdSetScissor(cb, 0, 1, &sc);
 }
 
@@ -3253,7 +3287,9 @@ static void vkb_set_perspective_triangle(int enabled, float q0, float q1, float 
 }
 /* The override describes exactly one triangle; drop it once submitted so a
  * later prim can never inherit it. */
-static inline void precise_consumed(void) { s_pc_valid = 0; s_pq_valid = 0; }
+static int   s_projected_uv_valid;   /* fractional texture corners of a clipped triangle */
+static float s_projected_u[3], s_projected_v[3];
+static inline void precise_consumed(void) { s_pc_valid = 0; s_pq_valid = 0; s_projected_uv_valid = 0; }
 
 /* Position a vertex: the sub-pixel value when geometry_correction supplied one
  * for this triangle, else the integer GP0 position. */
@@ -3485,7 +3521,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
                                   uint16_t clut_x, uint16_t clut_y, int rawtex,
                                   int semi, const int *lim) {
     if (!s_ready) return;
-    const int is_rect = lim != NULL;
+    const int is_rect = lim != NULL && !s_projected_uv_valid;
     /* One texel per pixel: no filter, as in the GL backend. A position tracked
      * from plain integers is that integer. */
     int pixel_copy = psx_uv_tri_pixel_copy(xs, ys, us, vs, texpage, (unsigned)(s_tw_mask_x | s_tw_mask_y));
@@ -3541,7 +3577,8 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
         float *vp = s_tmap[s_tbase + s_tcount + i].v;
         vp[0] = s_pc_valid ? s_pc_x[i] : (float)xs[i];
         vp[1] = s_pc_valid ? s_pc_y[i] : (float)ys[i];
-        vp[2] = (float)us[i];   vp[3] = (float)vs[i];
+        vp[2] = s_projected_uv_valid && !pixel_copy ? s_projected_u[i] : (float)us[i];
+        vp[3] = s_projected_uv_valid && !pixel_copy ? s_projected_v[i] : (float)vs[i];
         vp[4] = col[i*3+0];     vp[5] = col[i*3+1];     vp[6] = col[i*3+2]; vp[7] = 1.0f;
         vp[8]  = (float)base_x;  vp[9]  = (float)base_y;
         vp[10] = (float)clut_x;  vp[11] = (float)clut_y;
@@ -3562,6 +3599,48 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
     if (bx1 > s_da_x2) bx1 = s_da_x2; if (by1 > s_da_y2) by1 = s_da_y2;
     rect_add(&s_pack_dirty, bx0, by0, bx1, by1);
     s_gpu_dirty = 1;
+}
+
+/* RGB888 scanout reads CPU VRAM, which only integer packets can fill. */
+int vk_renderer_projective_supported(void) {
+    return s_ready && !s_depth24_skip_up;
+}
+
+/* GL twin: gl_renderer_draw_projected_triangle. */
+void vk_renderer_draw_projected_triangle(const PSXProjectedVertex vertices[3], uint16_t texpage,
+                                         uint16_t clut_x, uint16_t clut_y, int raw, int semi,
+                                         int perspective) {
+    PSXProjectedVertex polygon[12];
+    const int wide = s_wide_cur >= 0;
+    const double left = (wide ? fmin(s_da_x1, -wide_dx()) : s_da_x1) - 1.0;
+    const double right = (wide ? fmax(s_da_x2 + 1, s_wide_w - wide_dx()) : s_da_x2 + 1) + 1.0;
+    const int n = psx_projective_clip_triangle(vertices, polygon, left, right,
+                                               s_da_y1 - 1.0, s_da_y2 + 1.0);
+    int limits[4] = { (int)vertices[0].u, (int)vertices[0].v,
+                      (int)vertices[0].u, (int)vertices[0].v };
+    for (int i = 1; i < 3; ++i) {
+        if (vertices[i].u < limits[0]) limits[0] = (int)vertices[i].u;
+        if (vertices[i].v < limits[1]) limits[1] = (int)vertices[i].v;
+        if (vertices[i].u > limits[2]) limits[2] = (int)vertices[i].u;
+        if (vertices[i].v > limits[3]) limits[3] = (int)vertices[i].v;
+    }
+    for (int k = 1; k + 1 < n; ++k) {
+        const PSXProjectedVertex v[3] = { polygon[0], polygon[k], polygon[k + 1] };
+        int xs[3], ys[3], us[3], vs[3];
+        float col[9];
+        s_pc_valid = 1; s_pq_valid = perspective; s_projected_uv_valid = 1;
+        for (int i = 0; i < 3; ++i) {
+            s_pc_x[i] = (float)(v[i].x / v[i].z);
+            s_pc_y[i] = (float)(v[i].y / v[i].z);
+            s_pq[i] = (float)(1.0 / v[i].z);
+            s_projected_u[i] = (float)v[i].u; s_projected_v[i] = (float)v[i].v;
+            xs[i] = (int)floorf(s_pc_x[i]); ys[i] = (int)floorf(s_pc_y[i]);
+            us[i] = (int)v[i].u; vs[i] = (int)v[i].v;
+            col[i*3+0] = (float)v[i].r; col[i*3+1] = (float)v[i].g; col[i*3+2] = (float)v[i].b;
+        }
+        gpu_textured_triangle(xs, ys, us, vs, col, texpage, clut_x, clut_y, raw, semi, limits);
+    }
+    precise_consumed();
 }
 
 static void gpu_textured_rect(int x,int y,int w,int h, int u0,int v0,int u1,int v1,

@@ -427,9 +427,10 @@ void psx_mod_set_native_wide_near_clip(int enabled);
  * vertex words carry a PGXP projection record (exact GTE word transport or
  * psx_mod_pgxp_attach_projection) and that has a vertex nearer than the
  * projection's near plane, or a saturated SX/SY, is clipped in homogeneous
- * space and drawn on the OpenGL renderer instead of the hardware's clamped
- * coordinates (which the size limit rejects, leaving holes next to the
- * camera). Packets without records keep the stock path. Render-only. */
+ * space and drawn on the OpenGL and Vulkan renderers instead of the
+ * hardware's clamped coordinates (which the size limit rejects, leaving holes
+ * next to the camera). Packets without records keep the stock path.
+ * Render-only. */
 void psx_mod_set_near_clip(int enabled);
 int psx_mod_near_clip_enabled(void);
 /* Bind render-only NCLIP branch consumers to full instruction words. These

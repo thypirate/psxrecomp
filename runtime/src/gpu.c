@@ -12,6 +12,7 @@
 
 #include "gpu.h"
 #include "gpu_gl_renderer.h"
+#include "gpu_vk_renderer.h"
 #include "mod_texture_banks.h"
 #include "display_scanout.h"
 #include "pgxp.h"
@@ -5253,10 +5254,15 @@ int gpu_ws_native_wide_projection_correction(uint64_t *vertices) {
     return s_native_wide_projection_correction;
 }
 
+/* The renderers that draw a title's near-clipped packets. */
+static int near_clip_renderer_ready(void) {
+    if (gr_backend() == GR_BACKEND_VULKAN) return vk_renderer_projective_supported();
+    return gr_backend() == GR_BACKEND_OPENGL && gl_renderer_projective_supported_any_target();
+}
+
 static int gpu_ws_projective_enabled(void) {
     if (s_near_clip)
-        return pgxp_projection_tracking() && gr_backend() == GR_BACKEND_OPENGL &&
-            gl_renderer_projective_supported_any_target();
+        return pgxp_projection_tracking() && near_clip_renderer_ready();
     return pgxp_projection_tracking() && s_native_wide_projection_correction && ws_native_wide_active() &&
         ws_nw_extra() > 0 && gr_backend() == GR_BACKEND_OPENGL &&
         gl_renderer_projective_supported();
@@ -6226,11 +6232,14 @@ static int native_wide_projective_draw(void) {
     const uint16_t tpage=gp0_cmd_buf[2+stride]>>16;
     set_tpage_from_poly(tpage);
     const int semi=(op&2u)?(int)semi_transparency:-1;
-    gl_renderer_draw_projected_triangle(vertices,tpage&0x1ff,
+    void (*const draw)(const PSXProjectedVertex[3],uint16_t,uint16_t,uint16_t,int,int,int)=
+        gr_backend()==GR_BACKEND_VULKAN ? vk_renderer_draw_projected_triangle
+                                        : gl_renderer_draw_projected_triangle;
+    draw(vertices,tpage&0x1ff,
         (clut&63)*16,(clut>>6)&511,op&1u,semi,render_projective || s_texture_correction_enabled);
     if (n==4) {
         const PSXProjectedVertex second[3]={vertices[2],vertices[1],vertices[3]};
-        gl_renderer_draw_projected_triangle(second,tpage&0x1ff,
+        draw(second,tpage&0x1ff,
             (clut&63)*16,(clut>>6)&511,op&1u,semi,render_projective || s_texture_correction_enabled);
     }
     return 1;
