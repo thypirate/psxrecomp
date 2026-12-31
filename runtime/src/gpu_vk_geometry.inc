@@ -1,6 +1,6 @@
 /* Private source-geometry output. Textures are retained copies of raw VRAM.
  * Only the swapchain present consumes the resulting color attachment. */
-enum { VK_GEOMETRY_TEXTURES = 4, VK_GEOMETRY_VERTICES = 192000 };
+enum { VK_GEOMETRY_TEXTURES = 16, VK_GEOMETRY_VERTICES = 192000 };
 typedef struct VkGeometryImage {
     VkImage image;
     VkDeviceMemory memory;
@@ -26,8 +26,10 @@ static struct {
     VkFence ready;
     uint64_t output;
     int scale, failed, have_display;
-    int display[4];
+    int display[5]; /* x, y, w, h, wide width (0: native-width present) */
 } s_geometry;
+/* Wide layout of the present a provider is serving; zero outside a call. */
+static int s_geometry_wide_w, s_geometry_wide_off;
 static uint64_t s_geometry_next_id = 1;
 static PsxPresentationProvider s_geometry_provider;
 static void *s_geometry_provider_user;
@@ -217,8 +219,7 @@ int vk_geometry_render(const PsxPresentationTriangle *tri, uint32_t count,
         if (m->semi < -1 || m->semi > 3 || m->clip[0] < 0 || m->clip[1] < 0 ||
             m->clip[2] < m->clip[0] || m->clip[3] < m->clip[1] ||
             m->clip[2] >= VRAM_W || m->clip[3] >= VRAM_H) return 0;
-        if ((m->flags & PSX_PRESENTATION_TEXTURED) &&
-            (!geometry_texture(m->texture_version) || m->filter > 1)) return 0;
+        if ((m->flags & PSX_PRESENTATION_TEXTURED) && !geometry_texture(m->texture_version)) return 0;
         if (m->flags & PSX_PRESENTATION_MASK_CHECK) any_mask_check = 1;
         for (int j = 0; j < 3; ++j) {
             const PsxPresentationDrawVertex *v = &tri[i].vertices[j];
@@ -303,7 +304,7 @@ int vk_geometry_render(const PsxPresentationTriangle *tri, uint32_t count,
             push.shift = px_shift();
             push.xhalf = 512.f;
             push.maskset = mask;
-            push.filter = m->filter;
+            push.filter = m->filter != 0; /* as native Vulkan draws: stable and xBR fall back to bilinear */
             for (int j = 0; j < 4; ++j) push.twin[j] = (m->texture_window >> (5 * j)) & 31;
             push.semipass = split ? 1 : 0;
             bind_masked(cb, 1, 0, 0, check, mask);
@@ -352,20 +353,37 @@ int vk_geometry_output_ready(uint64_t version) {
            p_vkGetFenceStatus(s_dev, s_geometry.ready) == VK_SUCCESS;
 }
 
-static int vk_geometry_source(int x, int y, int w, int h, int force_4_3, int crop[4],
+int vk_geometry_wide_layout(int *wide_width, int *offset) {
+    if (wide_width) *wide_width = s_geometry_wide_w;
+    if (offset) *offset = s_geometry_wide_off;
+    return s_geometry_wide_w > 0;
+}
+
+/* Ask the provider for this present. It draws its own output during the call,
+ * so an earlier one is no precondition; gpu_sync() in the present waits for it.
+ * It is asked on every present, a new display region included (repeated == 0):
+ * it counts them. wide_w > 0: a native-wide present, wide_w columns with the
+ * native display at column wide_off; the crop must then be wide_w wide. */
+static int vk_geometry_source(int x, int y, int w, int h, int wide_w, int wide_off, int crop[4],
                               VkImage *image, VkImageView *view, VkImageLayout **layout) {
-    if (!s_geometry_provider) return 0;
-    const int display[] = {x, y, w, h};
+    if (!s_geometry_provider || !s_ready) return 0;
+    const int out_w = wide_w > 0 ? wide_w : w;
+    if (out_w > VRAM_W) return 0;
+    const int display[] = {x, y, w, h, wide_w > 0 ? wide_w : 0};
     const int repeated = s_geometry.have_display &&
                          memcmp(s_geometry.display, display, sizeof display) == 0;
     memcpy(s_geometry.display, display, sizeof display);
-    s_geometry.have_display = !force_4_3;
+    s_geometry.have_display = 1;
     int selected[4] = {0};
-    if (!repeated || force_4_3 || !vk_geometry_output_ready(s_geometry.output) ||
-        !s_geometry_provider(s_geometry_provider_user, x, y, w, h,
-                             psx_present_host_late() ? 2 : 1, selected) ||
-        selected[0] < 0 || selected[1] < 0 || selected[2] != w || selected[3] != h ||
-        selected[0] > VRAM_W - w || selected[1] > VRAM_H - h) return 0;
+    s_geometry_wide_w = wide_w > 0 ? wide_w : 0;
+    s_geometry_wide_off = wide_w > 0 ? wide_off : 0;
+    const int provided = s_geometry_provider(s_geometry_provider_user, x, y, w, h,
+                                             repeated && psx_present_host_late() ? 2 : repeated,
+                                             selected);
+    s_geometry_wide_w = s_geometry_wide_off = 0;
+    if (!provided || !s_geometry.output || s_geometry.scale != s_scale ||
+        selected[0] < 0 || selected[1] < 0 || selected[2] != out_w || selected[3] != h ||
+        selected[0] > VRAM_W - out_w || selected[1] > VRAM_H - h) return 0;
     memcpy(crop, selected, sizeof selected);
     *image = s_geometry.color.image;
     *view = s_geometry.color.view;

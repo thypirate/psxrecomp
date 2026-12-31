@@ -13,11 +13,22 @@
  * The backend supplies its vtable through vk_backend_get() (NULL until a context
  * is created and the pipeline is ready). */
 
+#include "gpu_projective_clip.h"
+#include <stdint.h>
+
 struct SDL_Window;
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* Title near clip (psx_mod_set_near_clip), as the OpenGL backend has it: a
+ * textured triangle from its signed homogeneous corners, clipped against the
+ * camera plane and drawn in order with the packets around it. */
+int  vk_renderer_projective_supported(void);
+void vk_renderer_draw_projected_triangle(const PSXProjectedVertex vertices[3],
+                                         uint16_t texpage, uint16_t clut_x, uint16_t clut_y,
+                                         int raw, int semi, int perspective);
 
 /* Create the Vulkan instance/device/swapchain on a window made with
  * SDL_WINDOW_VULKAN.  Returns 1 on success, 0 to fall back to software. */

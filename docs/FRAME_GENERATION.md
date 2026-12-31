@@ -29,9 +29,11 @@ between adjacent complete scenes. The ordinary repeated-buffer presentation can
 select that output after a nonblocking completion check. A missing or late pair
 keeps the native presentation deadline. This supplies the fixed 60 FPS pilot.
 Vulkan can also present the fixed midpoint using private color and depth-stencil
-attachments and ordered copies of raw VRAM for its retained textures. The
-ordinary Vulkan present selects an intermediate only when its fence is ready
-and the display region repeats.
+attachments and ordered copies of raw VRAM for its retained textures. As on
+OpenGL, every canonical and native-wide present asks the provider, which may
+draw the intermediate during that call; the present then waits for the GPU
+before it shows it. Vulkan has no PGXP depth buffer, so an intermediate keeps
+the list order there, like the native Vulkan picture.
 
 The opt-in display-rate pilot (`PSX_GEOMETRY_DISPLAY_RATE=1`) requires OpenGL
 with the render and present threads active and a title with a scene provider.

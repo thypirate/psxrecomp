@@ -13,6 +13,7 @@ int vk_geometry_render(const PsxPresentationTriangle *triangles, uint32_t count,
                        const PsxPresentationMaterial *materials, uint32_t material_count);
 uint64_t vk_geometry_output_version(void);
 int vk_geometry_output_ready(uint64_t version);
+int vk_geometry_wide_layout(int *wide_width, int *offset);
 int vk_geometry_read_rgba(uint8_t *out, size_t capacity, int x, int y, int w, int h);
 
 #endif

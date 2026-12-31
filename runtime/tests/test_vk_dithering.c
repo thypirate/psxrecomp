@@ -202,6 +202,145 @@ static void masks(int mode) {
     backend->set_semi_transparency(0, 0);
 }
 
+static int host_late;
+int psx_present_host_late(void) { return host_late; }
+
+static struct {
+    int calls, repeated, wide_w, wide_off, crop_w;
+} asked;
+
+static int first_output_provider(void *user, int x, int y, int w, int h, int repeated, int crop[4]) {
+    (void)user;
+    PsxPresentationMaterial mat = {0};
+    PsxPresentationTriangle tri = {0};
+    ++asked.calls;
+    asked.repeated = repeated;
+    if (!vk_geometry_wide_layout(&asked.wide_w, &asked.wide_off)) asked.wide_w = asked.wide_off = 0;
+    mat.semi = -1;
+    mat.clip[2] = WIDTH - 1;
+    mat.clip[3] = HEIGHT - 1;
+    mat.flags = PSX_PRESENTATION_TEXTURED;
+    mat.filter = 2; /* no Vulkan shader for it: drawn bilinear, never refused */
+    mat.texture_version = vk_geometry_snapshot();
+    mat.texpage = 0x108;
+    tri.flags = PSX_PRESENTATION_AFFINE_UV;
+    for (int i = 0; i < 3; ++i) {
+        tri.vertices[i].x = i == 1 ? 64 : 0;
+        tri.vertices[i].y = i == 2 ? 64 : 0;
+        tri.vertices[i].reciprocal_z = 1;
+    }
+    int ok = vk_geometry_render(&tri, 1, &mat, 1);
+    vk_geometry_release(mat.texture_version);
+    crop[0] = asked.wide_w ? 0 : x;
+    crop[1] = y;
+    crop[2] = asked.crop_w ? asked.crop_w : asked.wide_w ? asked.wide_w : w;
+    crop[3] = h;
+    return ok;
+}
+
+static int present_source(int wide_w, int wide_off, int crop[4]) {
+    VkImage image = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    VkImageLayout *layout = NULL;
+    int ok = vk_geometry_source(0, 0, 256, 240, wide_w, wide_off, crop, &image, &view, &layout);
+    gpu_sync(); /* as both presents do before they sample the picture */
+    return ok && image && view && layout;
+}
+
+/* Only the provider makes an output, so the first present must already ask it. */
+static void provider_presents(void) {
+    int crop[4] = {0}, wide = 0, off = 0;
+    vk_geometry_set_provider(first_output_provider, NULL);
+    check(!s_geometry.output, "no output before the first present");
+    check(present_source(0, 0, crop),
+          "first present uses the provider's output");
+    check(asked.calls == 1 && asked.repeated == 0 && asked.wide_w == 0, "first present is a new region");
+    check(present_source(0, 0, crop) && asked.calls == 2 &&
+              asked.repeated == 1, "second present repeats the region");
+    host_late = 1;
+    check(present_source(0, 0, crop) && asked.calls == 3 &&
+              asked.repeated == 2, "a late host is reported on a repeat");
+    check(present_source(320, 32, crop) && asked.calls == 4 &&
+              asked.repeated == 0 && asked.wide_w == 320 && asked.wide_off == 32 && crop[2] == 320,
+          "wide present reports its layout");
+    host_late = 0;
+    check(!vk_geometry_wide_layout(&wide, &off) && !wide && !off, "no layout outside a present");
+    asked.crop_w = 256;
+    check(!present_source(320, 32, crop) && asked.calls == 5,
+          "wide present refuses a native-width crop");
+    asked.crop_w = 0;
+    vk_geometry_set_provider(NULL, NULL);
+    check(!present_source(0, 0, crop) && asked.calls == 5,
+          "no provider, no output");
+}
+
+static int wide_green(int column, int row) {
+    enum { WIDE = 426 };
+    int width = WIDE * s_scale, green = -1;
+    uint32_t *pixels = calloc((size_t)width * HEIGHT * s_scale, sizeof *pixels);
+    if (pixels && backend->render_wide_display(pixels, width * 4, 0, 0, HEIGHT) > 0) {
+        uint32_t p = pixels[(size_t)row * s_scale * width + column * s_scale];
+        green = (p >> 8 & 255) > 200 && !(p & 255) && !(p >> 16 & 255);
+    }
+    free(pixels);
+    return green;
+}
+
+/* GL twins: verify_camera_plane_clip in test_gl_readback_region.c and wide_split_cols. */
+static void native_wide(void) {
+    backend->set_dithering(0);
+    backend->set_semi_transparency(0, 0);
+    backend->set_draw_area(0, 0, WIDTH - 1, HEIGHT - 1);
+    backend->wide_configure(426, 53);
+    backend->wide_set_view(0, 0, 0, 0);
+    backend->wide_set_target(0);
+    backend->wide_clear(0, 0, HEIGHT, 0);
+    backend->draw_flat_rect(0, 0, WIDTH, HEIGHT, 0x7c00);
+    backend->vram_write(512, 0, 0x03e0);
+    /* One corner is behind the camera; the visible part reaches the left margin. */
+    const PSXProjectedVertex crossing[3] = {
+        {-1600, 0, -1, 0, 0, 1, 1, 1}, {600, 0, 2, 0, 0, 1, 1, 1}, {600, 480, 2, 0, 0, 1, 1, 1}};
+    const PSXProjectedVertex hidden[3] = {
+        {-400, 0, -2, 0, 0, 1, 1, 1}, {600, 0, -1, 0, 0, 1, 1, 1}, {600, 480, -2, 0, 0, 1, 1, 1}};
+    check(vk_renderer_projective_supported(), "projective path ready");
+    vk_renderer_draw_projected_triangle(crossing, 0x108, 0, 0, 1, -1, 1);
+    check(backend->vram_read(100, 100) == 0x03e0, "crossing wall kept in front of the camera");
+    check(backend->vram_read(310, 100) == 0x7c00, "outside the crossing wall untouched");
+    vk_renderer_draw_projected_triangle(hidden, 0x108, 0, 0, 1, -1, 1);
+    check(backend->vram_read(310, 100) == 0x7c00, "triangle behind the camera rejected");
+    check(!s_pc_valid && !s_pq_valid && !s_projected_uv_valid, "clipped overrides consumed");
+    check(wide_green(10, 100) == 1, "crossing wall reaches the wide margin");
+    /* Fractional texture corners survive the clip: (15.789, 5.702) and (17.5, 6.771). */
+    for (int v = 0; v < 32; ++v)
+        for (int u = 0; u < 32; ++u)
+            backend->vram_write(512 + u, v, (uint16_t)((u + 1) | ((v + 1) << 5)));
+    PSXProjectedVertex mapped[3] = {crossing[0], crossing[1], crossing[2]};
+    mapped[1].u = mapped[2].u = mapped[2].v = 20;
+    vk_renderer_draw_projected_triangle(mapped, 0x108, 0, 0, 1, -1, 1);
+    check(backend->vram_read(100, 100) == (16 | (6 << 5)), "fractional clipped texture sample one");
+    check(backend->vram_read(200, 100) == (18 | (7 << 5)), "fractional clipped texture sample two");
+    /* The corner clipped at u = 14.7 would sample column 14 here if it were rounded. */
+    mapped[1].u = mapped[2].u = mapped[2].v = 21;
+    vk_renderer_draw_projected_triangle(mapped, 0x108, 0, 0, 1, -1, 1);
+    check(backend->vram_read(4, 224) == (16 | (12 << 5)), "clipped texture corners keep their fraction");
+
+    /* Each split-screen half draws across the whole frame but keeps its own side. */
+    for (int half = 0; half < 2; ++half) {
+        backend->set_draw_area(0, 0, WIDTH - 1, HEIGHT - 1);
+        backend->wide_clear(0, 0, HEIGHT, 0);
+        backend->set_draw_area(half * WIDTH / 2, 0, (half + 1) * WIDTH / 2 - 1, HEIGHT - 1);
+        backend->draw_flat_triangle(-300, -200, 900, -200, 100, 900, 0x03e0);
+        check(wide_green(53 + 100, 20) == !half, "left half of the wide frame");
+        check(wide_green(53 + 220, 20) == half, "right half of the wide frame");
+        check(wide_green(half ? 420 : 5, 20) == 1, "a half still fills its own margin");
+    }
+    /* Any other draw area keeps the full wide width. */
+    backend->set_draw_area(0, 0, WIDTH - 1, HEIGHT - 1);
+    backend->draw_flat_triangle(-300, -200, 900, -200, 100, 900, 0x03e0);
+    check(wide_green(5, 20) == 1 && wide_green(420, 20) == 1, "full frame fills both margins");
+    backend->wide_disable_target();
+}
+
 static void proof(const char *out) {
     int s = s_scale;
     backend->set_draw_area(0, 0, 319, 239);
@@ -214,6 +353,7 @@ static void proof(const char *out) {
     sample_block(&second, rgba, WIDTH * s, 33, 1, 14, 16 / 31.f, 0);
     finish_check(first);
     finish_check(second);
+    provider_presents();
     scenes(out);
     for (int mode = 1; mode <= 2; ++mode) {
         backend->set_dithering(mode);
@@ -224,6 +364,7 @@ static void proof(const char *out) {
         in_between(mode, 1);
         masks(mode);
     }
+    native_wide();
 }
 
 int main(void) {

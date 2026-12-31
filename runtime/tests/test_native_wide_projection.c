@@ -188,6 +188,17 @@ int main(void) {
     gpu_render_projective_end();
     assert(!fixture_pgxp_enabled && !fixture_pgxp_cpu_mode);
     psx_mod_set_render_projective(0);
+    /* A title's near clip draws on Vulkan too, with Vulkan's own function. */
+    psx_mod_set_near_clip(1);
+    gp0_cmd_source_addr=0x10004u;fixture_backend=GR_BACKEND_VULKAN;fixture_projective_supported=1;
+    gp0_cmd_buf[1]=pack_vertex(-1024,40);
+    fixture_homogeneous[0].word=gp0_cmd_buf[1];fixture_homogeneous[0].valid=1;
+    const int gl_draws=fixture_projective_draws;
+    assert(native_wide_projective_draw());
+    assert(fixture_vk_projective_draws==2 && fixture_projective_draws==gl_draws);
+    fixture_backend=GR_BACKEND_SOFTWARE;
+    assert(!native_wide_projective_draw());
+    psx_mod_set_near_clip(0);
     puts("native_wide_projection_test: PASS");
     return 0;
 }

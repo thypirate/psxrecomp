@@ -102,7 +102,7 @@ void psx_presentation_gpu_set_provider(PsxPresentationProvider provider,void *us
 /* Nonzero while the guest is a whole frame or more behind wall time (main.cpp
  * s_late_clock). The renderers pass it to the provider as repeated == 2. */
 int psx_present_host_late(void);
-/* Inside a provider call: nonzero when the present is native-wide (OpenGL).
+/* Inside a provider call: nonzero when the present is native-wide.
  * The output is then wide_width columns, with native display column 0 at
  * column offset (native x maps to x - display_x + offset; geometry past the
  * native width fills the revealed margins). Render into the private target
