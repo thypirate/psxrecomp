@@ -10,6 +10,7 @@
  * Build/run: ctest -R psx_guest_cycle_scale_gate_test
  */
 #include "psx_cyc.h"
+#include "psx_cycle_freeze.h"
 #include "mod_plugins.h"
 
 #include <stdlib.h>
@@ -196,6 +197,22 @@ int main(void) {
     assert(psx_guest_cycle_scale() == 64u);      /* mod gate alone */
     psx_mod_set_guest_cycle_scale_gate(0);
     assert(psx_guest_cycle_scale() == 1u);
+    psx_guest_cycle_scale_set_gated(0);
+
+    /* Held (SIO transfer under way): real speed whatever the gates say, and
+     * the gates still count afterwards. */
+    psx_guest_cycle_scale_hold(1);
+    assert(psx_guest_cycle_scale() == 1u);
+    assert(run_native() == raw && run_batched() == raw);
+    psx_guest_cycle_scale_set_gated(1);
+    psx_mod_set_guest_cycle_scale_gate(1);
+    assert(psx_guest_cycle_scale() == 1u);
+    psx_guest_cycle_scale_hold(0);
+    assert(psx_guest_cycle_scale() == 64u);
+    psx_guest_cycle_scale_hold(1);
+    psx_mod_set_guest_cycle_scale_gate(0);
+    psx_guest_cycle_scale_hold(0);
+    assert(psx_guest_cycle_scale() == 1u);       /* the gate was shut meanwhile */
     psx_guest_cycle_scale_set_gated(0);
 
     /* Rollback: snapshot mid-stream (odd scale leaves a fraction), run a

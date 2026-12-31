@@ -30,6 +30,7 @@ static uint32_t s_psx_gcs_cfg = 1u;     /* [timing] guest_cycle_scale */
 static uint32_t s_psx_gcs_live = 1u;
 static int      s_psx_gcs_gated = 0;    /* guest_cycle_scale_gated (mod gate) */
 static int      s_psx_gcs_open = 0;     /* mod gate state */
+static int      s_psx_gcs_held = 0;     /* SIO transfer under way: real speed */
 /* [timing] guest_cycle_scale_gate: RAM predicates, all must hold. */
 typedef struct { uint32_t phys, size, mask, value; } PsxGcsRamPred;
 static PsxGcsRamPred s_psx_gcs_ram[PSX_GCS_RAM_GATE_MAX];
@@ -38,7 +39,7 @@ static int      s_psx_gcs_ram_open = 0; /* last VBlank's verdict */
 static uint32_t (*s_psx_gcs_ram_read)(uint32_t phys, uint32_t size) = NULL;
 
 static void psx_guest_cycle_scale_apply(void) {
-    const int open = (!s_psx_gcs_gated || s_psx_gcs_open) &&
+    const int open = !s_psx_gcs_held && (!s_psx_gcs_gated || s_psx_gcs_open) &&
                      (s_psx_gcs_ram_n == 0u || s_psx_gcs_ram_open);
     uint32_t n = open ? s_psx_gcs_cfg : 1u;
     if (n == s_psx_gcs_live) return;
@@ -61,6 +62,11 @@ void psx_guest_cycle_scale_set_gated(int gated) {
 
 void psx_guest_cycle_scale_gate_open(int open) {
     s_psx_gcs_open = open ? 1 : 0;
+    psx_guest_cycle_scale_apply();
+}
+
+void psx_guest_cycle_scale_hold(int held) {
+    s_psx_gcs_held = held ? 1 : 0;
     psx_guest_cycle_scale_apply();
 }
 

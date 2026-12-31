@@ -680,6 +680,15 @@ extern uint8_t psx_read_byte(uint32_t addr);
  * Pad and card share a single shifter / one-byte buffer / ACK pipeline.
  * No device-specific paths. Macro is in sio.h; defaults to 1. */
 volatile int g_sio_timing_active = 0;
+static void (*sio_transfer_hook)(int under_way) = NULL;
+static void sio_set_timing_active(int active) {
+    g_sio_timing_active = active;
+    if (sio_transfer_hook) sio_transfer_hook(active != 0);
+}
+void sio_set_transfer_hook(void (*hook)(int under_way)) {
+    sio_transfer_hook = hook;
+    if (hook) hook(g_sio_timing_active != 0);
+}
 #if SIO_MODEL_CYCLE_PACED
 #define SIO_BAUD_CYCLES_DEFAULT 1088
 #define SIO_ACK_CYCLES_DEFAULT  170
@@ -1022,7 +1031,7 @@ void sio_init(void) {
     sio_pending_ack_irq_en = 0;
     sio_bus_owner = SIO_OWNER_NONE;
     sio_bus_byte_index = 0;
-    g_sio_timing_active = 0;
+    sio_set_timing_active(0);
 #endif
     sio_txn_open = 0;
     /* Note: sio_txn_buf, sio_txn_idx, sio_txn_seq deliberately persist
@@ -2630,7 +2639,7 @@ void sio_write(uint32_t addr, uint32_t value) {
                 sio_pending_ack_irq_en = 0;
                 sio_bus_owner = SIO_OWNER_PAD;
                 sio_bus_byte_index++;
-                g_sio_timing_active = 0;
+                sio_set_timing_active(0);
 
                 sr_record(SR_EVT_TX_DATA_WRITE, b, 0);
                 sio_process_byte(b);
@@ -2654,7 +2663,7 @@ void sio_write(uint32_t addr, uint32_t value) {
                     sio_pending_ack        = 1;
                     sio_ack_remaining      = SIO_BAUD_CYCLES_DEFAULT + SIO_ACK_CYCLES_DEFAULT;
                     sio_pending_ack_irq_en = 1;
-                    g_sio_timing_active    = 1;
+                    sio_set_timing_active(1);
                     event_ring_record_aux(EV_ENQ, (uint8_t)SRC_SIO, (uint32_t)sio_ack_remaining);
                     sio_irq_pending_source = SIO_IRQ_SRC_PAD_ACK;
                     sio_irq_pending_slot = (uint8_t)selected_slot;
@@ -2684,7 +2693,7 @@ void sio_write(uint32_t addr, uint32_t value) {
                 sio_shift_remaining = SIO_BAUD_CYCLES_DEFAULT;
                 sio_shift_ack_irq_en = (sio_ctrl & SIO_CTRL_ACK_IRQ_EN) ? 1 : 0;
                 sio_stat &= ~(SIO_STAT_TX_RDY | SIO_STAT_TX_EMPTY);
-                g_sio_timing_active = 1;
+                sio_set_timing_active(1);
                 sr_record(SR_EVT_SHIFT_START, b, 0);
             } else if (!sio_tx_buffered) {
                 sio_tx_buffer  = b;
@@ -2776,7 +2785,7 @@ void sio_write(uint32_t addr, uint32_t value) {
             sio_pending_ack = 0; sio_ack_remaining = 0;
             sio_pending_ack_irq_en = 0;
             sio_bus_owner = SIO_OWNER_NONE; sio_bus_byte_index = 0;
-            g_sio_timing_active = 0;
+            sio_set_timing_active(0);
 #endif
             sr_record(SR_EVT_RESET, 0, 0);
         }
@@ -2801,7 +2810,7 @@ void sio_write(uint32_t addr, uint32_t value) {
                     sio_bus_owner = SIO_OWNER_NONE;
                     sio_bus_byte_index = 0;
                 }
-                g_sio_timing_active = 0;
+                sio_set_timing_active(0);
                 sio_stat |= SIO_STAT_TX_RDY | SIO_STAT_TX_EMPTY;
             }
         }
@@ -2868,7 +2877,7 @@ void sio_write(uint32_t addr, uint32_t value) {
             sio_pending_ack = 0; sio_ack_remaining = 0;
             sio_pending_ack_irq_en = 0;
             sio_bus_owner = SIO_OWNER_NONE; sio_bus_byte_index = 0;
-            g_sio_timing_active = 0;
+            sio_set_timing_active(0);
             /* Killing an in-flight shifter mid-cycle leaves sio_stat
              * with TX_RDY/TX_EMPTY clear (they were masked by
              * SHIFT_START and only sio_handle_shift_complete restores
@@ -3056,6 +3065,8 @@ static void sio_fire_ack_irq(void) {
                    || ((sio_ctrl & SIO_CTRL_ACK_IRQ_EN) ? 1 : 0);
     if (!irq_enabled) {
         sio_pending_ack_irq_en = 0;
+        if (!sio_shift_active && !sio_tx_buffered && !sio_pending_ack)
+            sio_set_timing_active(0);
         return;
     }
 
@@ -3067,7 +3078,7 @@ static void sio_fire_ack_irq(void) {
     sio_pending_ack_irq_en = 0;
     if (sio_stat & SIO_STAT_IRQ) {
         if (!sio_shift_active && !sio_tx_buffered && !sio_pending_ack)
-            g_sio_timing_active = 0;
+            sio_set_timing_active(0);
         return;
     }
     sio_stat |= SIO_STAT_IRQ;
@@ -3099,7 +3110,7 @@ static void sio_fire_ack_irq(void) {
     sio_irq_seq++;
     s_pace_ack_fires++;
     if (!sio_shift_active && !sio_tx_buffered && !sio_pending_ack) {
-        g_sio_timing_active = 0;
+        sio_set_timing_active(0);
     }
 }
 
@@ -3144,7 +3155,7 @@ static void sio_handle_shift_complete(void) {
         sio_stat |= SIO_STAT_TX_RDY | SIO_STAT_TX_EMPTY;
     }
     if (!sio_shift_active && !sio_tx_buffered && !sio_pending_ack) {
-        g_sio_timing_active = 0;
+        sio_set_timing_active(0);
     }
 }
 
@@ -3536,7 +3547,7 @@ static int sio_snap_parse(PstR *r) {
     active_device = (ActiveDevice)u;
 #if SIO_MODEL_CYCLE_PACED
     if (!pst_r_i32(r, &i)) return 0;
-    g_sio_timing_active = (int)i;
+    sio_set_timing_active((int)i);
     if (!pst_r_i32(r, &i) || !pst_r_u8(r, &sio_shift_byte)) return 0;
     sio_shift_active = (int)i;
     if (!pst_r_i32(r, &i)) return 0;

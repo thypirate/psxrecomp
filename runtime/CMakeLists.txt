@@ -1474,6 +1474,12 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         src/sio.c)
     target_include_directories(sio_digital_command_test PRIVATE include)
     add_test(NAME sio_digital_command_test COMMAND sio_digital_command_test)
+    # Counted waiting loops (OpenBIOS pad driver) under guest_cycle_scale.
+    add_executable(sio_transfer_hook_test
+        tests/test_sio_transfer_hook.c
+        src/sio.c)
+    target_include_directories(sio_transfer_hook_test PRIVATE include)
+    add_test(NAME sio_transfer_hook_test COMMAND sio_transfer_hook_test)
     add_executable(sio_digital_command_multitap_test
         tests/test_sio_digital_command.c
         src/sio.c)
