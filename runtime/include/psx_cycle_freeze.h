@@ -64,6 +64,13 @@ int  psx_cycle_uncharged_end(const PsxCycleFreeze *save);
  * batched (0 outside a span). Read it before end(), which discards them. */
 uint64_t psx_cycle_uncharged_counted(void);
 
+/* While held, the CPU runs at its real speed whatever the guest_cycle_scale
+ * gates say. SIO holds it from a sent byte to the device's answer: guest code
+ * waits for a pad or card with loops that count rounds (OpenBIOS: 82), and at
+ * 1/8 of the cost such a loop ends before the answer comes, so the pad looks
+ * unplugged. Derived from the SIO state, so it is not in the snapshot. */
+void psx_guest_cycle_scale_hold(int held);
+
 #ifdef __cplusplus
 }
 #endif

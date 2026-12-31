@@ -94,6 +94,10 @@ void sio_tick_quantum(void);
 /* Hot-path active guard. Set to 1 when sio_shift / sio_pending_ack /
  * buffer arms; cleared when all three empty. */
 extern volatile int g_sio_timing_active;
+/* Told whenever a byte is sent (1) and when it is done and answered (0), and
+ * once at registration. NULL removes it. main.cpp installs
+ * psx_guest_cycle_scale_hold for titles with [timing] guest_cycle_scale. */
+void sio_set_transfer_hook(void (*hook)(int under_way));
 
 /* Phase 1.0e-e1: peripheral-only cycle advance. Drives shifter+ack
  * scheduler. Does NOT touch the legacy sio_irq_pending/countdown. Safe

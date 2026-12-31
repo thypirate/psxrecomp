@@ -1379,6 +1379,11 @@ race) agree on `cyc`, `mmio` and `mc` on every frame. They also end with
 identical ordered write hashes. The only differences are one-frame VBlank
 straddles of `wc`/`sc`, as documented for batched code.
 
+While the controller port has a byte under way (sent, not yet answered), the
+CPU runs at its real speed. Pad and card code waits for the answer with loops
+that count rounds, and a faster CPU would end them too early: OpenBIOS then
+reported the pad as unplugged.
+
 The scale and selected batching profile are fixed at session startup and
 included in the existing netplay compatibility fingerprint. Peers with
 different batching choices cannot start together. Both paths use portable C;

@@ -42,6 +42,7 @@
 #include "psx_bios_backend.h"
 #include "psx_bios_module.h"
 #include "psx_cycles.h"
+#include "psx_cycle_freeze.h"
 #include "starvation_ring.h"
 #include "load_accel.h"
 #include "savestate.h"
@@ -20911,6 +20912,7 @@ int main(int argc, char** argv) {
                 const int v = atoi(gcs);
                 if (v > 0) psx_guest_cycle_scale_set((uint32_t)v);
             }
+            sio_set_transfer_hook(psx_guest_cycle_scale_config() != 1u ? psx_guest_cycle_scale_hold : nullptr);
             if (psx_guest_cycle_scale_config() != 1u)
                 fprintf(stderr, "[timing] guest_cycle_scale %u%s%s (instructions charge 1/%u "
                         "of their guest cycles; VBlank/timers/CD/SPU/DMA unchanged)\n",
