@@ -524,7 +524,8 @@ enum {
     RTH_WIDE_RECOVERY, RTH_INTERP_SUSPENDED, RTH_PRESENT_VRAM,
     RTH_PRESENT_WIDE, RTH_STATE, RTH_PEEK, RTH_RING_CAPTURE, RTH_DYN_STEP,
     RTH_FRAME, RTH_FG_SRC, RTH_DEPTH, RTH_HD_NOTE, RTH_DITHER, RTH_WIDE_FEEDBACK, RTH_WIDE_MARGINS,
-    RTH_PRESENTATION_CAPTURE, RTH_VRAM_SYNC_COPY, RTH_POLY_RECT, RTH_UPLOAD_SRC
+    RTH_PRESENTATION_CAPTURE, RTH_VRAM_SYNC_COPY, RTH_POLY_RECT, RTH_UPLOAD_SRC,
+    RTH_SOFT_TEX
 };
 /* GP0(A0) whose payload gpu.c is still streaming into its array (the
  * facade's vram_upload_open, emulation thread), tracked whatever the HD
@@ -994,6 +995,7 @@ static void c5_to_float(uint16_t c, float *r, float *g, float *b) {
  * gpu_textured_triangle. */
 static int s_dither_mode = 1, s_dither_bit = 0;
 static int s_prim_shaded = 0, s_prim_rect = 0;
+static int s_soft_tex = 0;    /* gr_set_soft_texture: bilinear whatever the player's filter */
 static int s_poly_rect = 0;   /* the rect draws are a polygon's (gr_set_polygon_rect): dithered */
 /* Added to a geometry vertex's a_col.a (as 2*131072) for an eligible prim. */
 #define GPU_GEO_DITHER_CODE 262144.0f
@@ -5395,7 +5397,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
     /* Positions tracked from plain integers are those integers. */
     for (int i = 0; pixel_copy && s_pc_valid && i < 3; i++)
         if (fabsf(s_pc_x[i] - (float)xs[i]) >= 0.02f || fabsf(s_pc_y[i] - (float)ys[i]) >= 0.02f) pixel_copy = 0;
-    const int filter = s_selected_bank_tex ? 0 : pixel_copy ? (pixel_copy == 2 ? 96 : 32) :
+    const int filter = s_selected_bank_tex ? 0 : s_soft_tex ? 1 : pixel_copy ? (pixel_copy == 2 ? 96 : 32) :
         ((s_tex_filter==2 && untracked ? 0 : s_tex_filter) |
          (s_tex_lod && !untracked ? 16 : 0));
     int lim_buf[4];
@@ -5854,6 +5856,7 @@ static void dither_apply_uniforms(void) {
 /* GP0(E1h) bit 9: recorded; it is read when each primitive is queued. */
 static void glb_set_dither(int on) { s_dither_bit = on ? 1 : 0; }
 static void glb_set_polygon_rect(int on) { s_poly_rect = on ? 1 : 0; }
+static void glb_set_soft_texture(int on) { s_soft_tex = on ? 1 : 0; }
 void gl_renderer_set_dithering(int mode) {
     GL_RT_SYNC("dithering");
     mode = (mode == 1 || mode == 2) ? mode : 0;
@@ -11879,6 +11882,7 @@ static const GpuRenderBackend GL_BACKEND = {
     .set_perspective_triangle = glb_set_perspective_triangle,
     .set_dither = glb_set_dither,
     .set_polygon_rect = glb_set_polygon_rect,
+    .set_soft_texture = glb_set_soft_texture,
     .set_dithering = gl_renderer_set_dithering,
     .fill_rect = glb_fill_rect, .copy_rect = glb_copy_rect,
     .draw_flat_triangle = glb_draw_flat_triangle, .draw_gouraud_triangle = glb_draw_gouraud_triangle,
@@ -12349,6 +12353,8 @@ static void rtb_set_dither(int on) {
     RTH_DIRECT_OR(RTH_REC(RTH_DITHER, 0, on ? 1 : 0)); glb_set_dither(on); }
 static void rtb_set_polygon_rect(int on) {
     RTH_DIRECT_OR(RTH_REC(RTH_POLY_RECT, 0, on ? 1 : 0)); glb_set_polygon_rect(on); }
+static void rtb_set_soft_texture(int on) {
+    RTH_DIRECT_OR(RTH_REC(RTH_SOFT_TEX, 0, on ? 1 : 0)); glb_set_soft_texture(on); }
 /* Precedes its RTH_XFER_IN in the queue, so the replay pairs them in order. */
 static void rtb_vram_upload_source(int source) {
     RTH_DIRECT_OR(RTH_REC(RTH_UPLOAD_SRC, 0, source)); glb_vram_upload_source(source); }
@@ -12608,6 +12614,7 @@ static const GpuRenderBackend GL_RT_BACKEND = {
     .set_perspective_triangle = rtb_set_perspective_triangle,
     .set_dither = rtb_set_dither,
     .set_polygon_rect = rtb_set_polygon_rect,
+    .set_soft_texture = rtb_set_soft_texture,
     .set_dithering = gl_renderer_set_dithering,
     .fill_rect = rtb_fill_rect, .copy_rect = rtb_copy_rect,
     .draw_flat_triangle = rtb_draw_flat_triangle, .draw_gouraud_triangle = rtb_draw_gouraud_triangle,
@@ -12653,6 +12660,7 @@ static void gl_rth_exec(void *user, const RtCmd *c, const void *payload) {
     case RTH_SEMI:      glb_set_semi_transparency(v[0], v[1]); break;
     case RTH_DITHER:    glb_set_dither(v[0]); break;
     case RTH_POLY_RECT: glb_set_polygon_rect(v[0]); break;
+    case RTH_SOFT_TEX: glb_set_soft_texture(v[0]); break;
     case RTH_UPLOAD_SRC: glb_vram_upload_source(v[0]); break;
     case RTH_MASK:      glb_set_mask_bits(v[0], v[1]); break;
     case RTH_TWIN:      glb_set_texture_window((uint32_t)v[0]); break;

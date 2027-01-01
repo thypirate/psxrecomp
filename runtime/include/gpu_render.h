@@ -75,6 +75,9 @@ int gr_dithering(void);
  * keep the polygon's dithering (GP0(E1h) bit 9 applies to texture-modulated
  * polygons, never to GP0(60h-7Fh) rectangles). on == 0 after the draws. */
 void gr_set_polygon_rect(int on);
+/* While on, textured polygons are drawn with bilinear filtering whatever the
+ * player's filter is: a picture its title tagged as soft, such as smoke. */
+void gr_set_soft_texture(int on);
 /* PGXP depth for the NEXT triangle (docs/ENHANCEMENTS.md G1.14): the GTE SZ
  * of each vertex (1..65535), taken from validated dataflow shadows. Only a
  * backend with a PGXP depth buffer / perspective-correct colour uses it;
@@ -287,6 +290,8 @@ typedef struct GpuRenderBackend {
      * presentation hint: the guest-visible VRAM is the same either way.
      * NULL = the backend treats every upload alike. */
     void (*vram_upload_source)(int source);
+    /* Appended: gr_set_soft_texture. NULL = the player's filter applies. */
+    void (*set_soft_texture)(int on);
 } GpuRenderBackend;
 
 /* gr_vram_upload_source values. MDEC15: the payload came from RAM that

@@ -141,6 +141,8 @@ static int test_word_precise(uint32_t addr) {
 }
 static int g_test_precise_triangles = 0;
 static int g_test_textured_triangles = 0;
+/* gr_set_soft_texture: its state, and the textured draws made while it was on */
+static int g_test_soft_texture = 0, g_test_soft_draws = 0;
 
 /* Bounding box of every flat/gouraud triangle drawn since the last reset. */
 static struct { int calls, min_x, max_x, min_y, max_y; } gpu_exec_triangles;
@@ -342,6 +344,7 @@ int gr_texture_filter(void) { return 0; }
 void gr_set_semi_transparency(int enabled, int mode) { (void)enabled; (void)mode; }
 void gr_set_dither(int enabled) { (void)enabled; }
 void gr_set_polygon_rect(int on) { (void)on; }
+void gr_set_soft_texture(int on) { g_test_soft_texture = on; }
 void gl_renderer_set_pgxp_depth_selective(int on) { (void)on; }
 int gl_renderer_get_pgxp_depth(void) { return 0; }
 int pgxp_word_marked_expand(uint32_t addr, uint32_t packed) { (void)addr; (void)packed; return 0; }
@@ -388,6 +391,7 @@ void gr_draw_textured_triangle(int x0, int y0, int u0, int v0,
                                uint16_t clut_x, uint16_t clut_y,
                                uint16_t texpage) {
     g_test_textured_triangles++;
+    g_test_soft_draws += g_test_soft_texture;
 #ifdef GPU_EXEC_RECORD_TEXTURED
     gpu_exec_record_triangle(x0, y0, x1, y1, x2, y2);
 #endif

@@ -3681,6 +3681,24 @@ void gpu_ws_tag_world_primitive(uint32_t primitive, int is_world) {
     }
 #endif
 }
+/* Frame of the newest soft tag: without a recent one no polygon looks its tag up. */
+static uint32_t ws_soft_tag_frame;
+static int ws_soft_tags_used;
+void gpu_tag_soft_primitive(uint32_t primitive, int is_soft) {
+    WsPrimitiveRole* tag = ws_role_write(ws_primitive_roles, primitive,
+                                        (uint32_t)s_frame_count);
+    if (!tag) return;
+    tag->soft = is_soft != 0;
+    if (!is_soft) return;
+    ws_soft_tag_frame = (uint32_t)s_frame_count;
+    ws_soft_tags_used = 1;
+}
+static int gpu_tagged_soft_primitive(void) {
+    if (!ws_soft_tags_used || (uint32_t)s_frame_count - ws_soft_tag_frame > 2u) return 0;
+    const WsPrimitiveRole* tag = ws_role_read(ws_primitive_roles,
+        gp0_cmd_source_addr, (uint32_t)s_frame_count);
+    return tag && tag->soft;
+}
 static int ws_tagged_world_primitive(void) {
     const WsPrimitiveRole* tag = ws_role_read(ws_primitive_roles,
         gp0_cmd_source_addr, (uint32_t)s_frame_count);
@@ -8306,6 +8324,14 @@ static void gp0_execute_command(void) {
     }
 }
 
+/* A packet its title tagged as a soft picture is filtered whatever the setting. */
+static void gp0_exec_textured_polygon(void (*draw)(void)) {
+    const int soft = gpu_tagged_soft_primitive();
+    if (soft) gr_set_soft_texture(1);
+    draw();
+    if (soft) gr_set_soft_texture(0);
+}
+
 static void gp0_dispatch_command(uint8_t opcode) {
     switch (opcode) {
         case 0x00:
@@ -8346,25 +8372,25 @@ static void gp0_dispatch_command(uint8_t opcode) {
             gp0_exec_mono_tri();
             break;
         case 0x24: case 0x25: case 0x26: case 0x27:
-            gp0_exec_textured_tri();
+            gp0_exec_textured_polygon(gp0_exec_textured_tri);
             break;
         case 0x28: case 0x29: case 0x2A: case 0x2B:
             gp0_exec_mono_quad();
             break;
         case 0x2C: case 0x2D: case 0x2E: case 0x2F:
-            gp0_exec_textured_quad();
+            gp0_exec_textured_polygon(gp0_exec_textured_quad);
             break;
         case 0x30: case 0x31: case 0x32: case 0x33:
             gp0_exec_shaded_tri();
             break;
         case 0x34: case 0x35: case 0x36: case 0x37:
-            gp0_exec_shaded_textured_tri();
+            gp0_exec_textured_polygon(gp0_exec_shaded_textured_tri);
             break;
         case 0x38: case 0x39: case 0x3A: case 0x3B:
             gp0_exec_shaded_quad();
             break;
         case 0x3C: case 0x3D: case 0x3E: case 0x3F:
-            gp0_exec_shaded_textured_quad();
+            gp0_exec_textured_polygon(gp0_exec_shaded_textured_quad);
             break;
 
         /* Lines */

@@ -975,6 +975,18 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                 --output "${CMAKE_CURRENT_BINARY_DIR}/gl-dithering-results")
         set_tests_properties(gl_dithering_test PROPERTIES
             LABELS "gpu;opengl;hardware" TIMEOUT 180 SKIP_RETURN_CODE 77)
+        # gr_set_soft_texture: bilinear for the polygons between on and off only,
+        # also through the render thread.
+        add_test(NAME gl_soft_texture_test
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gl_render_thread.py" --single
+                --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_soft_texture.c"
+                --cc "${CMAKE_C_COMPILER}"
+                --sdl-include "${_gl_scale_sdl_inc}"
+                --sdl-library "$<TARGET_FILE:SDL3::SDL3>"
+                --output "${CMAKE_CURRENT_BINARY_DIR}/gl-soft-texture-results")
+        set_tests_properties(gl_soft_texture_test PROPERTIES
+            LABELS "gpu;opengl;hardware" TIMEOUT 180 SKIP_RETURN_CODE 77)
         add_test(NAME gl_gr_parity_test
             COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gl_render_thread.py" --parity
@@ -3168,6 +3180,12 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         target_link_libraries(sw_bilinear_page_edge_test PRIVATE m)
     endif()
     add_test(NAME sw_bilinear_page_edge_test COMMAND sw_bilinear_page_edge_test)
+    add_executable(sw_soft_texture_test tests/test_sw_soft_texture.c)
+    target_include_directories(sw_soft_texture_test PRIVATE include src)
+    if(NOT WIN32)
+        target_link_libraries(sw_soft_texture_test PRIVATE m)
+    endif()
+    add_test(NAME sw_soft_texture_test COMMAND sw_soft_texture_test)
 
     # A screen drawn over itself one texel per pixel fades without a smear.
     add_executable(sw_pixel_copy_test tests/test_sw_pixel_copy.c)

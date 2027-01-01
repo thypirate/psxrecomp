@@ -278,6 +278,7 @@ static int        s_ready;                /* full pipeline ready (Phase 2+) */
 static int        s_ctx_ok;              /* instance/device/swapchain up */
 
 static int        s_texfilter;
+static int        s_soft_tex;   /* gr_set_soft_texture: bilinear whatever the player's filter */
 
 /* ---- geometry / render targets ----------------------------------------- */
 static VkImageView     s_vram_view;       /* RGBA8 hr render target view */
@@ -483,6 +484,7 @@ static int s_mod_r = 128, s_mod_g = 128, s_mod_b = 128, s_mod_raw = 0;
 static int s_dither_mode = 1, s_dither_bit = 0, s_poly_rect = 0, s_prim_shaded = 0;
 static void vkb_set_dither(int on) { s_dither_bit = on ? 1 : 0; }
 static void vkb_set_polygon_rect(int on) { s_poly_rect = on ? 1 : 0; }
+static void vkb_set_soft_texture(int on) { s_soft_tex = on ? 1 : 0; }
 static void vkb_set_dithering(int mode) { s_dither_mode = (mode == 1 || mode == 2) ? mode : 0; }
 
 /* Coherency: regions rendered to the hr image but not yet packed to the raw
@@ -3527,7 +3529,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
     int pixel_copy = psx_uv_tri_pixel_copy(xs, ys, us, vs, texpage, (unsigned)(s_tw_mask_x | s_tw_mask_y));
     for (int i = 0; pixel_copy && s_pc_valid && i < 3; i++)
         if (fabsf(s_pc_x[i] - (float)xs[i]) >= 0.02f || fabsf(s_pc_y[i] - (float)ys[i]) >= 0.02f) pixel_copy = 0;
-    const int filter = pixel_copy ? (pixel_copy == 2 ? 96 : 32) : s_texfilter;
+    const int filter = s_soft_tex ? 1 : pixel_copy ? (pixel_copy == 2 ? 96 : 32) : s_texfilter;
     int dither_mode = psx_dither_mode(s_dither_mode, s_dither_bit, 1, 0, rawtex,
                                       is_rect, s_poly_rect);
     if (filter & 32) dither_mode = dither_mode ? 1 : 0;
@@ -3933,6 +3935,7 @@ static const GpuRenderBackend VK_BACKEND = {
     .set_perspective_triangle      = vkb_set_perspective_triangle,
     .set_dither                    = vkb_set_dither,
     .set_polygon_rect              = vkb_set_polygon_rect,
+    .set_soft_texture              = vkb_set_soft_texture,
     .set_dithering                 = vkb_set_dithering,
     .fill_rect                     = vkb_fill_rect,
     .copy_rect                     = vkb_copy_rect,

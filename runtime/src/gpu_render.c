@@ -23,6 +23,7 @@ static const GpuRenderBackend SW_BACKEND = {
     .set_scale                     = sw_renderer_set_scale,
     .scale                         = sw_renderer_scale,
     .set_texture_filter            = sw_set_texture_filter,
+    .set_soft_texture              = sw_set_soft_texture,
     .texture_filter                = sw_texture_filter,
     .set_semi_transparency         = sw_set_semi_transparency,
     .set_mask_bits                 = sw_set_mask_bits,
@@ -283,6 +284,9 @@ void gr_set_dithering(int mode) {
 int gr_dithering(void) { return g_dithering; }
 void gr_set_polygon_rect(int on) {
     if (g_b->set_polygon_rect) g_b->set_polygon_rect(on);
+}
+void gr_set_soft_texture(int on) {
+    if (g_b->set_soft_texture) g_b->set_soft_texture(on);
 }
 void gr_set_depth_triangle(int enabled, float z0, float z1, float z2) {
     g_sd_depth.flags = enabled; g_sd_depth.z[0] = z0; g_sd_depth.z[1] = z1; g_sd_depth.z[2] = z2;

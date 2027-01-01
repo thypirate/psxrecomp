@@ -50,6 +50,7 @@ uint32_t sw_perspective_triangle_count(void);
  * (smooths textures/2D backgrounds; blends in RGB after the CLUT lookup,
  * transparency-aware). Independent of supersampling. */
 void sw_set_texture_filter(int bilinear);
+void sw_set_soft_texture(int on);
 int  sw_texture_filter(void);
 
 /* Netplay CPU-authoritative VRAM (dual-raster SW@1x or the software GPU):
