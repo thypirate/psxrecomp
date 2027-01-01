@@ -142,6 +142,7 @@ extern "C" void gpu_ws_tag_hud_prim_projected(uint32_t, int) {}
 extern "C" void gpu_ws_set_gte_sxy_tracking(int) {}
 extern "C" int gpu_ws_gte_sxy_recent(int32_t, int32_t) { return 0; }
 extern "C" void gpu_ws_tag_world_primitive(uint32_t, int) {}
+extern "C" void gpu_tag_soft_primitive(uint32_t, int) {}
 extern "C" void gpu_ws_set_adaptive_backdrop_preload(int) {}
 extern "C" void psx_projection_reset_session(void) {}
 extern "C" void gpu_ws_set_native_scene_predicate(int (*)(void)) {}

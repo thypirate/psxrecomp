@@ -120,6 +120,46 @@ static void test_pass_only_tags_and_phase(void) {
     assert(psx_ws_prim_in_backdrop() == 1); /* Original early-backdrop phase. */
 }
 
+/* A soft tag switches the filter on for its own packet only, expires, and a
+ * pass leaves no tag behind. */
+static int soft_draws(const uint32_t *words, uint32_t count) {
+    packet_to_gp0(words, count);
+    g_test_soft_draws = 0;
+    gp0_dispatch_command((uint8_t)(words[0] >> 24));
+    assert(!g_test_soft_texture);
+    return g_test_soft_draws;
+}
+static void test_soft_primitive(void) {
+    /* no rectangle, so it is drawn as two triangles */
+    static const uint32_t quad[] = {0x2E808080u, (20u << 16) | 20u, 0, (24u << 16) | 60u, 8u,
+                                    (60u << 16) | 16u, 8u << 8, (64u << 16) | 64u, (8u << 8) | 8u};
+    static const uint32_t triangle[] = {0x26808080u, (20u << 16) | 20u, 0, (24u << 16) | 60u, 8u,
+                                        (60u << 16) | 16u, 8u << 8};
+    const uint32_t packet = command_addr - 4u;
+    start_scene();
+    assert(soft_draws(quad, 9) == 0);
+    gpu_tag_soft_primitive(packet, 1);
+    assert(soft_draws(quad, 9) == 2 && soft_draws(triangle, 7) == 1);
+    gpu_ws_tag_world_primitive(packet, 1); /* both roles fit in one tag */
+    assert(soft_draws(quad, 9) == 2 && ws_tagged_world_primitive());
+    gpu_tag_soft_primitive(packet + 0x100u, 1);
+    gpu_tag_soft_primitive(packet, 0);
+    assert(soft_draws(quad, 9) == 0);
+    gpu_tag_soft_primitive(packet, 1);
+    s_frame_count += 2;
+    assert(soft_draws(quad, 9) == 2);
+    s_frame_count += 1;
+    assert(soft_draws(quad, 9) == 0);
+    gpu_ws_tag_world_primitive(packet, 1); /* a recycled packet starts clean */
+    gpu_tag_soft_primitive(packet + 0x100u, 1);
+    assert(soft_draws(quad, 9) == 0);
+    assert(gpu_pass_checkpoint_save());
+    gpu_tag_soft_primitive(packet, 1);
+    assert(soft_draws(quad, 9) == 2);
+    gpu_pass_checkpoint_restore();
+    assert(soft_draws(quad, 9) == 0);
+}
+
 static void test_aperture_hud_anchor(void) {
     start_scene();
     test_aperture_used = 64;
@@ -302,6 +342,7 @@ int main(void) {
     test_retagged_canonical_packet();
     test_pass_only_tags_and_phase();
     test_aperture_hud_anchor();
+    test_soft_primitive();
     test_hud_dot_draw();
     test_screen_mask_packet();
     test_repeat_rect_packet();

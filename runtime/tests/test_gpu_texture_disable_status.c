@@ -52,3 +52,4 @@ int main(void) {
 
 void gr_set_dither(int enabled) { (void)enabled; }
 void gr_set_polygon_rect(int on) { (void)on; }
+void gr_set_soft_texture(int on) { (void)on; }

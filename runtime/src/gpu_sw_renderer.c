@@ -101,6 +101,7 @@ static int g_raw_texture; /* 1 = skip modulation */
 static int g_texture_filter = 0;
 /* The player's filter request, applied unless faithful authority is on. */
 static int g_texture_filter_req = 0;
+static int g_soft_texture = 0; /* gr_set_soft_texture: this polygon is filtered whatever the setting */
 static int g_faithful_authority = 0;   /* see sw_set_faithful_authority */
 
 /* ------------------------------------------------------------------ */
@@ -484,6 +485,7 @@ void sw_renderer_init(uint16_t *vram) {
     g_raw_texture = 0;
     g_texture_filter = 0;
     g_texture_filter_req = 0;
+    g_soft_texture = 0;
 }
 
 /* Point the rasterizer at another VRAM array without touching any draw
@@ -533,7 +535,7 @@ int sw_renderer_scale(void) { return g_scale; }
  * C0 (V8:2 samples its own frame), forking guest RAM between peers. */
 void sw_set_faithful_authority(int on) {
     g_faithful_authority = on ? 1 : 0;
-    g_texture_filter = g_faithful_authority ? 0 : g_texture_filter_req;
+    g_texture_filter = g_faithful_authority ? 0 : g_texture_filter_req | g_soft_texture;
     if (g_faithful_authority) {
         g_precise_valid = 0;
         g_perspective_valid = 0;
@@ -632,7 +634,11 @@ static void put_pixel_copy(const RTarget *t, int x, int y, int dx, uint16_t texp
 
 void sw_set_texture_filter(int bilinear) {
     g_texture_filter_req = bilinear ? 1 : 0;
-    g_texture_filter = g_faithful_authority ? 0 : g_texture_filter_req;
+    g_texture_filter = g_faithful_authority ? 0 : g_texture_filter_req | g_soft_texture;
+}
+void sw_set_soft_texture(int on) {
+    g_soft_texture = on ? 1 : 0;
+    g_texture_filter = g_faithful_authority ? 0 : g_texture_filter_req | g_soft_texture;
 }
 int  sw_texture_filter(void) { return g_texture_filter; }
 

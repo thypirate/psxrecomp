@@ -499,6 +499,13 @@ void psx_mod_tag_reveal_edge_quad(uint32_t primitive, int edges);
 /* Exclude a known world packet from screen-space backdrop stretching, even
  * if it sorts before the first shaded polygon. Zero clears a recycled tag. */
 void psx_mod_tag_world_primitive(uint32_t primitive, int is_world);
+/* A textured polygon (P_TAG address, GP0 0x24-0x27, 0x2C-0x2F, 0x34-0x37 or
+ * 0x3C-0x3F) whose small picture is enlarged and has no hard edges of its own:
+ * smoke, dust, a glow. It is drawn with bilinear filtering whatever the
+ * player's texture filter is; all else keeps that filter. Render-only, every
+ * aspect. Tag each packet after the title built it; a tag expires after two
+ * frames, and zero clears a recycled packet's tag. */
+void psx_mod_tag_soft_primitive(uint32_t primitive, int is_soft);
 /* A 15-bit sprite (P_TAG address) that copies a framebuffer 1:1, such as a
  * motion trail: native-wide continues it into the bands. Tag it each frame
  * after the title built it; inert at native 4:3. */

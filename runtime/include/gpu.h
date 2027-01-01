@@ -554,6 +554,7 @@ void gpu_ws_set_local_viewport_state_gate(uint32_t addr,
 void gpu_ws_set_nw_hud_corners(int on);
 void gpu_ws_tag_hud_primitive(uint32_t primitive, int edge);
 void gpu_ws_tag_world_primitive(uint32_t primitive, int is_world);
+void gpu_tag_soft_primitive(uint32_t primitive, int is_soft);
 void gpu_ws_set_adaptive_backdrop_preload(int enabled);
 /* Explicit screen-space HUD packet anchor from a trusted title plugin.
  * Native-wide translates; projection-and-stretch scales about the anchor.
