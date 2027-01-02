@@ -924,6 +924,12 @@ if(BUILD_TESTING)
         include src lib/fmt/include lib/toml11)
     target_link_libraries(select_shortcuts_config_test PRIVATE fmt)
     add_test(NAME select_shortcuts_config_test COMMAND select_shortcuts_config_test)
+    add_executable(launcher_config_test
+        tests/launcher_config_test.cpp src/config_loader.cpp src/ps1_exe_parser.cpp)
+    target_include_directories(launcher_config_test PRIVATE
+        include src lib/fmt/include lib/toml11)
+    target_link_libraries(launcher_config_test PRIVATE fmt)
+    add_test(NAME launcher_config_test COMMAND launcher_config_test)
     add_executable(negcon_settings_test tests/negcon_settings_test.cpp src/config_loader.cpp src/ps1_exe_parser.cpp)
     target_include_directories(negcon_settings_test PRIVATE include src lib/fmt/include lib/toml11)
     target_link_libraries(negcon_settings_test PRIVATE fmt)
