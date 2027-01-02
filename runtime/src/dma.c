@@ -476,11 +476,28 @@ static void cancel_async_transfer(int ch) {
     }
 }
 
+/* Set by an uncharged drawing call (psx_mod_call_guest_uncharged_drawing).
+ * It only counts while time is frozen: a callee that ran over its budget is
+ * back on the live clock, where DMA takes its usual time. */
+static int s_dma_instant;
+
+void dma_set_instant_in_frozen_time(int on) { s_dma_instant = on != 0; }
+
+int dma_gpu_transfer_pending(void) {
+    return gpu_linked_list.active != 0 || delayed_complete[2].active != 0;
+}
+
+/* A transfer that would wait for guest time to pass ends at its start. */
+static int dma_ends_at_once(void) {
+    return g_psx_render_pass_active || (s_dma_instant && g_psx_guest_time_frozen);
+}
+
 static void schedule_delayed_complete(int ch, uint32_t total_words,
                                       uint32_t cycles_per_word) {
-    /* Render passes run in frozen guest time: a delayed completion would
-     * never arrive, so finish now (the pass restores DMA state after). */
-    if (total_words == 0 || cycles_per_word == 0 || g_psx_render_pass_active) {
+    /* Render passes and uncharged drawing calls run in frozen guest time: a
+     * delayed completion would never arrive, so finish now (a pass restores
+     * DMA state after). */
+    if (total_words == 0 || cycles_per_word == 0 || dma_ends_at_once()) {
         complete_transfer(ch);
         return;
     }
@@ -1410,11 +1427,11 @@ static void try_execute(int ch) {
                 if (submit_native_gpu_linked_list()) break;
 #endif
                 start_async_gpu_linked_list();
-                /* Render pass: devices never advance in frozen time, so walk
-                 * the whole list now. The walk is the same event-driven code,
-                 * only with an unlimited budget; completion flags and the IRQ
-                 * latch it raises are rolled back with the pass. */
-                while (g_psx_render_pass_active && gpu_linked_list.active) {
+                /* Render pass or uncharged drawing call: devices never advance
+                 * in frozen time, so walk the whole list now. The walk is the
+                 * same event-driven code, only with an unlimited budget; a pass
+                 * rolls back the completion flags and the IRQ latch it raises. */
+                while (dma_ends_at_once() && gpu_linked_list.active) {
                     s_gpu_ll_batch_base = psx_cycle_count;
                     dma_gpu_ll_advance(&gpu_linked_list, UINT32_MAX,
                                        &gpu_ll_ops, NULL);

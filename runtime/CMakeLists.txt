@@ -731,6 +731,9 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
             add_test(NAME dma_otc_start_test COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_dma_otc_start.py"
                 --cc "${CMAKE_C_COMPILER}")
+            add_test(NAME uncharged_drawing_test COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_uncharged_drawing.py"
+                --cc "${CMAKE_C_COMPILER}")
         endif()
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
             add_test(NAME menu_exit_teardown_test COMMAND "${Python3_EXECUTABLE}"
@@ -1983,6 +1986,25 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
             $<IF:$<PLATFORM_ID:Darwin>,-Wl$<COMMA>-dead_strip,-Wl$<COMMA>--gc-sections>)
     endif()
     add_test(NAME gpu_snapshot_legacy_test COMMAND gpu_snapshot_legacy_test)
+
+    # The GPU half of psx_mod_call_guest_uncharged_drawing, on the real gpu.c.
+    add_executable(gpu_free_draw_span_test
+        tests/test_gpu_free_draw_span.c
+        src/psx_video_timing.c
+        src/gpu_timeline.c
+        src/gpu_timing.c)
+    target_include_directories(gpu_free_draw_span_test PRIVATE include src)
+    if(MINGW)
+        target_compile_options(gpu_free_draw_span_test PRIVATE -flto)
+        target_link_options(gpu_free_draw_span_test PRIVATE -flto)
+    endif()
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(gpu_free_draw_span_test PRIVATE
+            -ffunction-sections -fdata-sections)
+        target_link_options(gpu_free_draw_span_test PRIVATE
+            $<IF:$<PLATFORM_ID:Darwin>,-Wl$<COMMA>-dead_strip,-Wl$<COMMA>--gc-sections>)
+    endif()
+    add_test(NAME gpu_free_draw_span_test COMMAND gpu_free_draw_span_test)
 
     add_executable(ws_view_anchor_test tests/test_ws_view_anchor.c)
     add_executable(ws_view_anchor_gpu_test tests/test_ws_view_anchor_gpu.c

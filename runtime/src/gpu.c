@@ -4372,7 +4372,33 @@ static uint32_t gpu_timing_scaled(uint32_t cost) {
     return (uint32_t)(total / s_gpu_time_scale);
 }
 
+/* An uncharged drawing call (mod_guest_services.c): the callee sees an idle GPU
+ * and its commands take no draw time. At the end the GPU is as busy as it was
+ * before, with the remainders it carried. A video standard the callee set
+ * stays. Not machine state: no snapshot can be taken inside the call. */
+static GpuTiming s_gpu_timing_before;
+static uint32_t  s_gpu_time_scale_rem_before;
+static int       s_gpu_draw_free;
+
+void gpu_timing_free_span_begin(void) {
+    if (s_gpu_draw_free) return;
+    s_gpu_timing_before = s_gpu_timing;
+    s_gpu_time_scale_rem_before = s_gpu_time_scale_rem;
+    gpu_timing_reset(&s_gpu_timing, gpu_now());
+    s_gpu_draw_free = 1;
+}
+
+void gpu_timing_free_span_end(void) {
+    if (!s_gpu_draw_free) return;
+    const int pal = (int)s_gpu_timing.pal;
+    s_gpu_timing = s_gpu_timing_before;
+    gpu_timing_set_pal(&s_gpu_timing, pal);
+    s_gpu_time_scale_rem = s_gpu_time_scale_rem_before;
+    s_gpu_draw_free = 0;
+}
+
 static void gpu_timing_charge_command(void) {
+    if (s_gpu_draw_free) return;
     const GpuTimingDrawState d = gpu_timing_draw_state();
     const uint32_t n = gp0_words_needed > 0 ? (uint32_t)gp0_words_needed : 1u;
     gpu_timing_command(&s_gpu_timing, gpu_now(), n,
@@ -4380,6 +4406,7 @@ static void gpu_timing_charge_command(void) {
 }
 
 static void gpu_timing_charge_segment(int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
+    if (s_gpu_draw_free) return;
     gpu_timing_command(&s_gpu_timing, gpu_now(), 1u,
                        gpu_timing_scaled(gpu_timing_line_cost(x0, y0, x1, y1)));
 }

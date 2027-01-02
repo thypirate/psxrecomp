@@ -46,10 +46,13 @@ for sig in ("int psx_interrupt_delivery_needed(const CPUState* cpu) {",
         "no interrupt may be delivered inside a pass: " + sig)
 
 dma = (SRC / "dma.c").read_text(encoding="utf-8")
-assert "while (g_psx_render_pass_active && gpu_linked_list.active)" in dma, (
+b = body(dma, "static int dma_ends_at_once(void) {")
+assert "return g_psx_render_pass_active ||" in b, (
+    "every pass must end its DMA at once")
+assert "while (dma_ends_at_once() && gpu_linked_list.active)" in dma, (
     "GPU linked-list DMA must complete synchronously in a pass")
 b = body(dma, "static void schedule_delayed_complete(int ch, uint32_t total_words,")
-assert "g_psx_render_pass_active" in b, (
+assert "dma_ends_at_once()" in b, (
     "delayed DMA completion would never arrive in frozen time")
 
 mem = (SRC / "memory.c").read_text(encoding="utf-8")
