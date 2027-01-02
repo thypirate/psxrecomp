@@ -89,6 +89,13 @@ static int g_wizard_bios_explicit;
 static int g_rebuild_inline;
 static int g_hide_child_windows;
 static int g_never_ask;
+#if defined(_WIN32)
+/* Translation pack (psx_translate_pack.h): the CLI child and its children run in this job object, and a child is ended
+ * before it runs when *g_cli_stop is set. Both NULL everywhere else. */
+static HANDLE g_cli_job;
+static volatile LONG* g_cli_stop;
+#endif
+static long g_cli_exit; /* exit status of the last CLI run that failed */
 
 #if defined(_WIN32)
 /* system() with g_hide_child_windows: the same `cmd.exe /c <cmd>`, started
@@ -2292,6 +2299,11 @@ static void cli_tail_note(CliTail* t, const char* line) {
 static void cli_fail_msg(char* err_msg, size_t err_cap, const char* fail_label,
                          long code, const CliTail* t) {
     const char* why = t->last_err[0] ? t->last_err : t->last;
+    g_cli_exit = code;
+    if (!fail_label[0] && why[0]) { /* the child's message is a whole sentence */
+        snprintf(err_msg, err_cap, "%s", why);
+        return;
+    }
     if (code == 3) {
         /* The CLI names the failing check (a digest mismatch, or a .chd it
          * cannot read) and cli_tail_note has captured that line. A flat
@@ -2348,12 +2360,19 @@ static int run_cli_win(const char* cmdline,
         return 0;
     }
     if (!CreateProcessA(NULL, mutable_cmd, NULL, NULL, TRUE,
-                        g_hide_child_windows ? CREATE_NO_WINDOW : 0, NULL,
-                        g_project_root, &si, &pi)) {
+                        (g_hide_child_windows ? CREATE_NO_WINDOW : 0) |
+                            (g_cli_job ? CREATE_SUSPENDED : 0),
+                        NULL, g_project_root, &si, &pi)) {
         CloseHandle(rd);
         CloseHandle(wr);
         snprintf(err_msg, err_cap, "Failed to spawn %s.", fail_label);
         return 0;
+    }
+    if (g_cli_job) {
+        AssignProcessToJobObject(g_cli_job, pi.hProcess);
+        if (g_cli_stop && *g_cli_stop)
+            TerminateProcess(pi.hProcess, 1);
+        ResumeThread(pi.hThread);
     }
     CloseHandle(wr);
 
@@ -6003,6 +6022,11 @@ static void prepare_fail(int code, const char* why) {
     prepare_line(NULL, 0.0f, why);
     exit(code);
 }
+#endif /* !PSX_HAS_GAME_DISPATCH */
+
+#include "psx_translate_pack.h"
+
+#if !defined(PSX_HAS_GAME_DISPATCH)
 
 static void host_prepare_cli_or_return(const PsxrecompCodegenHostConfig* cfg,
                                        int argc, char** argv) {
@@ -6032,6 +6056,8 @@ static void host_prepare_cli_or_return(const PsxrecompCodegenHostConfig* cfg,
 
     if (!cfg || !cfg->cmake_target || !cfg->exe_basename)
         prepare_fail(1, "This program has no build setup linked in.");
+    if (pack_detect(cfg))
+        pack_prepare_cli(disc_arg, bios_arg, input_id); /* does not return */
     g_cfg = cfg;
     snprintf(g_display, sizeof(g_display), "%s",
              cfg_or(cfg->display_name, "Game"));
@@ -6173,14 +6199,19 @@ void psxrecomp_codegen_host_forward_if_built(
     if (force && force[0] && force[0] != '0')
         return;
 
-    /* Still need Generate — stay on the setup host. */
-    if (psxrecomp_codegen_host_sources_missing(cfg))
-        return;
+    if (pack_detect(cfg)) {
+        if (!pack_is_built())
+            return;
+    } else {
+        /* Still need Generate — stay on the setup host. */
+        if (psxrecomp_codegen_host_sources_missing(cfg))
+            return;
 
-    if (!discover_project_root(g_project_root, sizeof(g_project_root)))
-        return;
-    if (!resolve_build_paths())
-        return;
+        if (!discover_project_root(g_project_root, sizeof(g_project_root)))
+            return;
+        if (!resolve_build_paths())
+            return;
+    }
     if (!g_exe_path[0] || !path_is_file(g_exe_path))
         return;
     if (!host_self_exe_path(self, sizeof(self)))
@@ -6191,8 +6222,10 @@ void psxrecomp_codegen_host_forward_if_built(
     fprintf(stderr,
             "psxrecomp-codegen: setup host forwarding to product build:\n  %s\n",
             g_exe_path);
-    sync_project_disc_cfg_to_product(g_exe_path);
-    sync_project_settings_to_product(g_exe_path);
+    if (!g_pack_on) { /* a pack's game keeps its own disc path and settings */
+        sync_project_disc_cfg_to_product(g_exe_path);
+        sync_project_settings_to_product(g_exe_path);
+    }
 
 #if defined(_WIN32)
     {
@@ -6221,8 +6254,10 @@ void psxrecomp_codegen_host_forward_if_built(
                 snprintf(cmd + pos, sizeof(cmd) - pos, " --launcher");
         }
         if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL,
-                            g_project_root[0] ? g_project_root : NULL, &si,
-                            &pi)) {
+                            g_pack_on           ? g_build_dir
+                            : g_project_root[0] ? g_project_root
+                                                : NULL,
+                            &si, &pi)) {
             fprintf(stderr,
                     "psxrecomp-codegen: failed to start product exe (error %lu)\n",
                     (unsigned long)GetLastError());
@@ -6267,7 +6302,12 @@ void psxrecomp_codegen_host_relaunch_or_exit(const char* disc_path) {
     }
     /* Prefer the final game binary (build/<exe>) over a Windows helper bat. */
     near_exe = g_exe_path[0] ? g_exe_path : exe;
-    persist_relaunch_sidecars(near_exe, disc_path);
+    if (g_pack_on) {
+        if (disc_path && disc_path[0])
+            write_sidecar_near_exe(near_exe, "disc.cfg", disc_path);
+    } else {
+        persist_relaunch_sidecars(near_exe, disc_path);
+    }
 
 #if defined(_WIN32)
     {
@@ -6292,7 +6332,7 @@ void psxrecomp_codegen_host_relaunch_or_exit(const char* disc_path) {
             snprintf(cmd, sizeof(cmd), "\"%s\" --launcher", exe);
         }
         if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, flags, NULL,
-                            g_project_root, &si, &pi)) {
+                            g_pack_on ? g_build_dir : g_project_root, &si, &pi)) {
             fprintf(stderr, "psxrecomp-codegen: CreateProcess failed\n");
             exit(1);
         }
@@ -6348,6 +6388,11 @@ void psxrecomp_codegen_host_apply(RecompLauncherCGameInfo* gi,
              cfg_or(cfg->display_name, "Game"));
     snprintf(g_cmake_target, sizeof(g_cmake_target), "%s", cfg->cmake_target);
     snprintf(g_exe_basename, sizeof(g_exe_basename), "%s", cfg->exe_basename);
+
+    if (pack_detect(cfg)) {
+        pack_apply(gi);
+        return;
+    }
 
     const char* force_env =
         cfg_or(cfg->force_setup_env, "PSXRECOMP_FORCE_SETUP");
