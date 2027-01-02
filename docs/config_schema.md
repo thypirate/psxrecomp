@@ -1342,6 +1342,7 @@ Reserved future fields:
 With `update_repo`, the launcher asks `https://github.com/<owner>/<name>/releases/latest` for the newest full release at
 most once a day and after its window is up. It compares this with the game's `VERSION` and downloads nothing. The player
 can turn it off on the General page and skip one version. A build without a release version (`dev`) never asks.
+The setup program never asks either: the game it prepares does.
 `RECOMP_UPDATE_CHECK=0` in the environment turns it off for one start. It is meant for a program that updates the game itself.
 
 ## Timing block (`[timing]`)

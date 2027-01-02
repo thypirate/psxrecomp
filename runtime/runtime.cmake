@@ -3142,6 +3142,9 @@ function(psxrecomp_add_game_runtime target)
             "first-run Generate & rebuild")
         psxrecomp_add_runtime_target(${target} ${_psxg_rt_args})
         set(_psxg_targets ${target})
+        # The only mark of a setup program: a finished game has the two setup
+        # defines as well, and a setup program may link OpenBIOS.
+        target_compile_definitions(${target} PRIVATE PSX_SETUP_PROGRAM=1)
     endif()
 
     foreach(_psxg_t IN LISTS _psxg_targets)

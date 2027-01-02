@@ -19014,7 +19014,14 @@ namespace {
         gi->dashboard_quick_controls = g_launcher_quick_controls ? 1 : 0;
 #endif
 #if defined(RECOMP_LAUNCHER_HAS_UPDATE_NOTICE)
+#if defined(PSX_SETUP_PROGRAM)
+        /* The setup program leaves the question to the game it prepares. That
+         * game has its own state file and would ask again the same day, and the
+         * setup dialog covers the line with the answer. */
+        gi->update_repo = nullptr;
+#else
         gi->update_repo = g_launcher_update_repo.empty() ? nullptr : g_launcher_update_repo.c_str();
+#endif
         gi->update_version = psx_lobby_game_version();
 #endif
         gi->name = game_name_c;
