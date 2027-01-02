@@ -1636,6 +1636,7 @@ static int           g_render_thread = 0;
 static bool          g_launcher_vulkan_available = false;
 static bool          g_offer_render_pipeline = true;
 static bool          g_launcher_quick_controls = false;  /* game.toml [launcher] quick_controls */
+static std::string   g_launcher_update_repo;             /* game.toml [launcher] update_repo */
 static int           g_render_thread_frames = 2;
 /* [video] frame_generation (docs/FRAME_GENERATION.md), with the render thread. */
 static int           g_frame_generation = 0; /* retired legacy presentation */
@@ -19012,6 +19013,10 @@ namespace {
         gi->disc_selection_locked = PSXRecompV4::regional::disc_selection_locked ? 1 : 0;
         gi->dashboard_quick_controls = g_launcher_quick_controls ? 1 : 0;
 #endif
+#if defined(RECOMP_LAUNCHER_HAS_UPDATE_NOTICE)
+        gi->update_repo = g_launcher_update_repo.empty() ? nullptr : g_launcher_update_repo.c_str();
+        gi->update_version = psx_lobby_game_version();
+#endif
         gi->name = game_name_c;
         gi->region = region_c;
         gi->keybinds_path =
@@ -20892,6 +20897,7 @@ int main(int argc, char** argv) {
             g_offer_render_pipeline = gc.runtime.video_offer_render_pipeline;
             g_offer_frame_interpolation=gc.runtime.video_offer_frame_interpolation;
             g_launcher_quick_controls = gc.runtime.launcher_quick_controls;
+            g_launcher_update_repo = gc.runtime.launcher_update_repo;
             g_frame_generation = 0; /* retired legacy presentation */
             g_frame_generation_method = gc.runtime.video_frame_generation_method;
             /* [timing] guest_cycle_scale is a title constant from game.toml

@@ -1332,6 +1332,18 @@ Reserved future fields:
 - `default_disc_path` — game runtimes can pre-mount a disc
 - `default_game_root` — for sibling-junction setups
 
+## Launcher block (`[launcher]`)
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `quick_controls` | `false` | Show the Quick Mods card on the dashboard (docs/MOD_PACKAGES.md). |
+| `update_repo` | unset | The game's project on GitHub as `"owner/name"`. The launcher shows a line when a newer release is out. |
+
+With `update_repo`, the launcher asks `https://github.com/<owner>/<name>/releases/latest` for the newest full release at
+most once a day and after its window is up. It compares this with the game's `VERSION` and downloads nothing. The player
+can turn it off on the General page and skip one version. A build without a release version (`dev`) never asks.
+`RECOMP_UPDATE_CHECK=0` in the environment turns it off for one start. It is meant for a program that updates the game itself.
+
 ## Timing block (`[timing]`)
 
 Title constants. They live in the game's `game.toml`, are never written to
