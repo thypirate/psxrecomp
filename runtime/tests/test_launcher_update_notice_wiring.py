@@ -7,7 +7,7 @@ and each keeps its own launcher-update.ini. So the first day had two questions
 instead of one, and the setup dialog covered the line with the answer.
 
 Three marks look right and are not. PSX_HAS_SETUP_WIZARD and
-PSX_HAS_CODEGEN_SETUP_HOST are also set for a finished game, and a setup
+PSX_HAS_CODEGEN_SETUP_HOST may also be set for a finished game, and a setup
 program may link OpenBIOS, so "no BIOS linked" misses it. What it never has is
 game code, and runtime.cmake knows that. The value needs the launcher's
 window, so it is checked in the source.

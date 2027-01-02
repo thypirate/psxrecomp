@@ -1600,6 +1600,7 @@ if(BUILD_TESTING)
                 netplay_rb_stale_begin_wiring
                 start_refusal_wiring
                 launcher_serial_status_wiring
+                launcher_update_notice_wiring
                 jalr_link_register_guards
                 gl_internal_scale_guards
                 launcher_vulkan_option
