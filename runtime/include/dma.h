@@ -43,6 +43,12 @@ uint32_t dma_get_dicr(void);
 uint32_t dma_get_dpcr(void);
 int      dma_cdrom_transfer_active(void);
 int      dma_gpu_linked_list_active(void);
+/* A GPU transfer (linked list or block) still has to move words or complete. */
+int      dma_gpu_transfer_pending(void);
+/* While on and guest time is frozen, a transfer that would end later in guest
+ * time ends at its start (mod_guest_services.c). Not machine state: it is only
+ * set inside one host call, where no snapshot can be taken. */
+void     dma_set_instant_in_frozen_time(int on);
 /* RAM-side effects of a completed CD-ROM (ch3) transfer of host-supplied
  * sector data, for seamless-loading adapters serving a game's own CdGetSector
  * or read loop: overlay capture before the first word, per-word RAM stores

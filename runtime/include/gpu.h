@@ -24,6 +24,10 @@ void     gpu_set_gp0_source(uint32_t addr); /* diagnostic source for next GP0 wo
 /* GPU draw-time / FIFO timeline (gpu_timing.h). dma.c sets the guest cycle of
  * each DMA word it hands to GP0 (device batches run after the clock moved).  */
 void     gpu_set_gp0_word_cycle(uint64_t cycle);
+/* Between the two, GP0 commands take no draw time and the GPU reads idle; the
+ * end puts the earlier busy time back (mod_guest_services.c). */
+void     gpu_timing_free_span_begin(void);
+void     gpu_timing_free_span_end(void);
 void     gpu_clear_gp0_word_cycle(void);
 /* Cycles from `now` until the command FIFO can take one more DMA word (0 = now). */
 uint32_t gpu_dma_cycles_until_room(uint64_t now);

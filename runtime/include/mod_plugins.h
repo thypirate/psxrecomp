@@ -329,6 +329,29 @@ uint32_t psx_mod_call_guest_uncharged_counted(struct CPUState* cpu,
         uint32_t function, uint32_t return_address, uint32_t a0, uint32_t a1,
         uint32_t a2, uint32_t a3, uint32_t budget_cycles, int* charged,
         uint64_t* counted_cycles);
+/* psx_mod_call_guest_uncharged for a game's own drawing function, to draw one
+ * more picture in zero guest time. Two things differ, so that a callee that
+ * sends a list and waits for it returns at once:
+ *   - a DMA the callee starts to the GPU or the SPU, or to clear an ordering
+ *     table, ends at its start instead of after the return;
+ *   - the GPU reads idle and the callee's GP0 commands take no draw time. After
+ *     the call the GPU is as busy as it was before it.
+ * Every other effect stays, as with psx_mod_call_guest_uncharged: RAM, CPU and
+ * GTE registers, DMA registers and flags, pending interrupts and the picture
+ * memory. A caller that wants the game to go on as if nothing was drawn saves
+ * and restores those itself.
+ * Returns PSX_MOD_DRAWING_DONE, _CHARGED when the callee ran over budget_cycles
+ * (its CPU time is then charged and its later DMA takes guest time; its draw
+ * time is still free), or _REFUSED when nothing ran: a GPU transfer is still
+ * under way, time is already frozen (render pass, another uncharged call) or
+ * the host is in an output-only scope. */
+#define PSX_MOD_DRAWING_REFUSED 0
+#define PSX_MOD_DRAWING_DONE    1
+#define PSX_MOD_DRAWING_CHARGED 2
+int psx_mod_call_guest_uncharged_drawing(struct CPUState* cpu,
+        uint32_t function, uint32_t return_address, uint32_t a0, uint32_t a1,
+        uint32_t a2, uint32_t a3, uint32_t budget_cycles,
+        uint64_t* counted_cycles);
 /* Deliver disc sectors into RAM exactly as a completed CD-ROM DMA would
  * (overlay capture, executable-page invalidation, CD DMA log when lba >= 0).
  * Word-aligned address and length. Returns 0 when the span leaves RAM. */

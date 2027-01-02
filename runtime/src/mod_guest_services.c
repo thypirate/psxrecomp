@@ -124,6 +124,26 @@ uint32_t psx_mod_call_guest_uncharged(struct CPUState* cpu, uint32_t function,
         a0, a1, a2, a3, budget_cycles, charged, NULL);
 }
 
+int psx_mod_call_guest_uncharged_drawing(struct CPUState* cpu,
+        uint32_t function, uint32_t return_address, uint32_t a0, uint32_t a1,
+        uint32_t a2, uint32_t a3, uint32_t budget_cycles,
+        uint64_t* counted_cycles) {
+    if (counted_cycles) *counted_cycles = 0;
+    /* A GPU transfer that is already running ends in guest time only, so a
+     * callee that waits for it would never return. */
+    if (psx_mod_host_output_scope() || g_psx_guest_time_frozen ||
+        dma_gpu_transfer_pending())
+        return PSX_MOD_DRAWING_REFUSED;
+    int charged = 0;
+    gpu_timing_free_span_begin();
+    dma_set_instant_in_frozen_time(1);
+    (void)psx_mod_call_guest_uncharged_counted(cpu, function, return_address,
+        a0, a1, a2, a3, budget_cycles, &charged, counted_cycles);
+    dma_set_instant_in_frozen_time(0);
+    gpu_timing_free_span_end();
+    return charged ? PSX_MOD_DRAWING_CHARGED : PSX_MOD_DRAWING_DONE;
+}
+
 int psx_mod_dma_write_ram(uint32_t address, const void* data, uint32_t bytes,
                           int lba) {
     if (psx_mod_host_output_scope()) return 0;
